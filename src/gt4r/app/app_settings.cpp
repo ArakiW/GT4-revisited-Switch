@@ -10,6 +10,7 @@
 #include "audio/voice_mixer.h"
 #include "base/file.h"
 #include "base/log.h"
+#include "gt4r/base/file_copy.h"
 #include "formats/texture_pack.h"
 #include "gt4r/formats/sound/sound_index.h"
 #include "platform/music_folder.h"
@@ -412,10 +413,11 @@ std::string App::set_save_dir(const std::string& path, bool* has_its_own) {
     for (const char* part : {"memorycard", "memorycard2", "games", "replays", "photos"}) {
         const fs::path a = fs::path(from) / part, b = fs::path(target) / part;
         if (!fs::exists(a, ec) || fs::exists(b, ec)) continue;
-        fs::copy(a, b, fs::copy_options::recursive, ec);
-        if (ec) {
-            LOG_WARN("Save folder: %s: %s", a.string().c_str(), ec.message().c_str());
-            return "The saves could not be copied to " + target + " (" + ec.message() + ")";
+        // (The bytes are copied by hand: the console's own copy is not implemented.)
+        std::string why;
+        if (!copy_folder(a, b, &why)) {
+            LOG_WARN("Save folder: %s: %s", a.string().c_str(), why.c_str());
+            return "The saves could not be copied to " + target + " (" + why + ")";
         }
     }
     if (to.empty()) config_.remove("saves", "folder");

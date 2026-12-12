@@ -3,6 +3,7 @@
 #include "base/log.h"
 #include "gt4r/formats/model/mdls.h"
 #include "render/deferred_uploads.h"
+#include "render/gpu_model.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +12,9 @@
 #include <map>
 #include <set>
 #include <thread>
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
 
 namespace gt4r::race {
 
@@ -396,11 +400,27 @@ AnimatedModels::AnimatedModels(ByteSpan set, float color_scale, const gt3r::gtm1
     };
     try {
         // The batches on a few threads, stored in their order.
+#ifdef __SWITCH__
+        const size_t ahead = 2; // pin async decode workers across Switch Cores 1 & 2
+#else
         const size_t ahead = std::clamp<size_t>(std::thread::hardware_concurrency() / 4, 1, 3);
+#endif
         std::vector<std::future<Built>> made(batches.size());
         for (size_t i = 0; i < batches.size(); ++i) {
             for (size_t k = i; k < batches.size() && k <= i + ahead; ++k)
-                if (!made[k].valid()) made[k] = std::async([&build, &b = batches[k]] { return build(b); });
+                if (!made[k].valid())
+                    made[k] = std::async(std::launch::async, [&build, &b = batches[k], k] {
+#ifdef __SWITCH__
+                        u64 core_mask = 0;
+                        if (R_SUCCEEDED(svcGetInfo(&core_mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) {
+                            const s32 target = s32(1 + (k & 1u));
+                            if (core_mask & (1ull << target)) svcSetThreadCoreMask(CUR_THREAD_HANDLE, target, u32(1u << target));
+                        }
+#else
+                        (void)k;
+#endif
+                        return build(b);
+                    });
             store(batches[i], made[i].get());
             made[i] = {};
         }
@@ -426,6 +446,54 @@ AnimatedModels::AnimatedModels(ByteSpan set, float color_scale, const gt3r::gtm1
     for (Animated& a : models_)
         for (Key& key : a.keys)
             if (key.first.vertices.size() != key.second.vertices.size() || key.first.indices.size() != key.second.indices.size()) key.second = key.first;
+    // Precompute sparse morph deltas and union bounding spheres once at load time.
+    for (Animated& a : models_) {
+        for (Key& key : a.keys) {
+            const size_t nv = key.first.vertices.size();
+            if (nv == 0) continue;
+            float lo[3] = {key.first.vertices[0].pos[0], key.first.vertices[0].pos[1], key.first.vertices[0].pos[2]};
+            float hi[3] = {lo[0], lo[1], lo[2]};
+            auto grow = [&](const std::vector<scene::Vertex>& vs) {
+                for (const scene::Vertex& v : vs)
+                    for (int j = 0; j < 3; ++j) {
+                        if (v.pos[j] < lo[j]) lo[j] = v.pos[j];
+                        if (v.pos[j] > hi[j]) hi[j] = v.pos[j];
+                    }
+            };
+            grow(key.first.vertices);
+            if (a.layers.empty() && key.second.vertices.size() == nv) {
+                grow(key.second.vertices);
+                for (size_t v = 0; v < nv; ++v) {
+                    const scene::Vertex &f = key.first.vertices[v], &t = key.second.vertices[v];
+                    const float dp0 = t.pos[0] - f.pos[0], dp1 = t.pos[1] - f.pos[1], dp2 = t.pos[2] - f.pos[2];
+                    const float dn0 = t.normal[0] - f.normal[0], dn1 = t.normal[1] - f.normal[1], dn2 = t.normal[2] - f.normal[2];
+                    const float du0 = t.uv[0] - f.uv[0], du1 = t.uv[1] - f.uv[1];
+                    const bool hc = f.color != t.color;
+                    if (dp0 == 0 && dp1 == 0 && dp2 == 0 && dn0 == 0 && dn1 == 0 && dn2 == 0 && du0 == 0 && du1 == 0 && !hc)
+                        continue;
+                    key.deltas.push_back({u32(v), {dp0, dp1, dp2}, {dn0, dn1, dn2}, {du0, du1}, hc});
+                }
+            }
+            for (const Layer& l : a.layers)
+                for (const Key& lk : l.keys) grow(lk.first.vertices), grow(lk.second.vertices);
+            key.union_center[0] = 0.5f * (lo[0] + hi[0]);
+            key.union_center[1] = 0.5f * (lo[1] + hi[1]);
+            key.union_center[2] = 0.5f * (lo[2] + hi[2]);
+            float r2 = 0;
+            auto grow_r = [&](const std::vector<scene::Vertex>& vs) {
+                for (const scene::Vertex& v : vs) {
+                    const float dx = v.pos[0] - key.union_center[0], dy = v.pos[1] - key.union_center[1], dz = v.pos[2] - key.union_center[2];
+                    const float d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 > r2) r2 = d2;
+                }
+            };
+            grow_r(key.first.vertices);
+            if (a.layers.empty() && key.second.vertices.size() == nv) grow_r(key.second.vertices);
+            for (const Layer& l : a.layers)
+                for (const Key& lk : l.keys) grow_r(lk.first.vertices), grow_r(lk.second.vertices);
+            key.union_radius = std::sqrt(r2);
+        }
+    }
     // (Every script draws from one generator of random numbers, the main thread's.)
     if (!gt3r::render::DeferredUploads::current()) restart();
     LOG_INFO("Animated models: %zu of the set's, %d key shapes at most, %zu poses decoded", models_.size(), most_cases, meshes);
@@ -443,25 +511,42 @@ std::vector<u32> AnimatedModels::models() const {
 float AnimatedModels::ask(u32 id, std::span<const u32> cells, std::span<const CarState> cars) const {
     if (cells.size() < 3) return 0;
     const float x = as_f(cells[0]), y = as_f(cells[1]), z = as_f(cells[2]);
-    float nearest = 1e9f, soonest = 1e9f, bearing = 0;
-    for (const CarState& c : cars) {
-        const float dx = x - c.position.x, dy = y - c.position.y, dz = z - c.position.z;
-        const float d2 = dx * dx + dy * dy + dz * dz, d = std::sqrt(d2);
-        if (d < nearest) {
-            nearest = d;
-            if (cells.size() >= 6) {
-                const float fc = as_f(cells[3]), fs = as_f(cells[5]);
-                bearing = std::atan2(-dx * fs + dz * fc, -dx * fc - dz * fs);
+    if (id == 0) {
+        float best2 = 1e18f;
+        for (const CarState& c : cars) {
+            const float dx = x - c.position.x, dy = y - c.position.y, dz = z - c.position.z;
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < best2) best2 = d2;
+        }
+        return best2 < 1e18f ? std::sqrt(best2) : 1e9f;
+    }
+    if (id == 1) {
+        float soonest = 1e9f;
+        for (const CarState& c : cars) {
+            const float dx = x - c.position.x, dy = y - c.position.y, dz = z - c.position.z;
+            const float closing = c.velocity.x * dx + c.velocity.y * dy + c.velocity.z * dz;
+            if (std::fabs(closing) > 1e-3f) {
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                const float t = d2 / closing;
+                if (std::fabs(t) < std::fabs(soonest)) soonest = t;
             }
         }
-        // d squared over the speed toward the place: negative when the car is leaving.
-        const float closing = c.velocity.x * dx + c.velocity.y * dy + c.velocity.z * dz;
-        if (std::fabs(closing) > 1e-3f) {
-            const float t = d2 / closing;
-            if (std::fabs(t) < std::fabs(soonest)) soonest = t;
-        }
+        return soonest;
     }
-    return id == 0 ? nearest : id == 1 ? soonest : id == 2 ? bearing : 0.0f;
+    if (id == 2) {
+        if (cells.size() < 6) return 0.0f;
+        float best2 = 1e18f, bdx = 0, bdz = 0;
+        bool found = false;
+        for (const CarState& c : cars) {
+            const float dx = x - c.position.x, dy = y - c.position.y, dz = z - c.position.z;
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < best2) best2 = d2, bdx = dx, bdz = dz, found = true;
+        }
+        if (!found) return 0.0f;
+        const float fc = as_f(cells[3]), fs = as_f(cells[5]);
+        return std::atan2(-bdx * fs + bdz * fc, -bdx * fc - bdz * fs);
+    }
+    return 0.0f;
 }
 
 void AnimatedModels::restart() {
@@ -563,7 +648,33 @@ void AnimatedModels::build(std::vector<scene::Mesh>& out, std::span<const u8> wa
                 vx.color = color;
             }
         };
-        if (a.layers.empty() && p.weight > 0) toward(key.first, key.second, p.weight);
+        if (a.layers.empty() && p.weight > 0 && !key.deltas.empty()) {
+            const float w = p.weight;
+            const scene::Vertex* src = key.first.vertices.data();
+            const scene::Vertex* endv = key.second.vertices.data();
+            scene::Vertex* dst = mesh.vertices.data();
+            for (const MorphDelta& d : key.deltas) {
+                scene::Vertex& vx = dst[d.idx];
+                const scene::Vertex& f = src[d.idx];
+                vx.pos[0] = f.pos[0] + d.dp[0] * w;
+                vx.pos[1] = f.pos[1] + d.dp[1] * w;
+                vx.pos[2] = f.pos[2] + d.dp[2] * w;
+                vx.normal[0] = f.normal[0] + d.dn[0] * w;
+                vx.normal[1] = f.normal[1] + d.dn[1] * w;
+                vx.normal[2] = f.normal[2] + d.dn[2] * w;
+                vx.uv[0] = f.uv[0] + d.duv[0] * w;
+                vx.uv[1] = f.uv[1] + d.duv[1] * w;
+                if (d.has_color) {
+                    const u32 fc = f.color, tc = endv[d.idx].color;
+                    u32 color = 0;
+                    for (int j = 0; j < 32; j += 8) {
+                        const int c0 = int((fc >> j) & 0xFF), c1 = int((tc >> j) & 0xFF);
+                        color |= u32(std::clamp(c0 + int(std::lround(float(c1 - c0) * w)), 0, 255)) << j;
+                    }
+                    vx.color = color;
+                }
+            }
+        }
         // (A layer's vertices are its own: what each changes of the first cases' model adds up.)
         for (size_t l = 0; l < a.layers.size() && l < p.layers.size(); ++l) {
             const auto [c, w] = p.layers[l];
@@ -583,6 +694,189 @@ void AnimatedModels::build(std::vector<scene::Mesh>& out, std::span<const u8> wa
         }
         out.push_back(std::move(mesh));
     }
+}
+
+void AnimatedModels::sync_gpu(gt3r::render::GpuModel& static_gpu, gt3r::render::GpuModel& morph_gpu, GpuCache& cache,
+                              std::span<const u8> wanted) const {
+    const size_t n = std::min(models_.size(), poses_.size());
+    if (n == 0) return;
+    auto morph_sparse = [](scene::Vertex* dst, const Key& key, float w) {
+        const scene::Vertex* src = key.first.vertices.data();
+        const scene::Vertex* endv = key.second.vertices.data();
+        for (const MorphDelta& d : key.deltas) {
+            scene::Vertex& vx = dst[d.idx];
+            const scene::Vertex& f = src[d.idx];
+            vx.pos[0] = f.pos[0] + d.dp[0] * w;
+            vx.pos[1] = f.pos[1] + d.dp[1] * w;
+            vx.pos[2] = f.pos[2] + d.dp[2] * w;
+            vx.normal[0] = f.normal[0] + d.dn[0] * w;
+            vx.normal[1] = f.normal[1] + d.dn[1] * w;
+            vx.normal[2] = f.normal[2] + d.dn[2] * w;
+            vx.uv[0] = f.uv[0] + d.duv[0] * w;
+            vx.uv[1] = f.uv[1] + d.duv[1] * w;
+            if (d.has_color) {
+                const u32 fc = f.color, tc = endv[d.idx].color;
+                u32 color = 0;
+                for (int j = 0; j < 32; j += 8) {
+                    const int c0 = int((fc >> j) & 0xFF), c1 = int((tc >> j) & 0xFF);
+                    color |= u32(std::clamp(c0 + int(std::lround(float(c1 - c0) * w)), 0, 255)) << j;
+                }
+                vx.color = color;
+            }
+        }
+    };
+    auto apply_layers = [](scene::Vertex* dst, size_t nv, const Key& base, const Animated& a, const Pose& p) {
+        std::memcpy(dst, base.first.vertices.data(), nv * sizeof(scene::Vertex));
+        auto toward_buf = [&](const scene::Mesh& from_mesh, const scene::Mesh& end, float w) {
+            for (size_t v = 0; v < nv; ++v) {
+                scene::Vertex& vx = dst[v];
+                const scene::Vertex &from = from_mesh.vertices[v], &to = end.vertices[v];
+                for (int j = 0; j < 3; ++j) vx.pos[j] += (to.pos[j] - from.pos[j]) * w, vx.normal[j] += (to.normal[j] - from.normal[j]) * w;
+                for (int j = 0; j < 2; ++j) vx.uv[j] += (to.uv[j] - from.uv[j]) * w;
+                if (from.color == to.color) continue;
+                u32 color = 0;
+                for (int j = 0; j < 32; j += 8) {
+                    const float c = float((vx.color >> j) & 0xFF) + (float((to.color >> j) & 0xFF) - float((from.color >> j) & 0xFF)) * w;
+                    color |= u32(std::clamp(std::lround(c), 0L, 255L)) << j;
+                }
+                vx.color = color;
+            }
+        };
+        for (size_t l = 0; l < a.layers.size() && l < p.layers.size(); ++l) {
+            const auto [c, w] = p.layers[l];
+            if (c < 0 || size_t(c) >= a.layers[l].keys.size()) continue;
+            const Key& lk = a.layers[l].keys[size_t(c)];
+            toward_buf(base.first, lk.first, 1.0f), toward_buf(lk.first, lk.second, w);
+        }
+    };
+
+    // One-time pre-upload of all (model, key) meshes into static_gpu (never uploaded again)
+    // and morph_gpu (GPU-morphed on GLES for zero per-frame uploads; CPU fallback otherwise).
+    if (!cache.valid || cache.slots.size() != models_.size()) {
+        const size_t total_models = models_.size();
+        cache.is_morph.assign(total_models, 0);
+        cache.active_key.assign(total_models, -1);
+        cache.move.assign(total_models, kId);
+        cache.slots.clear();
+        cache.slots.resize(total_models);
+        cache.morph_verts.clear();
+        bool any_layers = false;
+        for (const Animated& a : models_)
+            if (!a.layers.empty()) any_layers = true;
+        cache.gpu_morph = !any_layers && morph_gpu.context() && morph_gpu.context()->gles_morph();
+        std::vector<scene::Mesh> static_meshes, morph_first, morph_second;
+        for (size_t i = 0; i < total_models; ++i) {
+            const Animated& a = models_[i];
+            bool morph = !a.layers.empty();
+            if (!morph) {
+                for (const Key& k : a.keys)
+                    if (!k.deltas.empty()) {
+                        morph = true;
+                        break;
+                    }
+            }
+            cache.is_morph[i] = morph ? 1 : 0;
+            cache.slots[i].resize(a.keys.size());
+            for (size_t k = 0; k < a.keys.size(); ++k) {
+                const Key& key = a.keys[k];
+                if (key.first.vertices.empty()) continue;
+                GpuCache::KeySlot& slot = cache.slots[i][k];
+                if (!morph) {
+                    slot.mesh_idx = u32(static_meshes.size());
+                    static_meshes.push_back(key.first);
+                } else {
+                    slot.mesh_idx = u32(morph_first.size());
+                    slot.vert_count = u32(key.first.vertices.size());
+                    if (cache.gpu_morph) {
+                        morph_first.push_back(key.first);
+                        morph_second.push_back(key.second.vertices.size() == key.first.vertices.size() ? key.second : key.first);
+                    } else {
+                        slot.vert_offset = u32(cache.morph_verts.size());
+                        cache.morph_verts.insert(cache.morph_verts.end(), key.first.vertices.begin(), key.first.vertices.end());
+                        morph_first.push_back(key.first);
+                    }
+                }
+            }
+        }
+        if (!static_meshes.empty()) {
+            static_gpu.update_geometry(static_meshes);
+            for (size_t i = 0; i < total_models; ++i) {
+                if (cache.is_morph[i]) continue;
+                for (size_t k = 0; k < cache.slots[i].size(); ++k) {
+                    const u32 midx = cache.slots[i][k].mesh_idx;
+                    if (midx == GpuCache::kNoMesh) continue;
+                    const Key& key = models_[i].keys[k];
+                    static_gpu.set_mesh_bounds(midx, {key.union_center[0], key.union_center[1], key.union_center[2]},
+                                               key.union_radius);
+                    static_gpu.set_mesh_hidden(midx, true);
+                }
+            }
+        }
+        if (!morph_first.empty()) {
+            if (cache.gpu_morph) morph_gpu.update_morph_geometry(morph_first, morph_second);
+            else morph_gpu.update_geometry(morph_first);
+            for (size_t i = 0; i < total_models; ++i) {
+                if (!cache.is_morph[i]) continue;
+                for (size_t k = 0; k < cache.slots[i].size(); ++k) {
+                    const u32 midx = cache.slots[i][k].mesh_idx;
+                    if (midx == GpuCache::kNoMesh) continue;
+                    const Key& key = models_[i].keys[k];
+                    morph_gpu.set_mesh_bounds(midx, {key.union_center[0], key.union_center[1], key.union_center[2]},
+                                              key.union_radius);
+                    morph_gpu.set_mesh_hidden(midx, true);
+                }
+            }
+        }
+        cache.valid = true;
+    }
+
+    // Per-frame fast path: toggle hidden flag on key switch, update MeshInfo::transform on move,
+    // and update GPU morph weight (0 uploads!) or CPU morph fallback when layers are present.
+    bool morph_dirty = false;
+    for (size_t i = 0; i < n; ++i) {
+        const Animated& a = models_[i];
+        const bool want = wanted.empty() || (a.model < wanted.size() && wanted[a.model] != 0);
+        if (!want) continue;
+        const Pose& p = poses_[i];
+        const bool is_morph = cache.is_morph[i] != 0;
+        gt3r::render::GpuModel& dst = is_morph ? morph_gpu : static_gpu;
+        int k_new = -1;
+        if (p.key >= 0 && size_t(p.key) < cache.slots[i].size() && cache.slots[i][size_t(p.key)].mesh_idx != GpuCache::kNoMesh)
+            k_new = p.key;
+        const int k_old = cache.active_key[i];
+        const bool switched = k_new != k_old;
+        if (switched) {
+            if (k_old >= 0) dst.set_mesh_hidden(cache.slots[i][size_t(k_old)].mesh_idx, true);
+            if (k_new >= 0) dst.set_mesh_hidden(cache.slots[i][size_t(k_new)].mesh_idx, false);
+            cache.active_key[i] = k_new;
+        }
+        if (k_new < 0) continue;
+        GpuCache::KeySlot& slot = cache.slots[i][size_t(k_new)];
+        if (!a.moves.empty() && (switched || p.move != cache.move[i])) {
+            cache.move[i] = p.move;
+            dst.set_mesh_transform(slot.mesh_idx, gt3r::render::Mat4::from(p.move));
+        }
+        if (!is_morph) continue;
+        const Key& key = a.keys[size_t(k_new)];
+        if (cache.gpu_morph) {
+            const float w = key.deltas.empty() ? 0.0f : p.weight;
+            if (switched || std::fabs(w - slot.weight) > 1e-5f) {
+                slot.weight = w;
+                morph_gpu.set_mesh_morph_weight(slot.mesh_idx, w);
+            }
+        } else if (a.layers.empty()) {
+            if (!key.deltas.empty() && std::fabs(p.weight - slot.weight) > 1e-5f) {
+                morph_sparse(cache.morph_verts.data() + slot.vert_offset, key, p.weight);
+                slot.weight = p.weight;
+                morph_dirty = true;
+            }
+        } else if (p.layers != slot.layers) {
+            apply_layers(cache.morph_verts.data() + slot.vert_offset, slot.vert_count, key, a, p);
+            slot.layers = p.layers;
+            morph_dirty = true;
+        }
+    }
+    if (morph_dirty && !cache.morph_verts.empty()) morph_gpu.update_vertices(cache.morph_verts);
 }
 
 std::vector<scene::Mesh> AnimatedModels::meshes(std::span<const CarState> cars) {

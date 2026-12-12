@@ -403,7 +403,7 @@ private:
                const std::function<bool(gt3r::ee::F)>& open_throttle);
     rules::PoseHooks pose_hooks();
     void ground_contact(gt3r::sim::exact::Car& c, Extra& x);
-    void chassis(size_t i);
+    void chassis(size_t i, std::vector<rules::TireEmit>* out_emits = nullptr);
     void collide();
     void judge_hits();
     void publish(size_t i);
@@ -485,6 +485,11 @@ private:
     };
     std::vector<Pose> poses_;
     void take_pose(size_t car);
+    // Reusable per-step scratch buffers (avoid heap allocations on every 60 Hz step).
+    std::vector<race::CarInput> scratch_inputs_;
+    std::vector<const std::array<gt3r::ee::F, 3>*> scratch_grips_;
+    std::vector<rules::NearCar> scratch_near_;
+    std::vector<std::vector<rules::TireEmit>> scratch_per_emits_;
 };
 
 struct Session::Memory {

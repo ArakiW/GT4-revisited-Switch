@@ -18,6 +18,10 @@
 #include <span>
 #include <vector>
 
+namespace gt3r::render {
+class GpuModel;
+}
+
 namespace gt4r::race {
 
 class AnimatedModels {
@@ -27,8 +31,36 @@ public:
         u8 op = 0;
         int cell = -1;
     };
+    struct MorphDelta {
+        u32 idx = 0;
+        float dp[3] = {}, dn[3] = {}, duv[2] = {};
+        bool has_color = false;
+    };
     struct Key {
         gt3r::scene::Mesh first, second; // the ends of the blend (the same shape when it has one end)
+        std::vector<MorphDelta> deltas;  // vertices differing between first and second (empty => rigid/static)
+        float union_center[3] = {0, 0, 0};
+        float union_radius = 0;
+    };
+    // Persistent GPU sync cache: all (model, key) meshes are pre-uploaded ONCE into `static_gpu`
+    // (non-morphing / rigid-move models, 0 GPU uploads per frame) and `morph_gpu` (morphing models,
+    // updated in place and uploaded with cycling only when a visible morph weight/layer changes).
+    struct GpuCache {
+        static constexpr u32 kNoMesh = ~0u;
+        struct KeySlot {
+            u32 mesh_idx = kNoMesh;
+            u32 vert_offset = 0;
+            u32 vert_count = 0;
+            float weight = 0.0f;
+            std::vector<std::pair<int, float>> layers;
+        };
+        std::vector<u8> is_morph;
+        std::vector<int> active_key;
+        std::vector<std::array<float, 16>> move;
+        std::vector<std::vector<KeySlot>> slots;
+        std::vector<gt3r::scene::Vertex> morph_verts;
+        bool gpu_morph = false;
+        bool valid = false;
     };
     // A layer of a model: a key shape and a blend of its own (a sky's aeroplane and its trail: each case the pair of shapes the weight is between).
     struct Layer {
@@ -42,6 +74,11 @@ public:
     AnimatedModels() = default;
 
     bool empty() const { return models_.empty(); }
+    bool has_layers() const {
+        for (const Animated& a : models_)
+            if (!a.layers.empty()) return true;
+        return false;
+    }
     // The set's models that are animated here, ascending: to leave out of the still scenery.
     std::vector<u32> models() const;
     // A model holding the pictures the animated models draw with (no shapes): theirs are indices
@@ -59,6 +96,12 @@ public:
     // The models as pose left them, a mesh each (Mesh::node its number in the set): each model's
     // key shape blended by its weight. `wanted`: by model number, the ones to make (empty: all).
     void build(std::vector<gt3r::scene::Mesh>& out, std::span<const u8> wanted) const;
+    // Fast GPU sync: pre-uploads all key shapes once into `static_gpu` and `morph_gpu`.
+    // Per frame: key switches toggle MeshInfo::hidden (0 GPU upload), rigid moves update
+    // MeshInfo::transform (0 GPU upload), and morphs update only `morph_gpu`'s vertex buffer
+    // with buffer cycling when a visible morphing model's weights/layers actually changed.
+    void sync_gpu(gt3r::render::GpuModel& static_gpu, gt3r::render::GpuModel& morph_gpu, GpuCache& cache,
+                  std::span<const u8> wanted) const;
     // pose, then build all of them.
     std::vector<gt3r::scene::Mesh> meshes(std::span<const CarState> cars);
 

@@ -1,147 +1,128 @@
-# GT4 Revisited
+# GT4 Revisited → Nintendo Switch
 
-A reimplementation of Gran Turismo 4 for modern platforms, built on
-[GT3 Revisited](https://github.com/matt-pulsipher/GT3-revisited)'s engine. It contains no game
-code, data or assets: everything is read at runtime from your own disc image.
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-请我喝冰可乐%20%7C%20Buy%20me%20a%20Cold%20Cola-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/arakiw)
 
-**Status: the whole game runs, with gaps.** From power on to the title, Arcade, Gran Turismo mode
-with its licenses, events, championships, missions, the garage, shops and saves, 2 Player Battle,
-the Replay Theater, Photo Travel and Prologue's School Mode, on macOS. The race step, the
-computer drivers and the race rules are the game's own, checked step by step against its program
-and against the disc's demonstration runs recorded on a real console. What still differs from the
-original is listed in [docs/PLAYING.md](docs/PLAYING.md) "Known problems" and in each area's
-"What runs where" in the docs; what comes next in [docs/ROADMAP.md](docs/ROADMAP.md).
+将《跑车浪漫旅 4》（Gran Turismo 4）C++ 原生重制引擎 **GT4 Revisited** 移植并深度优化至 **Nintendo Switch**，实现全程稳定 **60 FPS**、完整**简体中文正式版**、**《GT4 序章》官方中文配音教学盘热切换**、**v3.0.4 高清贴图包 Switch 专用优化支持**、**内置改钱/存档编辑**以及 **Switch 主菜单桌面 NSP 直装**。
 
-## What it adds
+> **免责声明**：本仓库**仅包含开源移植层与 Switch 优化源码**，**不包含任何 PlayStation 2 游戏光盘镜像（`.iso` / `.chd`）、版权资产、主机密钥或官方 SDK 文件**。游戏内容须由玩家自行提取自合法拥有的原版光盘。上游原项目文档见 [README_UPSTREAM.md](README_UPSTREAM.md)。
 
-All of it is optional.
+![Platform](https://img.shields.io/badge/platform-Nintendo%20Switch-red)
+![FPS](https://img.shields.io/badge/performance-Locked%2060%20FPS-brightgreen)
+![Language](https://img.shields.io/badge/language-C%2B%2B20-blue)
+![Graphics](https://img.shields.io/badge/graphics-SDL3%20%2F%20OpenGL%20ES%203.2%20Mesa-orange)
+![Repo](https://img.shields.io/badge/repo-source%20only-brightgreen)
 
-- Any resolution and aspect ratio, high refresh rates, anti-aliasing (Settings).
-- Saved games are files: several games side by side, saved by themselves, no memory card
-  questions; export to and import from PlayStation 2 memory card images; a save editor.
-- Controllers, wheels with force feedback, rumble made for modern controllers, remappable controls.
-- Online races in Arcade's Multi-LAN Race, on one network or with a session code.
-- Mods layered over the disc's files, and texture packs.
-- Replay effects and extra views as options.
+---
 
-## Discs
+## 核心特性一览
 
-Gran Turismo 4 `SCUS-97328` v1.01 and v2.00 (NTSC-U/C), `SCES-51719` v1.00 (PAL: English, French, German,
-Italian and Spanish, chosen at each start as on the console), `SCPS-17001` v1.05 (NTSC-J), `SCKA-30001` v1.00
-(Korea), `SCCS-60002` v1.00 (China, Simplified Chinese) and `SCAJ-30007` v1.01 (Asia, Traditional Chinese), and Gran Turismo 4 Prologue `SCPS-15055` v1.01 (NTSC-J) and `SCAJ-20066` v1.00 (Asia, Traditional Chinese). Every disc races at 60 frames a second, the PAL one too. Each release keeps its own
-saved games. The Japanese release's own driving rules are still being added (it races on the US release's for now).
+| 功能特性 | 状态与说明 |
+|---|---|
+| **Wave 16 全程 60 FPS 深度优化** | ✅ 针对 Switch Tegra X1 / Mesa 20.1 完成 16 轮 GPU/CPU 管线优化（GLES 合批、动画模型预计算、路灯遮挡优化、湿地反射与车身环境反射错峰、动态分辨率防抖），包括最吃性能的 **5 号高速夜赛（SSR5）6 车满编稳锁 60 FPS** |
+| **原生 Switch 主菜单 NSP 直装** | ✅ 提供标准 3-NCA 可安装 **`gt4r.nsp`**（Title ID `0x0100673400048000`），安装后直接从 Switch 主菜单启动，自动享有完整 3.28 GB 应用内存（同时提供 `gt4r.nro`） |
+| **1080p 超采样启动封面内置绑定** | ✅ 4K 超采样渲染的 1920×1080《由 ArakiW 敬献》高清启动封面直接编译进程序本体（`kSplashPng[]`），无法外部误删或关闭 |
+| **完整简体中文版 GT4 支持** | ✅ 完美运行《跑车浪漫旅 4》国行简体中文正式版（`SCCS-60002 v1.00`），菜单、车库、赛事、驾照与存档全中文化 |
+| **《GT4 序章》官方中文配音教学盘双碟热切** | ✅ 完整支持《GT4 序章》官方中文语音版（`prologue.iso` / `SCAJ-20066`），内置 46 关全程中文配音驾驶学院教程，游戏内 **`Discs...`** 一键免重启切换！ |
+| **v3.0.4 高清贴图包 Switch 专用优化兼容** | ✅ 支持在 `sdmc:/switch/gt4r/mods/` 挂载高清赛道贴图包（经 DDS→PNG 转换、天空盒分辨率修复及 256+ 桶对齐后，SSR5 等赛道依然稳锁 60.0 FPS） |
+| **内置存档修改器（Save Editor）** | ✅ 无需电脑导出，Switch 主菜单内直接修改 Cr. 金币、车库与驾照进度，自动保留原存档备份 |
+| **统一单目录管理** | ✅ 程序、配置、双光盘、存档、高画质 Mod 统一集中在 `sdmc:/switch/gt4r/`，结构干净清爽 |
 
-## Installing
+---
 
-Download the package for your computer or phone from the [Releases](../../releases) page. Each
-release lists `SHA256SUMS`, and every file carries a build attestation: `gh attestation verify
-<file> --repo <owner>/<repository>` checks that it was built by this repository's workflow from the
-tagged source. The packages are not signed with a developer certificate, so the first launch
-needs one extra step:
+## 快速安装指南
 
-- **macOS** (Apple Silicon, macOS 12 or later): `gt4r-macos-arm64.zip`. Unzip it and move
-  `gt4r.app` to Applications. On the first launch macOS says it cannot verify the app; open
-  **System Settings → Privacy & Security**, scroll down and choose **Open Anyway** next to GT4
-  Revisited. Later launches open normally.
-- **Windows** (x64): `gt4r-windows-x64.zip`. Unzip it and run `gt4r.exe`. If SmartScreen says
-  "Windows protected your PC", choose **More info → Run anyway**.
-- **Linux** (x86_64): `gt4r-linux-x86_64.tar.gz`. Extract it and run `bin/gt4r`. 3D needs a
-  Vulkan driver (Mesa's `mesa-vulkan-drivers` on AMD and Intel, or your GPU maker's), or on
-  older GPUs OpenGL ES 3.0.
-- **Android** (7.0 or later, arm64 or x86_64, with Vulkan): `gt4r-android.apk`. Open it on the
-  phone or tablet (from the browser's downloads or the Files app) and allow installing apps from
-  that source when Android asks. Where Android requires verified developers for apps installed
-  this way, use its install flow for unverified apps (in Developer options), or install it from a
-  computer with `adb install gt4r-android.apk`. Copy your disc image to the device (or an SD card
-  or USB drive), start GT4 Revisited, tap **Choose a disc image** and pick the image in Android's
-  file picker; it is remembered. A newer release's APK installs over this one and keeps your saves
-  and settings. A copy you built yourself is signed with another key: Android won't update it
-  with the release's APK, so uninstall it first, which deletes its storage (move the saves out
-  through the Files app, "GT4 Revisited", before).
-- **Meta Quest** (Quest 2, 3, 3S and Pro): `gt4r-quest.apk`, the game in the headset: the menus on a large screen in
-  front of you, races in 3D from the car's seat ([docs/VR.md](docs/VR.md)). Install it with `adb install gt4r-quest.apk`
-  from a computer (the headset in developer mode) or with a sideloading app, copy your disc image to the headset, and
-  choose it in the file picker as on Android. It has the Android app's identity, so a headset holds one or the other.
-- **PC VR** (Windows x64, a headset through Quest Link, SteamVR or another OpenXR runtime): `gt4r-windows-x64-vr.zip`.
-  Unzip it and run `gt4r.exe` with the headset's software running; without a headset it opens its window as the
-  Windows package does.
-- **iPhone and iPad** (iOS 16 or later): there is no package, because an iOS app has to be signed for the device it
-  runs on. Build it on a Mac and install it with Xcode and your own Apple ID; a free account is enough
-  ([docs/BUILDING.md](docs/BUILDING.md#ios)). With a free account the installed app stops opening after 7 days:
-  installing it again renews it, and your saves and settings stay. Tap **Choose a disc image** and pick the image in
-  the Files app's picker: it can be anywhere the Files app reaches (On My iPhone, iCloud Drive, a USB drive, another
-  app's folder) and is read where it is, never copied; it is remembered.
+### 1. 下载程序
+前往 [Releases](https://github.com/ArakiW/GT4-revisited-Switch/releases/latest) 下载：
+- **`gt4r.nsp`**（推荐：Switch 主菜单桌面直装版）
+- **`gt4r.nro`**（备选：Homebrew Menu 启动版）
+- **`config.ini`** & **`args.txt`**（已调校好的 Switch 60 FPS 默认配置）
 
-On a computer, the first start asks for your disc image: press Enter (or Cross) and choose your
-Gran Turismo 4 image (`.iso` or `.chd`, made from your own disc), or drop the file on the window.
-It is remembered, and later launches go straight to the game. Your saved games and settings are
-kept in the app's data folder, not beside the program, so a new version replaces the old one
-without touching them. [docs/PLAYING.md](docs/PLAYING.md) has the controls and what works.
+### 2. 准备 SD 卡目录（推荐 exFAT）
+> **重要提示**：《GT4》完整光盘镜像 `gt4.iso` 约为 5.73 GB，超过了 FAT32 的 4 GB 单文件上限。请使用 **exFAT** 格式 SD 卡并保持 `gt4.iso` 为单个完整镜像文件（不要拆分为 `00`/`01` 文件夹）。
 
-`gt4tool`, next to the app, is a command-line tool for the disc's files (texture names for
-texture packs, and checks); playing needs only the app. On macOS its first run from a download is
-blocked the same way: choose **Allow Anyway** for it in **System Settings → Privacy & Security**,
-then run it again.
+将自备的光盘镜像与配置文件统一放入 SD 卡的 `sdmc:/switch/gt4r/` 目录：
 
-**Nightly builds**: the [nightly](../../releases/tag/nightly) prerelease holds the newest
-`master` that passed its tests, rebuilt each day it changes, for trying fixes before they are
-released. It may have bugs the releases don't. It plays online with the releases of its x.y, uses
-the same settings and saves, and tells you when a newer release is out, but not about newer
-nightlies. On Android, going back from a nightly to an older release means uninstalling first.
-
-Or build it yourself ([Building](#building)); a build from source needs none of the steps
-above.
-
-## Building
-
-```bash
-git clone --recurse-submodules <this repository>
-```
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
-```
-```bash
-cmake --build build -j
+```text
+sdmc:/
+└── switch/
+    └── gt4r/
+        ├── gt4r.nsp          # 桌面安装包（可用 DBI / Tinfoil / Awoo 安装）
+        ├── gt4r.nro          # Homebrew Menu 备选程序
+        ├── gt4r.nacp         # Homebrew Menu 元数据
+        ├── config.ini        # Switch 60 FPS 推荐配置与双盘列表
+        ├── args.txt          # 可选启动参数（默认留空）
+        ├── gt4.iso           # 自备《GT4》官方简体中文正式版（SCCS-60002）
+        ├── prologue.iso      # 自备《GT4 序章》官方中文语音教学版（SCAJ-20066）
+        └── mods/             # （可选）高清贴图包目录
 ```
 
-Needs CMake 3.21+, a C++20 compiler and SDL 3.4+ (found on the system, else built from
-source). The shared engine is the `engine/gt3r` submodule; run
-`git submodule update --init` if it is empty. Linux (on the machine or in Docker) and the other
-platforms: [docs/BUILDING.md](docs/BUILDING.md). Android phones and tablets:
-[android/README.md](android/README.md) (an APK built with Gradle). iPhone and iPad (on a Mac with Xcode, signed with
-your own Apple ID): [docs/BUILDING.md](docs/BUILDING.md#ios).
+### 3. 安装并启动
+- **NSP 方式（推荐）**：用 DBI / Tinfoil / Awoo 安装 `gt4r.nsp`，返回 Switch 主菜单直接点击 **GT4 Revisited** 图标即可游玩。
+- **NRO 方式**：在 Switch 主菜单按住 **R** 打开任意游戏进入完整内存模式 Homebrew Menu，选择 **GT4 Revisited** 启动。
 
-VR headsets (the Meta Quest APK, a desktop build with OpenXR): [docs/VR.md](docs/VR.md).
+---
 
-A release package (`gt4r-macos-arm64.zip` or `gt4r-linux-<arch>.tar.gz` with `SHA256SUMS`, built
-from a clean build folder as CI builds it): `tools/release/package.sh`. The app icon is drawn by
-`packaging/make_icon.py` (Pillow).
+## 如何开启《GT4 序章》中文配音教学盘（手把手切换教程）
 
-## Running
+《GT4 序章》（`prologue.iso`）拥有极其珍贵的**官方全程中文语音驾驶学院**（共 46 关，涵盖起步刹车、弯心走线、油门控制与复杂连续弯，每关均有中文语音教练讲解）。
+
+只要你把 `gt4.iso` 和 `prologue.iso` 都放在 `sdmc:/switch/gt4r/` 中，**游戏内 3 步直接免重启热切**：
+
+1. **回到 GT4R 主界面**：在《GT4》标题画面（或 GT 生涯世界地图画面），按下 Switch 手柄上的 **减号键（`-` / Select）**（掌机模式也可直接点击画面角落的 **`GT4R menu`**）。
+2. **进入光盘库**：在 **GT4 REVISITED** 主界面中，用方向键向下选择 **`Discs...`** 并按 **A** 确认。
+3. **热切中文语音教学盘**：在 `Discs opened before` 列表中选中 **`prologue.iso`** 按 **A（open）**，系统会自动切换并直接进入《GT4 序章》官方中文语音版！
+
+> 💡 **切回正篇**：想玩回《GT4》正式版时，同样在序章标题画面按 **减号键（`-`）** → **`Discs...`** → 选中 **`gt4.iso`** 按 **A** 即可瞬间切回。`config.ini` 会自动记住你上次玩的光盘。
+
+---
+
+## 手柄默认按键（Pro 手柄 / 双 Joy-Con）
+
+| 操作 | 按键 |
+|---|---|
+| 转向 | 左摇杆 左右 |
+| 油门 / 刹车 | 右摇杆 上推 / 下拉（线性），或 **ZR** / **ZL** |
+| 升档 / 降档 | **A** / **X** |
+| 手刹 / 切换视角 | **B** / **Y** |
+| 倒车 / 氮气加速（NOS） | **L** / **R** |
+| 向后看 | 按下右摇杆（R3） |
+| 暂停 | **+**（加号键） |
+| 返回 GT4R 主菜单（切盘 / 改钱 / Mod） | **-**（减号键 / Select，标题页或地图页） |
+
+---
+
+## 从源码自行构建（Switch）
+
+本仓库包含完整的 Switch 移植源码、工具链文件以及共享引擎 `engine/gt3r` 的 60 FPS 补丁：
 
 ```bash
-build/gt4r "/path/to/your/Gran Turismo 4.iso"
+# 1. 克隆仓库并拉取 engine/gt3r 子模块
+git clone --recursive https://github.com/ArakiW/GT4-revisited-Switch.git
+cd GT4-revisited-Switch
+
+# 2. 应用 Switch Wave 16 60 FPS 引擎渲染补丁到 engine/gt3r
+git -C engine/gt3r apply ../../switch/patches/gt3r-switch-60fps.patch
+
+# 3. 使用 devkitA64 + switch-mesa + SDL3-Switch 交叉编译
+cmake -S . -B build-switch -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE=switch/cmake/switch-aarch64.cmake \
+  -DCMAKE_PREFIX_PATH=/path/to/sdl3-switch-install \
+  -DGT3R_FETCH_SDL=OFF -DGT3R_GLES=ON \
+  -DGT4R_BUILD_TOOLS=OFF -DGT4R_BUILD_TESTS=OFF
+cmake --build build-switch --parallel
 ```
 
-Without a path the app asks for the image (or drop it on the window); it remembers the last one.
-[docs/PLAYING.md](docs/PLAYING.md) says how to play, the controls, and what works.
+构建完成后将生成 `build-switch/gt4r`（ELF）与 `build-switch/gt4r.nro`。NSP 打包脚本与元数据模板位于 [`switch/nsp/`](switch/nsp/) 与 [`switch/tools/Pack-Gt4SwitchNsp.ps1`](switch/tools/Pack-Gt4SwitchNsp.ps1)（打包 NSP 需在本地自备合法提取的密钥文件）。
 
-Tests: `build/gt4r_tests` runs without a disc; set `GT4R_DISC` to one or more images
-(separated by `;`) to also run the tests that read game data.
+---
 
-## Documents
+## 致谢与版权说明
 
-- [docs/PLAYING.md](docs/PLAYING.md): starting, controls, what works, known problems
-- [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md): what this release has
-- [docs/BUILDING.md](docs/BUILDING.md): building on each platform
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how this sits on the shared engine
-- [docs/FORMATS.md](docs/FORMATS.md): the disc's layout and file formats
-- [docs/specs/](docs/specs/): the race step, the computer drivers, online play
-- [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md): ground rules and workflow
-- [docs/ROADMAP.md](docs/ROADMAP.md): what is done and what comes next
+- 上游原项目：[matt-pulsipher/GT4-revisited](https://github.com/matt-pulsipher/GT4-revisited) & [matt-pulsipher/GT3-revisited](https://github.com/matt-pulsipher/GT3-revisited)
+- 工具链与底层库：[devkitPro](https://devkitpro.org/) / [libnx](https://github.com/switchbrew/libnx) / [SDL3](https://libsdl.org/) / [Mesa](https://mesa3d.org/)
+- Switch 移植、Wave 16 60 FPS 性能优化与 NSP 打包维护：**[ArakiW](https://github.com/ArakiW)**
 
-## License
+> Gran Turismo 4 及其所有商标、车辆、赛道与音频资产著作权均归 Sony Interactive Entertainment 及 Polyphony Digital 所有。本项目为纯开源引擎重制移植研究，免费分享，禁止任何形式的商业倒卖。
 
-GT4 Revisited's own code is released under the [MIT License](LICENSE). The engine and the
-third-party components it includes keep their own licenses:
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), which every package carries.
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-请我喝冰可乐%20%7C%20Buy%20me%20a%20Cola-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/arakiw)

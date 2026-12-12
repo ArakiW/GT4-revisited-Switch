@@ -42,6 +42,8 @@ std::string SaveLibrary::current() const {
     std::ifstream in(marker());
     std::string name;
     if (in && std::getline(in, name)) {
+        // (A marker written on Windows ends with CRLF: the console reads the CR as part of the name.)
+        if (!name.empty() && name.back() == '\r') name.pop_back();
         const fs::path p = fs::path(name).make_preferred(); // (written with '/': Windows' own separator, as cards() names them)
         // (Inside the data folder: "memorycard" or "games/<number>".)
         if (!name.empty() && p.is_relative() && name.find("..") == std::string::npos) {

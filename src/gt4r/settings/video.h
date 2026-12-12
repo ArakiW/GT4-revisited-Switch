@@ -22,6 +22,12 @@
 //   loading_page = quick     ; quick | original: the pages between menu projects and before a race
 //   texture_packs = on       ; off: the game's own textures
 //   showroom_wheels = on     ; on: cars up close in races get the car menus' rims and tires (phones and tablets: off)
+//   car_reflections = on     ; off: the cars' paint reflects a sky / scenery-colour gradient, not the course about them
+//   env_cube_faces = 3        ; 1 .. 6: how many of the reflection map's six faces a frame redraws
+//   lamp_occlusion = on       ; off: the lamps' glows shine through the scenery that hides them
+//   wet_road = on             ; off: the road has no reflection of the scenery and its sky
+//   wet_road_interval = 1     ; 1 .. 4: how many frames a reflection is drawn in
+//   splash = on              ; on | off: the picture the game starts with (the splash)
 
 #include "platform/aspect.h"
 #include "platform/render_scale.h"
@@ -42,15 +48,47 @@ enum class Stretch { Automatic, On, Off };
 
 struct Video {
     bool fullscreen = false, vsync = true, limit_60fps = false, show_fps = false;
+#ifdef __SWITCH__
+    bool dynamic_resolution = true, sharp_menu_models = true, texture_packs = true;
+#else
     bool dynamic_resolution = gt3r::platform::is_mobile(), sharp_menu_models = true, texture_packs = true;
+#endif
     // Stretch images to 16:9: a mod's pictures drawn narrow for a TV that stretches the console's picture to 16:9 (4/3 wider in shape
     // than the disc's) drawn 4/3 wider about their middles, in their shape (app/picture_shape.h); the pages and everything else as they are.
     Stretch stretch_16_9 = Stretch::Automatic;
     bool quick_loading = true; // the loading pages: quick (a short dip to black) or the original's
     // Race cars' nearest wheels and tires are their showroom models' (race::CarVisual::Options::showroom_car), read as a race
     // loads; off: the race models' (a picture on a disc for the rim).
+#ifdef __SWITCH__
+    bool showroom_wheels = false;
+    int msaa = 1, anisotropy = 2;
+#else
     bool showroom_wheels = !gt3r::platform::is_mobile();
     int msaa = gt3r::platform::default_msaa(gt3r::platform::is_mobile()), anisotropy = 4;
+#endif
+    // The cars' reflection map (the course around the car the view is about, drawn into a cube the paint reads): off leaves
+    // the paint with a sky / scenery-colour gradient instead; env_cube_faces is how many of the cube's six faces a frame
+    // redraws (the rest the frames after).
+    bool car_reflections = true;
+#ifdef __SWITCH__
+    int env_cube_faces = 1;
+#else
+    int env_cube_faces = 3;
+#endif
+    // The lamps' glows and the scenery that hides them: the test is a ray a lamp's box across into the course's tree of
+    // triangles; off lets the glows shine through the scenery.
+    bool lamp_occlusion = true;
+    // The road's reflection (the mirrored scenery and its sky, blurred into the road): off leaves the road dry.
+    bool wet_road = true;
+    // How many frames a reflection is drawn in: 1 every frame, 2 every other one (the mirror is a blurred picture, a frame
+    // old is the same to the eye, and it is a whole scene drawn again).
+#ifdef __SWITCH__
+    int wet_road_interval = 2;
+#else
+    int wet_road_interval = 1;
+#endif
+    // The picture the game starts with (the splash, packaging/splash.png): off starts the game without it.
+    bool splash = true;
     std::optional<float> render_scale; // none: automatic
     float gamma = 1.0f;
     gt3r::platform::Aspect aspect = gt3r::platform::Aspect::Fill; // (16:9 and 4:3 are the player's choices)

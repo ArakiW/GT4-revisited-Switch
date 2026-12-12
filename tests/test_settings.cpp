@@ -113,7 +113,7 @@ TEST(settings_video_round_trip) {
     // The log's words for it: config.ini's.
     CHECK_EQ(describe(v), std::string("fullscreen on, vsync off, limit_60fps on, msaa 8, anisotropy 16, render_scale 1.25, dynamic_resolution on, "
                                       "menu_models console, texture_packs off, showroom_wheels " + std::string(v.showroom_wheels ? "on" : "off") +
-                                      ", aspect 4:3, stretch_images_to_16_9 off, split_screen side_by_side, gamma 1.15, gpu gles"));
+                                      ", aspect 4:3, stretch_images_to_16_9 off, split_screen side_by_side, gamma 1.15, gpu gles, splash on"));
     // Back to the defaults: the same again (gamma's line goes).
     Video{}.save(ini);
     CHECK(Video::load(ini) == Video{});

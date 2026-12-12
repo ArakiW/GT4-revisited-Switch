@@ -12,6 +12,12 @@
 #define pclose _pclose
 #endif
 
+// The platforms without a pipe to ffmpeg: there is no recording there. The Switch has no
+// ffmpeg to pipe into, and newlib has no popen at all.
+#if defined(__EMSCRIPTEN__) || defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_SWITCH)
+#define GT4R_NO_RECORDING 1
+#endif
+
 namespace gt4r {
 
 namespace {
@@ -95,7 +101,7 @@ void VideoRecorder::Wav::close() {
 bool VideoRecorder::start(int w, int h) {
     const char* codec = SDL_getenv("GT4R_RECORD_CODEC");
     const std::string cmd = ffmpeg_command(w, h, path_, codec ? codec : "");
-#if defined(__EMSCRIPTEN__) || defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+#if defined(GT4R_NO_RECORDING)
     LOG_ERROR("Recording: not available on this platform");
     return false;
 #else
@@ -171,9 +177,14 @@ void VideoRecorder::pace() {
 void VideoRecorder::finish() {
     sfx_.close();
     if (!pipe_) return;
+#if defined(GT4R_NO_RECORDING)
+    // No pipe was ever opened: there is nothing to close.
+    pipe_ = nullptr;
+#else
     const int rc = pclose(pipe_);
     pipe_ = nullptr;
     LOG_INFO("Recording finished: %d frames (%.2f s), ffmpeg exit %d", frames_, double(frames_) / kFps, rc);
+#endif
     if (realtime_)
         LOG_INFO("Recording held to the clock: the latest frame %.1f ms behind, %d frames over a 60th of a second late, %d stalls passed over",
                  double(max_late_ns_) / 1e6, late_frames_, reanchors_);

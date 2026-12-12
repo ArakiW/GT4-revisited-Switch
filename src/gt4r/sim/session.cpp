@@ -22,9 +22,17 @@
 #include "sim/exact/start.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
+#include <functional>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
 
 namespace gt4r::sim {
 
@@ -32,6 +40,100 @@ namespace ex = gt3r::sim::exact;
 using gt3r::ee::F;
 
 namespace {
+
+#ifdef __SWITCH__
+// Persistent 2-worker pool for Switch's 3 Cortex-A57 application cores (main thread on Core 0,
+// workers pinned to Cores 1 and 2 via svcSetThreadCoreMask). Uses brief atomic spin-yield
+// (~100 us) between back-to-back sim phases so workers wake in < 1 us without kernel futex
+// syscalls, then sleeps cleanly on cv_ when idle.
+class SimPool {
+public:
+    SimPool() {
+        for (int w = 0; w < 2; ++w) {
+            workers_[w] = std::thread([this, w] { worker_loop(w); });
+        }
+    }
+    ~SimPool() {
+        stop_.store(true, std::memory_order_release);
+        {
+            std::lock_guard lk(mu_);
+            gen_.fetch_add(1, std::memory_order_release);
+        }
+        cv_.notify_all();
+        for (std::thread& t : workers_)
+            if (t.joinable()) t.join();
+    }
+    void run(size_t n, const std::function<void(size_t, size_t)>& fn) {
+        if (n < 4) {
+            fn(0, n);
+            return;
+        }
+        const size_t c1 = (n + 2) / 3;
+        const size_t c2 = (2 * n + 2) / 3;
+        fn_ = &fn;
+        ranges_[0] = {c1, c2};
+        ranges_[1] = {c2, n};
+        pending_.store(2, std::memory_order_release);
+        const u64 next = gen_.load(std::memory_order_relaxed) + 1;
+        gen_.store(next, std::memory_order_seq_cst);
+        if (sleeping_.load(std::memory_order_seq_cst) > 0) {
+            std::lock_guard lk(mu_);
+            cv_.notify_all();
+        }
+        fn(0, c1);
+        while (pending_.load(std::memory_order_acquire) > 0) {
+            __asm__ volatile("yield" ::: "memory");
+        }
+    }
+
+private:
+    void worker_loop(int id) {
+        u64 core_mask = 0;
+        if (R_SUCCEEDED(svcGetInfo(&core_mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) {
+            const s32 target = id + 1;
+            if (core_mask & (1ull << target)) svcSetThreadCoreMask(CUR_THREAD_HANDLE, target, u32(1u << target));
+        }
+        u64 seen = 0;
+        for (;;) {
+            u64 g = gen_.load(std::memory_order_acquire);
+            if (g == seen) {
+                for (int spin = 0; spin < 2000; ++spin) {
+                    g = gen_.load(std::memory_order_acquire);
+                    if (g != seen || stop_.load(std::memory_order_acquire)) break;
+                    __asm__ volatile("yield" ::: "memory");
+                }
+            }
+            if (g == seen && !stop_.load(std::memory_order_acquire)) {
+                std::unique_lock lk(mu_);
+                sleeping_.fetch_add(1, std::memory_order_seq_cst);
+                cv_.wait(lk, [this, seen] { return stop_.load(std::memory_order_acquire) || gen_.load(std::memory_order_seq_cst) != seen; });
+                sleeping_.fetch_sub(1, std::memory_order_acq_rel);
+                g = gen_.load(std::memory_order_acquire);
+            }
+            if (stop_.load(std::memory_order_acquire)) return;
+            seen = g;
+            const auto* fn = fn_;
+            const auto rg = ranges_[id];
+            if (fn && rg.first < rg.second) (*fn)(rg.first, rg.second);
+            pending_.fetch_sub(1, std::memory_order_release);
+        }
+    }
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::thread workers_[2];
+    const std::function<void(size_t, size_t)>* fn_ = nullptr;
+    std::pair<size_t, size_t> ranges_[2]{};
+    std::atomic<u64> gen_{0};
+    std::atomic<int> pending_{0};
+    std::atomic<int> sleeping_{0};
+    std::atomic<bool> stop_{false};
+};
+
+SimPool& sim_pool() {
+    static SimPool pool;
+    return pool;
+}
+#endif
 
 const F k0 = F::raw(0), kHalf = F::raw(0x3F000000);
 const F kPi = F::raw(0x40490FDB);
@@ -657,7 +759,7 @@ void Session::ground_contact(ex::Car& c, Extra& x) {
 }
 
 // Phase 12 in the engine's order, the ground contact ours.
-void Session::chassis(size_t i) {
+void Session::chassis(size_t i, std::vector<rules::TireEmit>* out_emits) {
     ex::Car& c = cars_[i];
     Extra& x = extra_[i];
     if (gt4_rules_) rules::hub_offsets_xy(c, layouts_[i]); // (0x3458D0: by the wheel layout)
@@ -719,7 +821,8 @@ void Session::chassis(size_t i) {
         rules::wheel_spin(c, gx_[i].feel.anim, layouts_[i], k.special_x10, gx_[i].wear.category, gx_[i].body.in_line_x65c, k.throttle_share, k.brake_share); // (0x344040)
         std::array<rules::TireEmit, 4> e;
         const int n = rules::tire_emits(c, layouts_[i], gx_[i].wear.category, e); // (0x3668F0)
-        emits_.insert(emits_.end(), e.begin(), e.begin() + n);
+        std::vector<rules::TireEmit>& dst_emits = out_emits ? *out_emits : emits_;
+        dst_emits.insert(dst_emits.end(), e.begin(), e.begin() + n);
         rules::sway(c, gx_[i].feel.view, tables_.feel, gx_[i].feel.blend); // (0x34A668, 0x34A788)
     } else { // (0x3B25F0 = 0x344040)
         const rules::SpeedTables& k = speed_tables_[i];
@@ -831,33 +934,43 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
     emits_.clear();
     // The step's phases run one after another over every car, as the program's (0x34DB30): a driver decides (phase 5) while no
     // car has moved yet. Here the phases before the decision, the decision and the input, and the rest.
-    std::vector<race::CarInput> car_inputs(cars_.size());
-    std::vector<const std::array<F, 3>*> grips(cars_.size());
-    for (size_t i = 0; i < cars_.size(); ++i) {
-        if (posed(i)) continue; // (an online race's other car: it stands where its last pose left it until phase 13)
-        ex::Car& c = cars_[i];
-        race::CarInput& in = car_inputs[i];
-        if (i < inputs.size()) in = inputs[i];
-        // (a computer's car: its driver's grip, 0x467470; so a player's car its driver drives, driver kind not 0)
-        const std::array<F, 3>* grip = grips[i] = (in.computer || c.driver_kind != 0) && driver_grip_[i] ? &*driver_grip_[i] : nullptr;
-        if (gt4_rules_) {
-            sim::Extra& g = gx_[i];
-            const rules::WheelLayout& l = layouts_[i];
-            rules::save_previous(c, l);                                  // phase 1 (0x343ED0)
-            rules::layout7_step(c, g);                                   // phase 2 (0x355E10)
-            rules::moods(c, g, mood_tables_, l, tables_.bumps.soft, 0);  // phase 3 (0x35CA60; ❓ no pass-by states: no rival)
-            rules::start_hold(c, countdown, start_counters_[i]);          // (0x34C210 and the car's own counter)
-            { // phase 4 (0x357700; the pit stop's counter 0x35C0B8 not when the caller keeps it: set_pit_hold)
-                const u16 hold = c.hold;
-                if (i < pit_by_caller_.size() && pit_by_caller_[i]) c.hold = 0;
-                rules::prep(c, g, l, tables_, grip);
-                c.hold = hold;
+    scratch_inputs_.assign(cars_.size(), race::CarInput{});
+    scratch_grips_.assign(cars_.size(), nullptr);
+    auto& car_inputs = scratch_inputs_;
+    auto& grips = scratch_grips_;
+    auto run_prep = [&](size_t beg, size_t end) {
+        for (size_t i = beg; i < end; ++i) {
+            if (posed(i)) continue; // (an online race's other car: it stands where its last pose left it until phase 13)
+            ex::Car& c = cars_[i];
+            race::CarInput& in = car_inputs[i];
+            if (i < inputs.size()) in = inputs[i];
+            // (a computer's car: its driver's grip, 0x467470; so a player's car its driver drives, driver kind not 0)
+            const std::array<F, 3>* grip = grips[i] = (in.computer || c.driver_kind != 0) && driver_grip_[i] ? &*driver_grip_[i] : nullptr;
+            if (gt4_rules_) {
+                sim::Extra& g = gx_[i];
+                const rules::WheelLayout& l = layouts_[i];
+                rules::save_previous(c, l);                                  // phase 1 (0x343ED0)
+                rules::layout7_step(c, g);                                   // phase 2 (0x355E10)
+                rules::moods(c, g, mood_tables_, l, tables_.bumps.soft, 0);  // phase 3 (0x35CA60; ❓ no pass-by states: no rival)
+                rules::start_hold(c, countdown, start_counters_[i]);          // (0x34C210 and the car's own counter)
+                { // phase 4 (0x357700; the pit stop's counter 0x35C0B8 not when the caller keeps it: set_pit_hold)
+                    const u16 hold = c.hold;
+                    if (i < pit_by_caller_.size() && pit_by_caller_[i]) c.hold = 0;
+                    rules::prep(c, g, l, tables_, grip);
+                    c.hold = hold;
+                }
+            } else { // phases 1 and 4 (0x3B2480: Gran Turismo 4's 0x343ED0; 0x3BF608: Prologue's)
+                rules::save_previous(c, prologue_cars_[i].layout);
+                prologue::prep(c, prologue_cars_[i], prologue_feel_[i], prologue_step_, race_.prep.start_count, race_.prep.wear);
             }
-        } else { // phases 1 and 4 (0x3B2480: Gran Turismo 4's 0x343ED0; 0x3BF608: Prologue's)
-            rules::save_previous(c, prologue_cars_[i].layout);
-            prologue::prep(c, prologue_cars_[i], prologue_feel_[i], prologue_step_, race_.prep.start_count, race_.prep.wear);
         }
-    }
+    };
+#ifdef __SWITCH__
+    if (gt4_rules_ && !prologue_ && cars_.size() >= 4) sim_pool().run(cars_.size(), run_prep);
+    else run_prep(0, cars_.size());
+#else
+    run_prep(0, cars_.size());
+#endif
     for (size_t i = 0; i < cars_.size(); ++i) {
         if (posed(i)) { // (its driver plans along all the same: its line's heading and mode, for its prediction's active steering)
             race::CarInput none;
@@ -958,53 +1071,62 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
             }
         }
     }
-    for (size_t i = 0; i < cars_.size(); ++i) {
-        if (posed(i)) continue;
-        ex::Car& c = cars_[i];
-        const race::CarInput& in = car_inputs[i];
-        const std::array<F, 3>* grip = grips[i];
-        // A computer driver's own command: the road wheels' angle as the game's drivers set it (0x464F38 writes it into the
-        // steering command directly), within the full lock, past the pad's lock curve (no later phase reads the bounds).
-        if (!std::isnan(in.steer_angle)) {
-            const gt3r::ee::F lock = c.p.max_lock;
-            c.steer_cmd = prologue_ ? F(in.steer_angle) : F(std::clamp(in.steer_angle, -lock.host(), lock.host())); // (Prologue's: as it is)
-            if (prologue_) prologue::ai_steer_pct(c); // (0x3DDC40)
-            // (F +0x45C as the computer's path of 0x349FD0 makes it of the command 0x464F38 wrote)
-            if (gt4_rules_) gx_[i].input.steer_view = rules::steer_unit(c.steer_cmd) * F::raw(0x3F2AACD9);
+    auto run_dynamics = [&](size_t beg, size_t end) {
+        for (size_t i = beg; i < end; ++i) {
+            if (posed(i)) continue;
+            ex::Car& c = cars_[i];
+            const race::CarInput& in = car_inputs[i];
+            const std::array<F, 3>* grip = grips[i];
+            // A computer driver's own command: the road wheels' angle as the game's drivers set it (0x464F38 writes it into the
+            // steering command directly), within the full lock, past the pad's lock curve (no later phase reads the bounds).
+            if (!std::isnan(in.steer_angle)) {
+                const gt3r::ee::F lock = c.p.max_lock;
+                c.steer_cmd = prologue_ ? F(in.steer_angle) : F(std::clamp(in.steer_angle, -lock.host(), lock.host())); // (Prologue's: as it is)
+                if (prologue_) prologue::ai_steer_pct(c); // (0x3DDC40)
+                // (F +0x45C as the computer's path of 0x349FD0 makes it of the command 0x464F38 wrote)
+                if (gt4_rules_) gx_[i].input.steer_view = rules::steer_unit(c.steer_cmd) * F::raw(0x3F2AACD9);
+            }
+            if (gt4_rules_) {
+                // Gran Turismo 4's steering (0x3F7EA8): the angles, the follower, the slip angle's offset and the compliance.
+                sim::Extra& g = gx_[i];
+                rules::wheel_steer(c, g.steer, g.tires, layouts_[i], tables_.steer);
+            } else prologue::wheel_steer(c, prologue_cars_[i], *prologue_);
+            if (gt4_rules_) rules::slip_phase(c, gx_[i], layouts_[i], tables_);
+            else prologue::slip_ratios(c, prologue_cars_[i].tires, prologue_cars_[i].layout, *prologue_);
+            if (gt4_rules_) {
+                // Gran Turismo 4's aids (0x3F79A0): a computer's car (control source 2) by its driver's block, and so a
+                // player's car its driver drives (driver kind not 0, not in a pit stop's hold F +0x4BA), 0x3F7828.
+                const ex::Aids* driver = (in.computer || (c.driver_kind != 0 && c.hold == 0)) && driver_aids_[i] ? &*driver_aids_[i] : nullptr;
+                sim::Extra& g = gx_[i];
+                rules::AidRace ar = aid_race_;
+                ar.start_speed = pace_kmh_[i];
+                rules::aids(c, g.aids, g.tires, g.drive, layouts_[i], tables_.aids, ar, driver);
+            } else { // Prologue's (0x3E0838)
+                if ((in.computer || c.driver_kind != 0) && driver_aids_[i]) c.ai.aids = *driver_aids_[i];
+                prologue::AidRace r;
+                r.dirt = loose_, r.speed_cap = aid_race_.speed_cap, r.penalty_cap = aid_race_.start_cap;
+                r.penalty = c.driver_kind != 5 && prologue_feel_[i].penalty != 0;
+                if (r.penalty) --prologue_feel_[i].penalty; // (0x3C5FE8)
+                prologue::aids(c, prologue_cars_[i], prologue_aids_, r, race_.aids);
+            }
+            if (gt4_rules_) rules::dynamics(c, gx_[i], layouts_[i], tables_, grip);
+            else prologue::dynamics(c, prologue_cars_[i], race_.statics, race_.gears, race_.class_grip, *prologue_);
+            if (gt4_rules_) rules::brake_heat(c, layouts_[i], tables_.brake_heat, gx_[i].drive.d.tire_radius);
+            else prologue::brake_heat(c, prologue_cars_[i].layout, prologue_->brake_heat); // (0x3B3810)
+            if (prologue_) prologue::clear_hit(c); // phase 12 (0x3B9280)
+            if (gt4_rules_) {
+                rules::clear_hit(gx_[i].phases); // phase 12 (0x350308)
+                rules::hit_steps(gx_[i].phases); // (0x34DB30 after phase 12, before collision)
+            }
         }
-        if (gt4_rules_) {
-            // Gran Turismo 4's steering (0x3F7EA8): the angles, the follower, the slip angle's offset and the compliance.
-            sim::Extra& g = gx_[i];
-            rules::wheel_steer(c, g.steer, g.tires, layouts_[i], tables_.steer);
-        } else prologue::wheel_steer(c, prologue_cars_[i], *prologue_);
-        if (gt4_rules_) rules::slip_phase(c, gx_[i], layouts_[i], tables_);
-        else prologue::slip_ratios(c, prologue_cars_[i].tires, prologue_cars_[i].layout, *prologue_);
-        if (gt4_rules_) {
-            // Gran Turismo 4's aids (0x3F79A0): a computer's car (control source 2) by its driver's block, and so a
-            // player's car its driver drives (driver kind not 0, not in a pit stop's hold F +0x4BA), 0x3F7828.
-            const ex::Aids* driver = (in.computer || (c.driver_kind != 0 && c.hold == 0)) && driver_aids_[i] ? &*driver_aids_[i] : nullptr;
-            sim::Extra& g = gx_[i];
-            aid_race_.start_speed = pace_kmh_[i];
-            rules::aids(c, g.aids, g.tires, g.drive, layouts_[i], tables_.aids, aid_race_, driver);
-        } else { // Prologue's (0x3E0838)
-            if ((in.computer || c.driver_kind != 0) && driver_aids_[i]) c.ai.aids = *driver_aids_[i];
-            prologue::AidRace r;
-            r.dirt = loose_, r.speed_cap = aid_race_.speed_cap, r.penalty_cap = aid_race_.start_cap;
-            r.penalty = c.driver_kind != 5 && prologue_feel_[i].penalty != 0;
-            if (r.penalty) --prologue_feel_[i].penalty; // (0x3C5FE8)
-            prologue::aids(c, prologue_cars_[i], prologue_aids_, r, race_.aids);
-        }
-        if (gt4_rules_) rules::dynamics(c, gx_[i], layouts_[i], tables_, grip);
-        else prologue::dynamics(c, prologue_cars_[i], race_.statics, race_.gears, race_.class_grip, *prologue_);
-        if (gt4_rules_) rules::brake_heat(c, layouts_[i], tables_.brake_heat, gx_[i].drive.d.tire_radius);
-        else prologue::brake_heat(c, prologue_cars_[i].layout, prologue_->brake_heat); // (0x3B3810)
-        if (prologue_) prologue::clear_hit(c); // phase 12 (0x3B9280)
-        if (gt4_rules_) rules::clear_hit(gx_[i].phases); // phase 12 (0x350308)
-    }
-    // (0x34DB30 after phase 12, before the collision step: each car's recent hit's steps counted down)
-    if (gt4_rules_)
-        for (size_t i = 0; i < cars_.size(); ++i)
-            if (!posed(i)) rules::hit_steps(gx_[i].phases);
+    };
+#ifdef __SWITCH__
+    if (gt4_rules_ && !prologue_ && cars_.size() >= 4) sim_pool().run(cars_.size(), run_dynamics);
+    else run_dynamics(0, cars_.size());
+#else
+    run_dynamics(0, cars_.size());
+#endif
+    if (gt4_rules_ && !pace_kmh_.empty()) aid_race_.start_speed = pace_kmh_.back();
     // Between phases 12 and 13, where the program takes the other machines' cars in (0x3F1368): the posed cars at the step's end.
     for (size_t i = 0; i < posed_.size(); ++i)
         if (posed(i)) take_pose(i);
@@ -1013,7 +1135,8 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
     if (gt4_rules_) {
         // Phase 14 (0x3F4638): which cars are near which, the slipstream's targets; phase 15 (0x3F28B8): the part that
         // changes with speed.
-        std::vector<rules::NearCar> near(cars_.size());
+        scratch_near_.resize(cars_.size());
+        auto& near = scratch_near_;
         for (size_t i = 0; i < cars_.size(); ++i) near[i] = {&cars_[i], &gx_[i].near};
         rules::proximity(near, pairs_, F(road_->length), 0, japan_, simplified_chinese_);
         for (size_t i = 0; i < cars_.size(); ++i)
@@ -1023,6 +1146,28 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
         prologue::proximity(cars_, prologue_near_); // phase 14 (0x3DC1C8)
         for (size_t i = 0; i < cars_.size(); ++i) prologue::part_step(cars_[i], prologue_cars_[i], prologue_feel_[i]); // phase 15 (0x3B1C58)
     }
+#ifdef __SWITCH__
+    if (gt4_rules_ && !prologue_ && cars_.size() >= 4) {
+        scratch_per_emits_.resize(cars_.size());
+        for (auto& pe : scratch_per_emits_) pe.clear();
+        auto& per_emits = scratch_per_emits_;
+        sim_pool().run(cars_.size(), [&](size_t beg, size_t end) {
+            for (size_t i = beg; i < end; ++i)
+                if (!posed(i)) chassis(i, &per_emits[i]);
+        });
+        for (size_t i = 0; i < cars_.size(); ++i) {
+            ex::Car& c = cars_[i];
+            if (posed(i)) {
+                publish(i);
+                continue;
+            }
+            emits_.insert(emits_.end(), per_emits[i].begin(), per_emits[i].end());
+            rules::tire_wear(c, gx_[i].wear, gx_[i].tires, layouts_[i], tables_.wear); // (0x352EA0)
+            rules::flaps(c, layouts_[i], random_state_);
+            publish(i);
+        }
+    } else
+#endif
     for (size_t i = 0; i < cars_.size(); ++i) {
         ex::Car& c = cars_[i];
         if (posed(i)) {

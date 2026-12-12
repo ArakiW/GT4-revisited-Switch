@@ -1,7 +1,11 @@
 #include "gt4r/input/player_controls.h"
 
 #include "base/config.h"
+#include "base/log.h"
 #include "input/touch_controls.h"
+
+#include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_joystick.h>
 
 #include <algorithm>
 #include <cmath>
@@ -42,6 +46,66 @@ void save_config(const gt3r::InputManager& input, gt3r::IniDocument& ini) {
     constexpr std::pair<const char*, const char*> kWords[] = {{"player1", "race"}, {"player1", "rumble"}, {"player2", "race"}, {"player2", "rumble"}, {"ffb", "wheel_mode"}};
     for (const auto& [section, key] : kWords)
         if (const auto v = ini.get(section, key)) ini.set(section, key, our_word(*v));
+}
+
+const std::vector<std::pair<std::string, std::string>>& switch_race_bindings() {
+    // The Switch's controls. libnx reads ZL and ZR as buttons, never as an analog value, so a trigger
+    // there is all or nothing: the throttle and the brake are the right stick's halves, which are analog
+    // on every controller, with the triggers as an alternative. The stick's up is the negative half (SDL's
+    // Y axis is up-negative; libnx's is up-positive and the SDL driver in the fork inverts it).
+    static const std::vector<std::pair<std::string, std::string>> bindings = {
+        {"Cross", "pad.righty- deadzone=0.08 | pad.righttrigger"}, // accelerate
+        {"Square", "pad.righty+ deadzone=0.08 | pad.lefttrigger"},  // brake
+        {"LX", "pad.leftx deadzone=0.08"},                          // steer
+        {"LY", "pad.lefty deadzone=0.08"},
+        {"RX", "pad.rightx deadzone=0.08"},                         // look left / right
+        {"RY", "pad.lefty deadzone=0.08"},                         // look ahead / behind (the right stick's Y is the throttle)
+        {"Circle", "pad.east"},                                     // handbrake (B)
+        {"Triangle", "pad.leftshoulder"},                           // reverse (L)
+        {"R2", "pad.south"},                                        // shift up (A)
+        {"L2", "pad.west"},                                         // shift down (X)
+        {"R1", "pad.north"},                                        // change view (Y)
+        {"L1", "pad.rightstick"},                                   // look back
+        {"Start", "pad.start"},                                     // pause (+)
+        {"Up", "pad.dpup"},
+        {"Down", "pad.dpdown"},
+        {"Left", "pad.dpleft"},
+        {"Right", "pad.dpright"},
+    };
+    return bindings;
+}
+
+void apply_platform_defaults(gt3r::IniDocument& ini) {
+#if defined(SDL_PLATFORM_SWITCH)
+    const bool want = true;
+#else
+    const char* v = SDL_getenv("GT4R_SWITCH_CONTROLS");
+    const bool want = v && *v == '1'; // (the tests ask for the Switch's controls on any platform)
+#endif
+    if (!want) return;
+    // A player who bound the race controls keeps them.
+    if (ini.find("player1.race")) return;
+    for (const auto& [target, sources] : switch_race_bindings()) ini.set("player1.race", target, sources);
+    ini.set("player1", "race", "modern");
+    LOG_INFO("Controls: the right stick up accelerates, down brakes (ZR and ZL do too, at full)");
+}
+
+void log_controllers() {
+    int count = 0;
+    SDL_JoystickID* ids = SDL_GetJoysticks(&count);
+    if (!ids) return;
+    for (int i = 0; i < count; ++i) {
+        SDL_Gamepad* g = SDL_GetGamepadFromID(ids[i]);
+        const bool opened = g == nullptr;
+        if (opened) g = SDL_OpenGamepad(ids[i]);
+        if (!g) continue;
+        const char* name = SDL_GetGamepadName(g);
+        const char* mapping = SDL_GetGamepadMapping(g);
+        LOG_INFO("Controller %d: %s", i, name ? name : "(unnamed)");
+        LOG_INFO("  mapping: %s", mapping ? mapping : "(none)");
+        if (opened) SDL_CloseGamepad(g);
+    }
+    SDL_free(ids);
 }
 
 void register_extra_controls() {

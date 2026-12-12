@@ -1,7 +1,9 @@
 #include "gt4r/save/memory_card.h"
 
+#include "base/log.h"
 #include "gt4r/save/codec.h"
 #include "gt4r/save/prologue_data.h"
+#include "gt4r/save/replace.h"
 
 #include <chrono>
 #include <cstring>
@@ -29,6 +31,21 @@ u32 clock_word() {
 }
 
 int kb(size_t bytes) { return int((bytes + 1023) / 1024); }
+
+// A file a write left beside the real one: the new file not yet put in place (".new") or
+// the old file put aside (".old", ".old1"). They are not part of the save.
+bool is_leftover(const std::string& name) {
+    const auto ends = [&](const char* s) {
+        const size_t n = std::strlen(s);
+        return name.size() >= n && name.compare(name.size() - n, n, s) == 0;
+    };
+    if (ends(".new") || ends(".old")) return true;
+    const size_t at = name.rfind(".old");
+    if (at == std::string::npos || at + 4 >= name.size()) return false;
+    for (size_t i = at + 4; i < name.size(); ++i)
+        if (name[i] < '0' || name[i] > '9') return false;
+    return true;
+}
 
 // ASCII as the full-width Shift-JIS letters the save's title is written in (0x1D0438).
 Bytes full_width(const std::string& s) {
@@ -123,8 +140,12 @@ bool GameSave::write(const std::string& file, ByteSpan data) const {
         out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
         if (!out) return false;
     }
-    fs::rename(tmp, path, ec);
-    return !ec;
+    std::string why;
+    if (!replace_file(fs::path(tmp), fs::path(path), &why)) {
+        LOG_WARN("The save's file %s could not be written: %s", file.c_str(), why.c_str());
+        return false;
+    }
+    return true;
 }
 
 std::string GameSave::icon_path() const { return prologue_ ? "icon/gamedata.ico" : "icon/GT4_Gamedata.ico"; }
@@ -173,7 +194,11 @@ int GameSave::used_kb() const {
     // The folder's files in KB, plus one KB a two entries and one (0x1CC3C0).
     int total = 0, entries = 0;
     std::error_code ec;
-    for (const auto& e : fs::directory_iterator(folder_, ec)) total += kb(size_t(e.file_size(ec))), ++entries;
+    for (const auto& e : fs::directory_iterator(folder_, ec)) {
+        // (The files a write left behind are not on the card: they are not the save.)
+        if (is_leftover(e.path().filename().string())) continue;
+        total += kb(size_t(e.file_size(ec))), ++entries;
+    }
     return total + (entries + 1) / 2 + 1;
 }
 

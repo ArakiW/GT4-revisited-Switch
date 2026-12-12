@@ -122,12 +122,13 @@ private:
     // A set's animated models: a model holding their pictures, and their shapes of the frame.
     struct AnimatedSet {
         AnimatedModels models;
-        std::unique_ptr<render::GpuModel> textures, gpu;
+        std::unique_ptr<render::GpuModel> textures, gpu, morph_gpu;
         // The frame's shapes are made only for the models a view draws (a course's crowd is hundreds of people, few of them
         // in a view's list): by model number, the ones in gpu this frame; `all`: every one of them is.
         std::vector<u8> made;
         bool all = false;
-        std::vector<gt3r::scene::Mesh> meshes; // (kept for its storage)
+        bool synced = false; // sync_gpu ran for the current `made` set this frame
+        AnimatedModels::GpuCache cache;
     };
     // The scenery's animated models in `nodes` (null: all of them) shaped and in animated_.gpu, with those made before this frame.
     void make_animated(const std::vector<u16>* nodes) const;

@@ -1,4 +1,5 @@
 #include "gt4r/race/course_scene.h"
+#include "gt4r/app/frame_work.h"
 #include "gt4r/race/gadget_bodies.h"
 #include "gt4r/race/picture_scale.h"
 
@@ -88,9 +89,16 @@ std::unique_ptr<render::GpuModel> CourseScene::build_set(render::GpuContext& ctx
         if (!animated->models.empty()) {
             scene::Model holder = animated->models.textures();
             holder.name = label + "/animated";
-            animated->textures = std::make_unique<render::GpuModel>(ctx, holder);
+#ifdef __SWITCH__
+            const bool anim_array = !animated->models.has_layers() && ctx.gles_morph_array();
+#else
+            const bool anim_array = false;
+#endif
+            animated->textures = std::make_unique<render::GpuModel>(ctx, holder, false, anim_array);
             animated->gpu = std::make_unique<render::GpuModel>(ctx, *animated->textures);
             animated->gpu->keep_geometry();
+            animated->morph_gpu = std::make_unique<render::GpuModel>(ctx, *animated->textures);
+            animated->morph_gpu->keep_geometry();
         }
     }
     std::unique_ptr<render::GpuModel> gpu;
@@ -191,7 +199,12 @@ CourseScene::CourseScene(render::GpuContext& ctx, ByteSpan course_file, const st
         LOG_WARN("Course %s: no cones and boards (%s)", name.c_str(), e.what());
         gadgets_ = {};
     }
+#ifdef __SWITCH__
+    // Skip CLUT animation updates on the 64x64 car-reflection environment cubemap scenery.
+    env_scenery_ = build(ctx, course::kSlotEnvironment, name + "/env", false, false, nullptr, nullptr, false);
+#else
     env_scenery_ = build(ctx, course::kSlotEnvironment, name + "/env", false, false, nullptr, nullptr, true);
+#endif
     env_sky_ = build(ctx, course::kSlotEnvSky, name + "/env_sky", false, false);
 
     vis_[size_t(View::Race)] = gt3r::course::Visibility::parse(file_.section(data_, course::kSlotWorldVis));
@@ -278,29 +291,54 @@ void CourseScene::set_animation_state(const AnimationState& s) {
     animated_.models.restore(s.scenery), animated_sky_.models.restore(s.sky), clut_animations_.set_state(s.colors);
 }
 void CourseScene::upload_animations(std::span<const CarState> cars) {
+    const bool prof = gt4r_profile_enabled();
+#ifdef __SWITCH__
+    const bool time_clut = true;
+#else
+    const bool time_clut = prof;
+#endif
+    const Uint64 t0 = time_clut ? SDL_GetTicksNS() : 0;
     clut_animations_.upload();
+    const Uint64 t1 = time_clut ? SDL_GetTicksNS() : 0;
+    if (time_clut) gt4r_frame_work.clut += double(t1 - t0) / 1e6;
     if (animated_.gpu) {
         // Posed now; shaped and uploaded as the frame's views ask for them (add_items).
         animated_.models.pose(cars);
-        animated_.made.assign(animated_.made.size(), 0), animated_.all = false;
+        animated_.made.assign(animated_.made.size(), 0);
+        animated_.all = false;
+        animated_.synced = false;
     }
-    if (animated_sky_.gpu) animated_sky_.gpu->update_geometry(animated_sky_.models.meshes(cars));
+    const Uint64 t2 = prof ? SDL_GetTicksNS() : 0;
+    if (prof) gt4r_frame_work.anim_pose += double(t2 - t1) / 1e6;
+    if (animated_sky_.gpu && animated_sky_.morph_gpu) {
+        animated_sky_.models.pose(cars);
+        animated_sky_.models.sync_gpu(*animated_sky_.gpu, *animated_sky_.morph_gpu, animated_sky_.cache, {});
+    }
+    if (prof) gt4r_frame_work.anim += double(SDL_GetTicksNS() - t1) / 1e6;
 }
 
 void CourseScene::make_animated(const std::vector<u16>* nodes) const {
     AnimatedSet& a = animated_;
-    if (!a.gpu || a.all) return;
-    bool more = false;
-    if (!nodes) more = a.all = true;
-    else
+    if (!a.gpu || (a.all && a.synced)) return;
+    bool more = !a.synced;
+    if (!nodes) {
+        if (!a.all) a.all = true, more = true;
+    } else {
         for (u16 n : *nodes) {
             if (n >= a.made.size()) a.made.resize(size_t(n) + 1, 0);
             if (!a.made[n]) a.made[n] = 1, more = true;
         }
+    }
     if (!more) return;
-    a.meshes.clear();
-    a.models.build(a.meshes, a.all ? std::span<const u8>{} : std::span<const u8>(a.made));
-    a.gpu->update_geometry(a.meshes);
+    const bool prof = gt4r_profile_enabled();
+    const Uint64 t0 = prof ? SDL_GetTicksNS() : 0;
+    a.models.sync_gpu(*a.gpu, *a.morph_gpu, a.cache, a.all ? std::span<const u8>{} : std::span<const u8>(a.made));
+    a.synced = true;
+    if (prof) {
+        const double dt = double(SDL_GetTicksNS() - t0) / 1e6;
+        gt4r_frame_work.anim += dt;
+        gt4r_frame_work.anim_sync += dt;
+    }
 }
 
 void CourseScene::add_items(std::vector<render::DrawItem>& items, const render::Vec3& eye, View view,
@@ -309,19 +347,27 @@ void CourseScene::add_items(std::vector<render::DrawItem>& items, const render::
     const bool mirror = view == View::Mirror || view == View::HalfMirror;
     // The sky is drawn round the camera with the view's translation taken off.
     const render::GpuModel* sky = mirror && mirror_sky_ ? mirror_sky_.get() : sky_.get();
-    const render::GpuModel* planes = !(mirror && mirror_sky_) && animated_sky_.gpu && animated_sky_.gpu->valid() ? animated_sky_.gpu.get() : nullptr;
-    for (const render::GpuModel* model : {sky, planes}) {
+    const render::GpuModel* planes_s = !(mirror && mirror_sky_) && animated_sky_.gpu && animated_sky_.gpu->valid() ? animated_sky_.gpu.get() : nullptr;
+    const render::GpuModel* planes_m = !(mirror && mirror_sky_) && animated_sky_.morph_gpu && animated_sky_.morph_gpu->valid() ? animated_sky_.morph_gpu.get() : nullptr;
+    const render::GpuModel* sky_models[3] = {sky, planes_s, planes_m};
+    int last_sky = -1;
+    for (int k = 0; k < 3; ++k)
+        if (sky_models[k]) last_sky = k;
+    bool sky_first = true;
+    for (int k = 0; k < 3; ++k) {
+        const render::GpuModel* model = sky_models[k];
         if (!model) continue;
         // With its own depth (the dome's flat top lies behind its upper ring and must not cover
         // it), cleared after it; no fog.
         render::DrawItem it{model, render::translate(eye), 0};
         it.in_order = true;
-        it.in_order_join = model == planes && sky;
-        it.depth_reset = model == planes || !planes;
+        it.in_order_join = !sky_first;
+        it.depth_reset = k == last_sky;
         it.no_fog = true;
         it.draw_distance = 0;
         it.lights = lights;
         items.push_back(it);
+        sky_first = false;
     }
     if (backdrop_ && !mirror) {
         render::DrawItem it{backdrop_.get(), {}, 0};
@@ -351,6 +397,11 @@ void CourseScene::add_items(std::vector<render::DrawItem>& items, const render::
         make_animated(nodes);
         if (animated_.gpu && animated_.gpu->valid()) {
             it.model = animated_.gpu.get();
+            it.in_order_join = true;
+            items.push_back(it);
+        }
+        if (animated_.morph_gpu && animated_.morph_gpu->valid()) {
+            it.model = animated_.morph_gpu.get();
             it.in_order_join = true;
             items.push_back(it);
         }

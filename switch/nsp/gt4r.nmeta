@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<NintendoSdkMeta>
+    <Core>
+        <Name>Application</Name>
+        <!-- Low 16 bits have the application bit (0x8000) set so Horizon OS am accepts the title. -->
+        <ApplicationId>0x0100673400048000</ApplicationId>
+        <ProgramIndex>0</ProgramIndex>
+        <MainThreadStackSize>0x200000</MainThreadStackSize>
+        <Is64BitInstruction>True</Is64BitInstruction>
+        <ProcessAddressSpace>AddressSpace64Bit</ProcessAddressSpace>
+        <FsAccessControlData>
+            <FlagPresets>Debug</FlagPresets>
+        </FsAccessControlData>
+    </Core>
+
+    <Application>
+        <Title>
+            <Language>AmericanEnglish</Language>
+            <Name>GT4 Revisited</Name>
+            <Publisher>ArakiW</Publisher>
+        </Title>
+        <Icon>
+            <Language>AmericanEnglish</Language>
+            <IconPath>@GT4_ICON_PATH@</IconPath>
+        </Icon>
+        <DisplayVersion>0.1.5</DisplayVersion>
+        <StartupUserAccount>None</StartupUserAccount>
+        <UserAccountSwitchLock>Disable</UserAccountSwitchLock>
+        <Screenshot>Allow</Screenshot>
+        <VideoCapture>Manual</VideoCapture>
+        <SupportedLanguage>AmericanEnglish</SupportedLanguage>
+        <Rating>
+            <Organization>ESRB</Organization>
+            <Age>0</Age>
+        </Rating>
+        <UserAccountSaveDataSize>0x0000000000000000</UserAccountSaveDataSize>
+        <UserAccountSaveDataJournalSize>0x0000000000000000</UserAccountSaveDataJournalSize>
+        <LogoType>LicensedByNintendo</LogoType>
+        <ReleaseVersion>0</ReleaseVersion>
+    </Application>
+</NintendoSdkMeta>

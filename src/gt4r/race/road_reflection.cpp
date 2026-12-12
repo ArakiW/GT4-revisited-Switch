@@ -99,6 +99,9 @@ SDL_GPUTexture* RoadReflection::render(render::View3D& v, const render::Mat4& vi
                                        const std::vector<render::DrawItem>& items, const render::DrawOptions& main) {
     SDL_GPUTexture* t = wet_.render(v, view, proj, eye, items, main);
     if (!t || !blur_quad_) return t;
+    if (blur_ >= 2) {
+        if (SDL_GPUTexture* blurred = v.blur_offscreen(0, 1, 2, width_, height_, blur_)) return blurred;
+    }
     render::DrawOptions bo;
     for (float& c : bo.clear) c = 0;
     bo.fog = false;

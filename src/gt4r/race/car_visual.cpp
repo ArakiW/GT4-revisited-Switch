@@ -1114,7 +1114,11 @@ int CarVisual::level(const CarState& s, const render::Vec3& eye, const LodView* 
     const float depth = std::max(render::dot(c - eye, view->forward), 0.0001f);
     const float v = view->k * lod_size_ / depth;
     constexpr float kT = 200;
+#ifdef __SWITCH__
+    return shown(v > kT * 1.175f ? 0 : v > kT * 0.80f ? 1 : 2);
+#else
     return shown(v > kT ? 0 : v > kT * 0.33f ? 1 : 2);
+#endif
 }
 
 void CarVisual::add_items(std::vector<render::DrawItem>& items, const CarState& s, const render::Vec3& eye, float step, const LodView* view, bool wheels,
@@ -1179,7 +1183,11 @@ void CarVisual::add_items(std::vector<render::DrawItem>& items, const CarState& 
                     items.push_back(it);
                 }
             }
+#ifdef __SWITCH__
+        } else if (lod == 0 && brakes_[size_t(w)]) items.push_back({brakes_[size_t(w)].get(), wheel_frame(s, spec_, w), lod});
+#else
         } else if (brakes_[size_t(w)]) items.push_back({brakes_[size_t(w)].get(), wheel_frame(s, spec_, w), lod});
+#endif
         if (const float glow = brake_glow(s.wheels[w].brake_heat); !gt3_file_ && glow > 0 && glows_[size_t(w)]) {
             render::DrawItem it{glows_[size_t(w)].get(), wheel_frame(s, spec_, w), lod};
             it.alpha = glow;
@@ -1264,10 +1272,22 @@ bool CarVisual::road_mirror(const CarState& s, Mat4& out) const {
 }
 
 bool CarVisual::add_mirror_items(std::vector<render::DrawItem>& items, const CarState& s, const render::Vec3& eye, const Motion* motion) const {
+    const render::Vec3 d = v3(s.position) - eye;
+    const float dist2 = render::dot(d, d);
+#ifdef __SWITCH__
+    if (dist2 > 55.0f * 55.0f) return false;
+#else
+    if (dist2 > 90.0f * 90.0f) return false;
+#endif
     Mat4 m;
     if (!road_mirror(s, m)) return false;
     const size_t first = items.size();
-    add_items(items, s, eye, 1.0f / 60, nullptr, true, motion);
+    const float dist = std::sqrt(dist2);
+    const render::Vec3 fwd = dist > 1e-4f ? d * (1.0f / dist) : render::Vec3{0, 0, -1};
+    // The wet-road mirror is a small heavily-blurred texture; use a coarse LOD view and step=0
+    // (skips showroom wheel spin-copy/mask/occlusion rays).
+    const LodView mirror_lod{fwd, 80.0f};
+    add_items(items, s, eye, 0.0f, &mirror_lod, true, motion);
     for (size_t i = first; i < items.size(); ++i) items[i].transform = m * items[i].transform;
     return true;
 }
@@ -1311,7 +1331,29 @@ void CarVisual::add_shadow_items(std::vector<render::DrawItem>& items, const Car
         };
         if (light && light->lamps) {
             // The lamps' shadows, one away from each.
-            for (const CarLight::Cast& k : light->casts) cast(k.shear, shadow_look_.alpha * shadow_look_.light_factor > 0 ? k.alpha / (shadow_look_.alpha * shadow_look_.light_factor) : k.alpha);
+            const float denom = shadow_look_.alpha * shadow_look_.light_factor;
+#ifdef __SWITCH__
+            bool far_car = false;
+            if (view) {
+                const render::Vec3 dv = v3(s.position) - view->eye;
+                far_car = render::dot(dv, dv) > 25.0f * 25.0f;
+            }
+            const size_t max_casts = far_car ? 1u : 2u;
+            if (light->casts.size() > max_casts) {
+                const CarLight::Cast* top[2] = {nullptr, nullptr};
+                for (const CarLight::Cast& k : light->casts) {
+                    if (!top[0] || k.alpha > top[0]->alpha) {
+                        top[1] = top[0];
+                        top[0] = &k;
+                    } else if (max_casts > 1 && (!top[1] || k.alpha > top[1]->alpha)) {
+                        top[1] = &k;
+                    }
+                }
+                for (size_t ci = 0; ci < max_casts && top[ci]; ++ci)
+                    cast(top[ci]->shear, denom > 0 ? top[ci]->alpha / denom : top[ci]->alpha);
+            } else
+#endif
+            for (const CarLight::Cast& k : light->casts) cast(k.shear, denom > 0 ? k.alpha / denom : k.alpha);
         } else cast(shadow_look_.shear, light ? light->shadow : 1.0f);
     }
     if (shadow_[1]) items.push_back({shadow_[1].get(), ground, 0});

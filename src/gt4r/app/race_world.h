@@ -8,6 +8,7 @@
 
 #include "gt4r/formats/replay/demonstration.h"
 #include "gt4r/app/app.h"
+#include "gt4r/app/frame_work.h"
 #include "base/ee_float.h"
 #include "gt4r/race/glow_filter.h"
 #include "gt4r/race/car_visual.h"

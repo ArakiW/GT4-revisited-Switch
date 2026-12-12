@@ -50,9 +50,25 @@ endif()
 # (that file is written for the top of a tree, so it is not added as a subdirectory).
 file(GLOB_RECURSE GT3R_ENGINE_SOURCES CONFIGURE_DEPENDS ${GT3R_DIR}/src/*.cpp)
 list(FILTER GT3R_ENGINE_SOURCES EXCLUDE REGEX "/src/app/")
+if(NINTENDO_SWITCH)
+  # The Switch's C library (newlib) has no realtime signals on this target, so the shared
+  # engine's crash handler, which installs one, cannot be compiled there. The game brings
+  # its own (src/gt4r/platform/switch_crash_handlers.cpp).
+  list(FILTER GT3R_ENGINE_SOURCES EXCLUDE REGEX "platform/crash_handlers\\.cpp$")
+endif()
 add_library(gt3r_engine STATIC ${GT3R_ENGINE_SOURCES})
 target_include_directories(gt3r_engine PUBLIC ${GT3R_DIR}/src)
 target_link_libraries(gt3r_engine PUBLIC SDL3::SDL3 ZLIB::ZLIB chdr-static)
+if(NINTENDO_SWITCH)
+  # Mesa on the Switch (devkitPro's switch-mesa) is a static library: there is no libEGL.so on
+  # the console, so SDL's EGL entry points are linked straight into the NRO. They go after SDL3,
+  # which is where they are referenced (static archives only satisfy what is already undefined).
+  target_link_libraries(gt3r_engine PUBLIC
+    "${DEVKITPRO}/portlibs/switch/lib/libEGL.a"
+    "${DEVKITPRO}/portlibs/switch/lib/libglapi.a"
+    "${DEVKITPRO}/portlibs/switch/lib/libdrm_nouveau.a"
+    m)
+endif()
 if(APPLE)
   target_link_libraries(gt3r_engine PUBLIC objc)
 endif()
@@ -121,6 +137,18 @@ add_custom_command(OUTPUT ${GT4R_APP_ICON_SRC}
   COMMENT "Embedding the application icon"
   VERBATIM)
 add_library(gt4r_app_icon STATIC ${GT4R_APP_ICON_SRC})
+# The boot splash (packaging/splash.png), embedded like the icon: the picture the game starts
+# with is in the program itself, so it is there on every platform (the console's card holds
+# the game alone).
+set(GT4R_SPLASH_PNG ${CMAKE_SOURCE_DIR}/packaging/splash.png)
+set(GT4R_SPLASH_SRC ${CMAKE_BINARY_DIR}/generated/splash_data.cpp)
+add_custom_command(OUTPUT ${GT4R_SPLASH_SRC}
+  COMMAND ${CMAKE_COMMAND} -DOUT=${GT4R_SPLASH_SRC} -DNAMESPACE=gt4r::splash_data -DNAMES=kSplashPng
+          -DFILES=${GT4R_SPLASH_PNG} -P ${GT3R_DIR}/cmake/EmbedFiles.cmake
+  DEPENDS ${GT4R_SPLASH_PNG} ${GT3R_DIR}/cmake/EmbedFiles.cmake
+  COMMENT "Embedding the boot splash"
+  VERBATIM)
+add_library(gt4r_splash STATIC ${GT4R_SPLASH_SRC})
 # Its UI toolkit (src/app there is the GT3 game's executable; these files are the
 # game-independent part), and the online lobby without a game (its side is app/screen_online.cpp).
 set(GT3R_UI_SOURCES ${GT3R_DIR}/src/app/ui.cpp ${GT3R_DIR}/src/app/ui_font.cpp ${GT3R_DIR}/src/app/button_prompts.cpp ${GT3R_DIR}/src/app/text_keyboard.cpp
@@ -142,6 +170,15 @@ set(GT4R_VERSION "${PROJECT_VERSION}${GT4R_VERSION_SUFFIX}")
 configure_file(${CMAKE_SOURCE_DIR}/cmake/gt4r_version.h.in ${CMAKE_BINARY_DIR}/generated/gt4r_version.h @ONLY)
 file(GLOB_RECURSE GT4R_ENGINE_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/gt4r/*.cpp)
 list(FILTER GT4R_ENGINE_SOURCES EXCLUDE REGEX "/src/gt4r/app/")
+if(NOT NINTENDO_SWITCH)
+  # The console's own crash handler, for the platforms where the shared engine's works.
+  list(FILTER GT4R_ENGINE_SOURCES EXCLUDE REGEX "switch_crash_handlers\\.cpp$")
+  # The console's own memory probe (src/gt4r/platform/switch_memory.cpp): only a console
+  # can be asked how much memory the game was given.
+  list(FILTER GT4R_ENGINE_SOURCES EXCLUDE REGEX "switch_memory\\.cpp$")
+else()
+  list(FILTER GT4R_ENGINE_SOURCES EXCLUDE REGEX "platform/memory\\.cpp$")
+endif()
 add_library(gt4r_engine STATIC ${GT4R_ENGINE_SOURCES})
 target_include_directories(gt4r_engine PUBLIC src)
 target_link_libraries(gt4r_engine PUBLIC gt3r_engine PRIVATE speexdec)
@@ -157,7 +194,7 @@ if(ANDROID)
 else()
   add_executable(gt4r ${GT4R_APP_SOURCES} ${GT3R_UI_SOURCES})
 endif()
-target_link_libraries(gt4r PRIVATE gt4r_engine gt3r_ui_fonts gt4r_app_icon)
+target_link_libraries(gt4r PRIVATE gt4r_engine gt3r_ui_fonts gt4r_app_icon gt4r_splash)
 target_include_directories(gt4r SYSTEM PRIVATE ${GT3R_DIR}/third_party/stb)
 # Windows VR builds: the OpenXR loader next to gt4r.exe (the engine's Dependencies.cmake downloads it).
 if(GT3R_OPENXR_LOADER)
@@ -185,7 +222,8 @@ if(GT4R_BUILD_TESTS AND NOT IOS)
       ${GT3R_DIR}/tools/diffharness/ee_vu0.cpp)
   file(GLOB GT4DIFF_CHECKS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tools/gt4diff/*.cpp)
   list(FILTER GT4DIFF_CHECKS EXCLUDE REGEX "/main\\.cpp$")
-  add_executable(gt4r_tests ${GT4R_TEST_SOURCES} ${GT4DIFF_CHECKS} ${GT3R_EE_SOURCES})
+  # The self-check (the console's own report) is the executable's own file, but the tests measure it.
+  add_executable(gt4r_tests ${GT4R_TEST_SOURCES} ${GT4DIFF_CHECKS} ${GT3R_EE_SOURCES} ${CMAKE_SOURCE_DIR}/src/gt4r/app/selfcheck.cpp)
   target_include_directories(gt4r_tests PRIVATE ${GT3R_DIR}/tools/diffharness ${CMAKE_SOURCE_DIR}/tools/gt4diff)
   target_link_libraries(gt4r_tests PRIVATE gt4r_engine ${CMAKE_DL_LIBS})
   add_test(NAME unit COMMAND gt4r_tests)
@@ -193,3 +231,16 @@ endif()
 
 # Icon, app bundle and install rules for the release packages.
 include(cmake/Packaging.cmake)
+
+# ---------------------------------------------------------------------------
+# Nintendo Switch (homebrew): the game as an NRO with its title metadata.
+# The platform cmake file (devkitPro Platform/NintendoSwitch.cmake) provides
+# nx_generate_nacp and nx_create_nro.
+# ---------------------------------------------------------------------------
+if(NINTENDO_SWITCH)
+  nx_generate_nacp(OUTPUT gt4r.nacp NAME "GT4 Revisited" AUTHOR "GT4 Revisited" VERSION "${GT4R_VERSION}")
+  nx_create_nro(gt4r NACP gt4r.nacp)
+  # newlib (the Switch's C library) has no O_CLOEXEC: its open() takes FD_CLOEXEC instead,
+  # which its descriptor handling ignores the way the flag does elsewhere.
+  target_compile_definitions(gt3r_engine PUBLIC O_CLOEXEC=0)
+endif()

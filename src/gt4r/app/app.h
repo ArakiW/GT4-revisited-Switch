@@ -8,8 +8,10 @@
 #include "app/ui.h"
 #include "audio/audio_engine.h"
 #include "base/config.h"
+#include "gt4r/app/boot_splash.h"
 #include "gt4r/app/performance_hint.h"
 #include "gt4r/app/pipeline_warm.h"
+#include "gt4r/app/selfcheck.h"
 #include "gt4r/video/video_recorder.h"
 #include "gt4r/audio/app_sound.h"
 #include "gt4r/audio/your_music.h"
@@ -359,6 +361,9 @@ private:
     std::unique_ptr<gt3r::render::GpuContext> gpu_;
     PipelineWarmer gt4_pipelines_; // GT4's pipelines the engine's warm-up leaves out (stopped before gpu_ goes)
     std::unique_ptr<Ui> ui_;
+    BootSplash splash_;             // the picture the game starts with (gt4r/app/boot_splash.h)
+    bool splash_active_ = false;    // it is on the screen now
+    Uint64 splash_until_ = 0;       // when it starts to fade away (ns)
     std::unique_ptr<gt3r::InputManager> input_;
     std::unique_ptr<gt3r::AudioEngine> audio_;
     std::unique_ptr<Disc> disc_;
@@ -390,6 +395,8 @@ private:
     std::string start_;                 // --screen cars | courses: the hub's item opened at start
     std::string shot_path_;             // --shot: a picture of one frame, then quit
     int shot_frame_ = 30;               // --shot-frame
+    bool selfcheck_on_ = false;         // --selfcheck: the hardware's own report
+    SelfCheck selfcheck_;               // what it saw
     bool paced_ = true;                 // --shot's frames held to 60 a second (--fast: as fast as they come)
     std::vector<std::string> keys_;     // --keys: scripted menu presses (tests, pictures)
     size_t key_ = 0;

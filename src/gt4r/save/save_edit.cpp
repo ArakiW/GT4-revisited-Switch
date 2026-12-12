@@ -1,9 +1,11 @@
 #include "gt4r/save/save_edit.h"
 
+#include "gt4r/base/file_copy.h"
 #include "gt4r/save/card_image.h"
 #include "gt4r/save/codec.h"
 #include "gt4r/save/memory_card.h"
 #include "gt4r/save/prologue_data.h"
+#include "gt4r/save/replace.h"
 
 #include "formats/ps2/memcard.h"
 
@@ -62,11 +64,10 @@ bool write_file(const fs::path& p, ByteSpan data, std::string* why) {
             return false;
         }
     }
-    fs::rename(tmp, p, ec);
-    if (ec) {
-        if (why) *why = "cannot replace " + p.filename().string() + ": " + ec.message();
-        std::error_code ignored;
-        fs::remove(tmp, ignored);
+    std::string reason;
+    if (!replace_file(tmp, p, &reason)) {
+        if (why) *why = "cannot replace " + p.filename().string() + ": " + reason;
+        // (The new file is left beside it: it is the only copy of what was to be written.)
         return false;
     }
     return true;
@@ -417,10 +418,12 @@ SaveDocument::Written SaveDocument::write(const std::string& backups) {
         fs::path to = fs::path(backups) / (time_stamp() + " " + (what.empty() ? "save" : what));
         for (int i = 2; fs::exists(to, ec); ++i) to = fs::path(backups) / (time_stamp() + " (" + std::to_string(i) + ") " + what);
         fs::create_directories(place_.kind == EditPlace::Kind::Image ? to.parent_path() : to, ec);
-        if (place_.kind == EditPlace::Kind::Image) fs::copy_file(from, to, ec);
-        else fs::copy(from, to / from.filename(), fs::copy_options::recursive, ec);
-        if (ec) {
-            r.message = "Nothing was written: the backup could not be made (" + ec.message() + ").";
+        // (The bytes are copied by hand: the console's own copy is not implemented.)
+        std::string why;
+        const bool copied = place_.kind == EditPlace::Kind::Image ? copy_file_bytes(from, to, &why)
+                                                                   : copy_folder(from, to / from.filename(), &why);
+        if (!copied) {
+            r.message = "Nothing was written: the backup could not be made (" + why + ").";
             return r;
         }
         backup_ = to.string();

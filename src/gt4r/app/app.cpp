@@ -1,12 +1,15 @@
 #include "gt4r/app/app.h"
 #include "gt4r/app/app_identity.h"
+#include "gt4r/app/boot_splash.h"
 #include "gt4r/app/launcher.h"
+#include "gt4r/app/paths.h"
 #include "gt4r/app/online.h"
 #include "gt4r/app/presence.h"
 #include "gt4r/app/updates.h"
 
 #include "gt4r/input/player_controls.h"
 #include "gt4r/menu/program_tables.h"
+#include "gt4r/platform/memory.h"
 
 #include "app/button_prompts.h"
 #include "base/file.h"
@@ -36,6 +39,12 @@
 #include <mach/mach.h>
 #elif defined(__linux__)
 #include <unistd.h>
+#endif
+
+#if defined(SDL_PLATFORM_SWITCH)
+// libnx's headers declare C functions without an extern "C" of their own: <switch.h> is
+// the one that opens the block they belong in.
+#include <switch.h>
 #endif
 
 namespace gt4r {
@@ -146,10 +155,44 @@ std::string user_data_dir() {
         dir = pref;
         SDL_free(pref);
     }
+#if defined(SDL_PLATFORM_SWITCH)
+    // Switch: the SD card, in the folder the NRO lives in. SDL's own preference path is
+    // just the working directory there, which is not dependable (nxlink runs the NRO from
+    // elsewhere), so the folder is fixed and depends on neither.
+    dir = "sdmc:/switch/gt4r/";
+#endif
     return dir;
 }
 
 bool App::init(int argc, char** argv) {
+#if defined(SDL_PLATFORM_SWITCH)
+    // The Switch's filesystems, mounted before anything reads or writes a file: the SD
+    // card (sdmc:/, where the game, the disc image and the saves live) and the NRO's own
+    // romfs. libnx mounts them into newlib's device table, so the ordinary stdio calls
+    // work on them afterwards.
+    if (fsdevMountSdmc() != 0) LOG_WARN("The SD card could not be mounted");
+    romfsInit();
+    // The console's network sockets, for the engine's own net code.
+    if (socketInitializeDefault() != 0) LOG_WARN("The network sockets could not be initialized");
+    // The engine's own data folder (game::user_data_dir, in the shared engine) reads
+    // GT3R_DATA_DIR first, so the whole game - saves, logs, args.txt - keeps to the one
+    // folder on the SD card.
+    SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "GT3R_DATA_DIR", "sdmc:/switch/gt4r/", true);
+    setenv("GT3R_DATA_DIR", "sdmc:/switch/gt4r/", 1); // (for what reads the process environment)
+    // The console's own stick sign (the port takes the raw Y as up-positive, but nothing on
+    // a machine without a console can prove it, so the player can say which way theirs
+    // goes: config.ini's [switch] invert_y = 1). It has to be known before SDL starts:
+    // SDL builds the pads' mapping when the joystick subsystem starts, and the mapping
+    // fixes the sign for good (the card's args.txt can say the same with
+    // --env GT4R_SWITCH_INVERT_Y=1, which is read before SDL starts as well).
+    {
+        if (const auto cfg = gt3r::IniDocument::load("sdmc:/switch/gt4r/config.ini"))
+            if (const auto v = cfg->get("switch", "invert_y"); v && *v != "0") {
+                SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "GT4R_SWITCH_INVERT_Y", "1", true);
+                setenv("GT4R_SWITCH_INVERT_Y", "1", 1); // (what reads std::getenv, as the --env option does)
+            }
+    }
+#endif
     SDL_SetAppMetadata(kAppName, GT4R_VERSION, kAppId);
     name_the_engine();
     // The log file first, so that it has everything after it: gt4r.log in the data folder (app_identity.h), the session before
@@ -165,13 +208,37 @@ bool App::init(int argc, char** argv) {
     // there sets a variable the run reads.
     std::vector<std::string> arg_list(argv, argv + argc);
     std::vector<char*> arg_ptrs;
-    if (mobile)
+#if defined(SDL_PLATFORM_SWITCH)
+    // Switch: the console has no command line of its own either; <data>/args.txt holds one
+    // argument a line (the disc image, then the options).
+    const bool switch_args = true;
+#else
+    const bool switch_args = false;
+#endif
+    // The arguments of the file. A console (and a phone) has no command line of its own: the
+    // file holds them all - the disc image first, the options after it.
+    std::vector<std::string> file_args;
+    if (mobile || switch_args)
         if (const std::optional<Bytes> extra = gt3r::read_host_file(user_data_dir() + "args.txt")) {
-            for (std::string_view line : gt3r::split(std::string_view(reinterpret_cast<const char*>(extra->data()), extra->size()), '\n'))
-                if (const std::string_view a = gt3r::trim(line); !a.empty()) arg_list.emplace_back(a);
-            for (size_t i = 1; i + 1 < arg_list.size(); ++i) {
-                if (arg_list[i] != "--env") continue;
-                const std::string& kv = arg_list[++i];
+            for (std::string_view line : gt3r::split(std::string_view(reinterpret_cast<const char*>(extra->data()), extra->size()), '\n')) {
+                const std::string_view t = gt3r::trim(line);
+                if (t.empty()) continue;
+                // An option and its value on one line ("--shot sdmc:/shot.png") are two
+                // arguments; a value with spaces in it goes on a line of its own.
+                if (t.size() > 2 && t[0] == '-' && t[1] == '-') {
+                    const size_t space = t.find(' ');
+                    if (space != std::string_view::npos) {
+                        file_args.emplace_back(t.substr(0, space));
+                        file_args.emplace_back(gt3r::trim(t.substr(space + 1)));
+                        continue;
+                    }
+                }
+                file_args.emplace_back(t);
+            }
+            for (size_t i = 0; i < file_args.size(); ++i) {
+                if (file_args[i] != "--env") continue;
+                if (i + 1 >= file_args.size()) break;
+                const std::string& kv = file_args[++i];
                 if (const size_t eq = kv.find('='); eq != std::string::npos && eq > 0) {
                     const std::string name = kv.substr(0, eq), value = kv.substr(eq + 1);
                     SDL_SetEnvironmentVariable(SDL_GetEnvironment(), name.c_str(), value.c_str(), true);
@@ -180,8 +247,12 @@ bool App::init(int argc, char** argv) {
 #endif
                 }
             }
-            LOG_INFO("args.txt: %zu arguments", arg_list.size() - size_t(argc));
+            LOG_INFO("args.txt: %zu arguments", file_args.size());
         }
+    // Where the file's arguments begin: on a console the program has no arguments of its
+    // own, so the file's first one (the disc image) is the first argument there.
+    const size_t file_args_from = arg_list.size();
+    arg_list.insert(arg_list.end(), file_args.begin(), file_args.end());
     for (std::string& a : arg_list) arg_ptrs.push_back(a.data());
     argc = int(arg_ptrs.size()), argv = arg_ptrs.data();
 #ifdef SDL_PLATFORM_WINDOWS
@@ -215,7 +286,10 @@ bool App::init(int argc, char** argv) {
 #endif
     // (a scripted run's controllers are its own: none is opened)
     // (phones and tablets: the accelerometer, for tilt steering)
-    const SDL_InitFlags input_flags = run_.scripted ? SDL_InitFlags(0) : SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | (mobile ? SDL_INIT_SENSOR : SDL_InitFlags(0));
+    // (the stick hook is the exception: it forces the console's own driver, and SDL only updates a pad
+    // when the joystick subsystem is up -- without it the forced stick never reaches the game)
+    const bool stick_hook = SDL_getenv("GT4R_PAD_AXES") != nullptr;
+    const SDL_InitFlags input_flags = (run_.scripted && !stick_hook) ? SDL_InitFlags(0) : SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | (mobile ? SDL_INIT_SENSOR : SDL_InitFlags(0));
     // (a recorded run opens no sound device: its sound is mixed a frame at a time into the recording, video_recorder.h)
     if (!SDL_Init(SDL_INIT_VIDEO | (run_.recording ? SDL_InitFlags(0) : SDL_INIT_AUDIO) | input_flags)) {
         LOG_ERROR("SDL_Init failed: %s", SDL_GetError());
@@ -229,6 +303,18 @@ bool App::init(int argc, char** argv) {
     SDL_CreateDirectory(mods_dir().c_str());
     config_path_ = data_dir_ + "config.ini";
     if (auto cfg = gt3r::IniDocument::load(config_path_)) config_ = std::move(*cfg);
+    // The console's own stick sign, decided before SDL started (see the platform's block above):
+#if defined(SDL_PLATFORM_SWITCH)
+    {
+        const char* s = SDL_getenv("GT4R_SWITCH_INVERT_Y");
+        LOG_INFO("Switch: the console's stick Y sign is %s", (s && *s && SDL_strcmp(s, "0") != 0) ? "turned over (config.ini or args.txt)" : "the upstream port's (up-positive)");
+        // The console's own memory: what the game was given, and how much of it is in use.
+        const gt4r::platform::MemoryInfo mem = gt4r::platform::memory_info();
+        if (mem.known && mem.available)
+            LOG_INFO("Switch: the game was given %llu MB of the console's memory, %llu MB of it in use",
+                     (unsigned long long)(mem.available / (1024 * 1024)), (unsigned long long)(mem.used / (1024 * 1024)));
+    }
+#endif
     // iOS: the disc images and folders picked in the Files app's picker are readable again (their bookmarks), and those of the
     // app's own folder from an earlier install are found in this one's (the engine's platform/ios_files.h). Elsewhere nothing.
     {
@@ -250,8 +336,15 @@ bool App::init(int argc, char** argv) {
     // macOS: in full screen the menu bar comes down at the screen's top as in other apps.
     SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY, "1");
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight"); // phones and tablets: landscape, either way up
+    // The Switch's window always carries an EGL surface, so SDL has to load EGL with the window
+    // (the console's Mesa is a static library: the EGL entry points are linked into the NRO).
+#if defined(__SWITCH__)
+    constexpr SDL_WindowFlags gl_window = SDL_WINDOW_OPENGL;
+#else
+    constexpr SDL_WindowFlags gl_window = SDL_WindowFlags(0);
+#endif
     window_ = SDL_CreateWindow(kAppName, std::clamp(window_w, 320, 8192), std::clamp(window_h, 180, 8192),
-                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | gl_window |
                                    (mobile             ? SDL_WINDOW_FULLSCREEN
                                     : run_.windowless  ? SDL_WINDOW_HIDDEN | SDL_WINDOW_NOT_FOCUSABLE
                                     : scripted_        ? SDL_WINDOW_NOT_FOCUSABLE
@@ -296,6 +389,32 @@ bool App::init(int argc, char** argv) {
     reset_dynamic_scale();
     apply_frame_limit();
     log_display();
+    // The picture the game starts with: the splash (packaging/splash.png), embedded inside the
+    // binary itself so it cannot be deleted externally, shown before the disc is read, and fading
+    // out when the game is ready. On Switch builds it is always enabled during interactive play
+    // and ignores config.ini / GT4R_SPLASH=off.
+    {
+        const char* env = SDL_getenv("GT4R_SPLASH");
+#ifdef __SWITCH__
+        bool on = !run_.scripted;
+        if (env && *env) {
+            const std::string_view t(env);
+            if (t == "1" || t == "on" || t == "yes" || t == "true") on = true;
+        }
+#else
+        bool on = video_.splash && !run_.scripted;
+        if (env && *env) {
+            const std::string_view t(env);
+            on = !(t == "0" || t == "off" || t == "no" || t == "false");
+        }
+#endif
+        if (on && splash_.load(renderer_)) {
+            splash_active_ = true;
+            splash_.draw(renderer_, 255.0f);
+            if (!run_.windowless) SDL_RenderPresent(renderer_);
+            LOG_INFO("Boot splash: the picture the game starts with");
+        }
+    }
 
     input::register_extra_controls(); // (Nitrous: its default goes into the layouts the bindings are made from)
     input::register_original_race_copy();
@@ -303,8 +422,10 @@ bool App::init(int argc, char** argv) {
     {
         gt3r::IniDocument controls = config_; // (our words for the original's layouts as the engine has them)
         input::translate_config(controls);
+        input::apply_platform_defaults(controls); // (the Switch's own controls: its triggers are digital)
         input_->load(controls);
     }
+    input::log_controllers();
     // The on-screen controls: phones and tablets (GT4R_TOUCH=1: on a computer too, shown, for pictures).
     if (const char* t = SDL_getenv("GT4R_TOUCH"); mobile || (t && *t == '1')) {
         touch_ui_ = true;
@@ -320,7 +441,9 @@ bool App::init(int argc, char** argv) {
     dialog_mutex_ = SDL_CreateMutex();
 
     std::string disc_path;
-    for (int i = 1; i < argc; ++i) {
+    // The program's own arguments start after its name; where it has none (a console, a
+    // phone), the file's first argument - the disc image - is the first one.
+    for (int i = file_args_from == 0 ? 0 : 1; i < argc; ++i) {
         const std::string a = argv[i];
         const bool has_value = i + 1 < argc;
         if (a == "--browse" && has_value) browse_ = argv[++i];
@@ -335,6 +458,7 @@ bool App::init(int argc, char** argv) {
         else if (a == "--sweep-out" && has_value) sweep_out_ = argv[++i];
         else if (a == "--pace" && has_value) ++i; // (run_)
         else if (a == "--env" && has_value) ++i;  // (args.txt's, taken above)
+        else if (a == "--selfcheck") selfcheck_on_ = true;   // the hardware's own report
         else if (a == "--keys" && has_value) {
             // "@<file>" among the keys: the keys of that file there (files may name files).
             std::function<void(const std::string&, int)> add = [&](const std::string& text, int depth) {
@@ -350,6 +474,16 @@ bool App::init(int argc, char** argv) {
             };
             add(argv[++i], 0);
         } else if (!a.empty() && a[0] != '-') disc_path = a;
+    }
+    if (selfcheck_on_) {
+        // The check runs a race: the pad's own controls are what it measures. The stick up
+        // for the first seconds, down for the next ones.
+        if (!SDL_getenv("GT4R_RACE"))
+            SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "GT4R_RACE",
+                                       "course=tsukuba,car=ka_01,cars=6,view=chase,drive=pad,start=none,mt=0,skip=0,paint=1,hud=1", true);
+        if (start_.empty()) start_ = "race";
+        selfcheck_.start(config_);
+        LOG_INFO("Self-check: the right stick up for the first seconds, down for the next ones; the report goes to selfcheck.txt");
     }
     if (scripted_) keep_pace_in_background();
     if (recorder_) apply_sound(); // (no music in a recording)
@@ -402,11 +536,16 @@ std::vector<std::string> App::parse_key_script(std::string_view text) {
 }
 
 std::string App::open_disc(const std::string& path) {
+    // A path that an older version of the port wrote down broken ("/sdmc:/gt4/gt4.iso", the
+    // folder the game runs in put in front of the device) names the card all the same: the
+    // device path of it is the one that is there.
+    const std::string fixed = repaired_device_path(path);
+    if (fixed != path) LOG_WARN("The disc path %s was written down broken; using %s", path.c_str(), fixed.c_str());
     std::unique_ptr<Disc> disc;
     try {
-        disc = Disc::open(path);
+        disc = Disc::open(fixed);
     } catch (const std::exception& e) {
-        LOG_WARN("Could not open %s: %s", path.c_str(), e.what());
+        LOG_WARN("Could not open %s: %s", fixed.c_str(), e.what());
         return e.what();
     }
     if (audio_) audio_->stop_music(); // (it streams from the disc being closed)
@@ -421,10 +560,12 @@ std::string App::open_disc(const std::string& path) {
     vfs_->set_wheel_dirs({"wheel/lod/", "wheel/menu/"}); // (mod wheels' rims served where the disc keeps its: formats/db/mod_wheels.h)
     vfs_->scan_mods(mods_dir(), &config_);
     use_texture_packs();
-    // Remembered as an absolute path, so a launch from another folder finds it.
-    std::string saved = path;
-    if (path.find("://") == std::string::npos) {
-        if (char* real = SDL_GetCurrentDirectory(); real && !path.empty() && path[0] != '/' && !(path.size() > 1 && path[1] == ':'))
+    // Remembered as an absolute path, so a launch from another folder finds it. A path with
+    // a device in front ("sdmc:/gt4/gt4.iso") is absolute already: the folder the game
+    // runs in put in front of it would be a path that is not there.
+    std::string saved = fixed;
+    if (!is_absolute_path(fixed)) {
+        if (char* real = SDL_GetCurrentDirectory(); real && !path.empty())
             saved = std::string(real) + path, SDL_free(real);
         else SDL_free(real);
     }
@@ -432,6 +573,7 @@ std::string App::open_disc(const std::string& path) {
     const DiscInfo& d = disc_->info();
     const std::string before = config_.serialize();
     std::vector<std::string> recent = recent_discs();
+    for (std::string& r : recent) r = repaired_device_path(r); // (the ones an older build wrote down broken)
     config_.set("game", "disc", saved);
     gt3r::platform::save_recent_discs(config_, gt3r::platform::push_recent_disc(std::move(recent), saved));
     gt3r::platform::save_disc_record(config_, saved, {d.serial, d.version, "", d.digest, d.key, d.description, d.verified, d.modified});
@@ -775,7 +917,16 @@ SDL_AppResult App::iterate() {
     layout_ui(game, game && screens_.back()->view_fills_narrow());
     Ui::set_prompts(gt3r::button_prompts(*input_, touch_ui_ && touch_.controls().visible(), touch_ui_)); // "{Cross}" in the hints
     begin_gamma_frame();
+#ifdef __SWITCH__
+    // On Switch Mesa 20.1, clearing FB0 before 3D work triggers a blocking nwindowDequeueBuffer
+    // inside SDL_FlushRenderer before offscreen 3D passes start. Skip the redundant FB0 clear
+    // when a full-screen 3D race overwrites 100% of FB0 with BLENDMODE_NONE.
+    const bool skip_fb0_clear = !gamma_frame_ && game && video_.aspect == gt3r::platform::Aspect::Fill &&
+                                !screens_.empty() && screens_.back()->view_fills_narrow();
+    if (!skip_fb0_clear) ui_->clear();
+#else
     ui_->clear();
+#endif
     back_button_ = {}; // (the page draws it again: page_header)
     if (!screens_.empty()) screens_.back()->render(*this, *ui_);
     updates().dialog_render(*ui_); // (centered on whatever width the screen below laid out)
@@ -787,6 +938,19 @@ SDL_AppResult App::iterate() {
 #if GT3R_XR
     xr_draw_pointer();
 #endif
+    if (splash_active_) {
+        // The picture fades out when the game is ready: it stays a moment, then goes over half
+        // a second (the first screen is drawn under it, and the pictures keep it).
+        const Uint64 now = SDL_GetTicksNS();
+        if (!splash_until_) splash_until_ = now + kSplashHoldNs;
+        float alpha = 255.0f;
+        if (now > splash_until_) {
+            const float gone = float(now - splash_until_) / float(kSplashFadeNs);
+            alpha = 255.0f * (1.0f - std::min(gone, 1.0f));
+            if (alpha <= 0.0f) splash_.release(), splash_active_ = false;
+        }
+        if (splash_active_) splash_.draw(renderer_, alpha);
+    }
     // (GT4R_SHOT_GAMMA=1: the pictures as the window shows them, for checks)
     static const bool shot_gamma = SDL_getenv("GT4R_SHOT_GAMMA") != nullptr;
     if (gamma_frame_ && shot_gamma) gamma_pass_->end(video_.gamma), gamma_frame_ = false;
@@ -803,6 +967,13 @@ SDL_AppResult App::iterate() {
         if (recorder_->failed() || (record_frames_ > 0 && recorder_->frames() >= record_frames_)) quit_ = true;
     }
     if (!stats_path_.empty()) write_stats(std::max(0.0, wall_ms - gpu_wait_ms_));
+    if (selfcheck_on_) {
+        selfcheck_.sample(*input_, wall_ms);
+        if (selfcheck_.done()) {
+            selfcheck_.finish(data_dir_);
+            quit_ = true;
+        }
+    }
     if (!shot_path_.empty() && frame_ >= shot_frame_) {
         save_screenshot(shot_path_);
         quit_ = true;
@@ -958,6 +1129,11 @@ void App::save_screenshot(const std::string& path) {
     std::vector<u32> px(size_t(rgba->w) * rgba->h);
     for (int y = 0; y < rgba->h; ++y)
         std::memcpy(&px[size_t(y) * rgba->w], static_cast<u8*>(rgba->pixels) + size_t(y) * rgba->pitch, size_t(rgba->w) * 4);
+#ifdef __SWITCH__
+    // When FB0 clear is skipped on Switch, kColourOnly preserves FB0's uninitialized alpha;
+    // window screenshots are always opaque.
+    for (u32& c : px) c |= 0xFF000000u;
+#endif
     const Bytes png = gt3r::encode_png(u32(rgba->w), u32(rgba->h), px);
     SDL_DestroySurface(rgba);
     if (gt3r::write_host_file(path, png)) LOG_INFO("Screenshot saved: %s", path.c_str());
@@ -999,6 +1175,7 @@ void App::shutdown() {
     disc_.reset();
     gamma_pass_.reset();
     ui_.reset();
+    splash_.release(); // (its picture belongs to the renderer, which goes with it below)
     input_.reset();
     if (dialog_mutex_) SDL_DestroyMutex(dialog_mutex_);
 #if GT3R_XR

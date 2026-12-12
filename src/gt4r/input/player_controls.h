@@ -14,6 +14,9 @@
 #include "gt4r/input/race_input.h"
 #include "input/input_manager.h"
 
+#include <utility>
+#include <vector>
+
 // The engine's extra controls (binding targets beyond the virtual pad's 16 buttons): Nitrous is one.
 #include "input/extra_controls.h"
 
@@ -77,5 +80,18 @@ std::string our_word(std::string_view engine);
 void translate_config(gt3r::IniDocument& ini);
 // The input layer's settings into a config, in those words.
 void save_config(const gt3r::InputManager& input, gt3r::IniDocument& ini);
+
+// The Switch's own race controls: libnx reads ZL and ZR as buttons, never as an analog value, so a
+// trigger on that console is all or nothing. The throttle and the brake are therefore the right stick's
+// halves - analog on every controller - with the triggers as an alternative for the player who prefers
+// them. The stick's up is the negative half: SDL's Y axis is up-negative (libnx's is up-positive and the
+// SDL driver inverts it).
+const std::vector<std::pair<std::string, std::string>>& switch_race_bindings();
+// The platform's own defaults into a config, before the input layer is loaded: on the Switch, the race
+// controls above. A player who bound the race controls keeps them; GT4R_SWITCH_CONTROLS=1 asks for them
+// on any platform (the tests do).
+void apply_platform_defaults(gt3r::IniDocument& ini);
+// The controllers that are there, and what their buttons mean on this console (the game's log).
+void log_controllers();
 
 } // namespace gt4r::input

@@ -37,6 +37,8 @@
 #include "gt4r/audio/sound_library.h"
 
 #include "base/log.h"
+
+#include <SDL3/SDL_gamepad.h>
 #include "gt4r/formats/db/race_labels.h"
 #include "gt4r/formats/course/course_file.h"
 #include "gt4r/formats/course/runway_gtrw.h"
@@ -1366,6 +1368,31 @@ public:
             me.reverse = pad.back != 0 && pedal(pad.flags & 8, pad.back) >= pedal(pad.flags & 2, pad.throttle);
             me.throttle = std::max(pedal(pad.flags & 2, pad.throttle), pedal(pad.flags & 8, pad.back)), me.brake = pedal(pad.flags & 4, pad.brake);
             me.handbrake = pad.third != 0, me.shift_up = pad.shift > 0, me.shift_down = pad.shift < 0;
+        }
+        // GT4R_RACE_DEBUG=1: the player's car, where it is and how fast it goes, and what it was asked for
+        // (the throttle and the brake the bindings gave it), every thirtieth step: the port's own measure.
+        if (debug_ && (++debug_ticks_ % 30) == 0 && !cars.empty()) {
+            const race::CarState& c = cars[0];
+            // The SDL side of the pad: the right stick's Y as SDL itself has it. The chain's middle:
+            // the console's raw stick (the driver's own units) becomes SDL's axis, and the engine reads
+            // that axis as the throttle or the brake. The strongest of the pads, as SDL sees them.
+            int sdl_axes[4] = {0, 0, 0, 0}; // SDL's own axes: left x, left y, right x, right y
+            {
+                int gc = 0;
+                SDL_JoystickID* ids = SDL_GetGamepads(&gc);
+                for (int i = 0; ids && i < gc; ++i) {
+                    if (SDL_Gamepad* g = SDL_GetGamepadFromID(ids[i])) {
+                        for (int a = 0; a < 4; ++a) {
+                            const int v = SDL_GetGamepadAxis(g, SDL_GamepadAxis(a));
+                            if (v > sdl_axes[a] || -v > sdl_axes[a]) sdl_axes[a] = v; // the strongest of the pads
+                        }
+                    }
+                }
+                if (ids) SDL_free(ids);
+            }
+            LOG_INFO("GT4R race: t=%.1f pos(%.1f %.1f %.1f) %.1f km/h gear %d in(st %.2f th %.2f br %.2f) pad(lx %d ly %d rx %d ry %d)", float(shown_steps_) / 60.0f,
+                     c.position.x, c.position.y, c.position.z, c.speed * 3.6f, c.gear, inputs_[0].steer, inputs_[0].throttle,
+                     inputs_[0].brake, sdl_axes[0], sdl_axes[1], sdl_axes[2], sdl_axes[3]);
         }
         if (!demo_run_) {
             if (recording_) {
@@ -3655,6 +3682,8 @@ private:
     race::ResultBoard board_;
     float distance_ = 0, bspec_distance_ = 0;
     int shown_steps_ = 0; // since the run began, its hold included
+    bool debug_ = SDL_getenv("GT4R_RACE_DEBUG") != nullptr; // the run's own telemetry in the log, every thirtieth step
+    int debug_ticks_ = 0;
     int hand_over_step_ = -1; // the run's step of a free run's hand-over (its START), for its replay; -1 none
     bool built_ = false, last_race_ = false, license_sounded_ = false; // (the race's music: a series' last race, a test's result heard)
     bool replay_sounded_ = false; // a license test's result heard in its replay
@@ -4369,6 +4398,7 @@ public:
         else feedback_.stop(app.input(), 0);
         race_->set_blend(filmed ? 1.0f : online_ ? online_->alpha() : float(clock_ / kStep));
         step_ns_ += SDL_GetTicksNS() - t0;
+        step_count_ += due;
     }
 
     // Another window in front: the player's input stops coming, so the race he drives waits (with the motors and the wheel
@@ -4656,17 +4686,73 @@ public:
         if (!paused_ && replay_paused_ && free_photo_allowed()) draw_free_photo_hint(app, ui); // (a replay held still)
         // Frame times: the work of this frame, and the time from the last frame to this one.
         const Uint64 now = SDL_GetTicksNS();
+        const double sim_ms = double(step_ns_) / 1e6;
+        const int steps = step_count_;
         const double work = double(now - t0 + step_ns_) / 1e6;
         step_ns_ = 0;
+        step_count_ = 0;
+        // The frame's own work, split: the items collected, the draw prepared, the draw itself.
+        const ::FrameWork fw = gt4r_take_frame_work();
         if (last_frame_ns_ && !paused_) {
             const double interval = double(now - last_frame_ns_) / 1e6;
             work_ms_.push_back(float(work));
             interval_ms_.push_back(float(interval));
+            collect_ms_.push_back(float(fw.collect));
+            prepare_ms_.push_back(float(fw.prepare));
+            draw_ms_.push_back(float(fw.draw));
+            env_ms_.push_back(float(fw.env));
+            wet_ms_.push_back(float(fw.wet));
+            glow_ms_.push_back(float(fw.glow));
+            draw_calls_.push_back(fw.draw_calls);
+            prof_sim_ms_.push_back(float(sim_ms));
+            prof_steps_.push_back(steps);
+            prof_hud_ms_.push_back(float(std::max(0.0, work - sim_ms - fw.collect - fw.prepare - fw.draw)));
+            prof_clut_ms_.push_back(float(fw.clut));
+            prof_anim_ms_.push_back(float(fw.anim));
+            prof_anim_pose_ms_.push_back(float(fw.anim_pose));
+            prof_anim_sync_ms_.push_back(float(fw.anim_sync));
+            prof_cars_ms_.push_back(float(fw.cars_add));
+            prof_wet_items_ms_.push_back(float(fw.wet_items));
+            prof_wet_render_ms_.push_back(float(fw.wet_render));
+            prof_clip_ms_.push_back(float(fw.draw_clip));
+            prof_encode_ms_.push_back(float(fw.draw_encode));
+            prof_gles_ms_.push_back(float(fw.draw_gles));
+            prof_ubo_ms_.push_back(float(fw.draw_ubo));
+            prof_post_ms_.push_back(float(fw.draw_post));
+            prof_passes_.push_back(fw.gles_passes);
+            prof_dc_batch_.push_back(fw.dc_batch);
+            prof_dc_ordered_.push_back(fw.dc_ordered);
+            prof_dc_in_order_blend_.push_back(fw.dc_in_order_blend);
+            prof_dc_other_blend_.push_back(fw.dc_other_blend);
             // GT4R_HITCH=<ms>: every frame longer than that in the log, with this screen's work in it.
             static const double hitch = [] { const char* e = SDL_getenv("GT4R_HITCH"); return e ? std::atof(e) : 0.0; }();
             if (hitch > 0 && interval > hitch)
-                LOG_INFO("Drive: frame %zu took %.1f ms (the race's work %.1f ms, the last present and events %.1f ms)", interval_ms_.size(), interval, work,
+                LOG_INFO("Drive: frame %zu took %.1f ms (the race's work %.1f ms: collect %.1f, prepare %.1f, draw %.1f, %d draw calls; the last present and events %.1f ms)",
+                         interval_ms_.size(), interval, work, double(fw.collect), double(fw.prepare), double(fw.draw), fw.draw_calls,
                          double(outside_ns_) / 1e6);
+#ifdef __SWITCH__
+            // Periodic lightweight real-hardware telemetry (every ~10 s) so gt4r.log captures
+            // frame rate and breakdown even when the player exits via the Switch Home menu.
+            sw_perf_frames_ += 1;
+            sw_perf_interval_ += interval;
+            sw_perf_work_ += work;
+            sw_perf_sim_ += sim_ms;
+            sw_perf_collect_ += fw.collect;
+            sw_perf_clut_ += fw.clut;
+            sw_perf_draw_ += fw.draw;
+            sw_perf_draws_ += fw.draw_calls;
+            if (sw_perf_frames_ >= 600) {
+                const double inv = 1.0 / double(sw_perf_frames_);
+                const double fps = sw_perf_interval_ > 0 ? 1000.0 * double(sw_perf_frames_) / sw_perf_interval_ : 0.0;
+                const int pct = app.gpu() ? int(std::lround(app.gpu()->render_scale() * 100.0f)) : 100;
+                LOG_INFO("Switch perf: %.1f fps (scale %d%%), work %.2f ms (sim %.2f, collect %.2f [clut %.2f], draw %.2f, %.0f draws)",
+                         fps, pct, sw_perf_work_ * inv, sw_perf_sim_ * inv, sw_perf_collect_ * inv, sw_perf_clut_ * inv,
+                         sw_perf_draw_ * inv, double(sw_perf_draws_) * inv);
+                sw_perf_frames_ = 0;
+                sw_perf_interval_ = sw_perf_work_ = sw_perf_sim_ = sw_perf_collect_ = sw_perf_clut_ = sw_perf_draw_ = 0.0;
+                sw_perf_draws_ = 0;
+            }
+#endif
         }
         last_frame_ns_ = now;
         render_end_ns_ = SDL_GetTicksNS();
@@ -6598,7 +6684,8 @@ private:
             const std::pair<std::string, int> mode = menus_ && !is_license(seq) ? race_mode() : std::pair<std::string, int>{"NOTHING", -1};
             race_->set_card(menus_ ? menus_->game().race.tire : 4, is_license(seq) ? "=" + license_title() : mode.first != "NOTHING" ? mode.first : "ARCADE_SINGLE_RACE",
                             seq == "mission" ? mode.second : -1);
-            work_ms_.clear(), interval_ms_.clear();
+            work_ms_.clear(), interval_ms_.clear(), collect_ms_.clear(), prepare_ms_.clear(), draw_ms_.clear(), env_ms_.clear(), wet_ms_.clear(),
+            glow_ms_.clear(), draw_calls_.clear();
             last_frame_ns_ = 0, clock_ = 0;
         } catch (const std::exception& e) {
             error_ = e.what();
@@ -6629,7 +6716,57 @@ private:
         const size_t skip = std::min<size_t>(30, interval_ms_.size() / 2);
         stats({work_ms_.begin() + ptrdiff_t(skip), work_ms_.end()}, "work per frame");
         stats({interval_ms_.begin() + ptrdiff_t(skip), interval_ms_.end()}, "frame interval");
-        interval_ms_.clear(), work_ms_.clear();
+        // The work's own split: the items collected, the draw prepared, the draw itself (the renderer's culling, sorting
+        // and drawing).
+        stats({collect_ms_.begin() + ptrdiff_t(skip), collect_ms_.end()}, "collect per frame");
+        stats({prepare_ms_.begin() + ptrdiff_t(skip), prepare_ms_.end()}, "prepare per frame");
+        stats({draw_ms_.begin() + ptrdiff_t(skip), draw_ms_.end()}, "draw per frame");
+        // What is inside them: the car's reflection map, the road's reflection and the lamps' glows.
+        stats({env_ms_.begin() + ptrdiff_t(skip), env_ms_.end()}, "reflection map per frame");
+        stats({wet_ms_.begin() + ptrdiff_t(skip), wet_ms_.end()}, "road reflection per frame");
+        stats({glow_ms_.begin() + ptrdiff_t(skip), glow_ms_.end()}, "lamp glows per frame");
+        {
+            std::vector<float> calls;
+            for (size_t i = skip; i < draw_calls_.size(); ++i) calls.push_back(float(draw_calls_[i]));
+            if (!calls.empty()) {
+                double sum = 0;
+                for (float c : calls) sum += c;
+                std::sort(calls.begin(), calls.end());
+                LOG_INFO("Drive: the draw calls per frame over %zu frames: mean %.1f, median %.1f, 99%% %.1f", calls.size(), sum / double(calls.size()),
+                         double(calls[calls.size() / 2]), double(calls[calls.size() * 99 / 100]));
+            }
+        }
+        if (SDL_getenv("GT4R_PROFILE") && prof_sim_ms_.size() > skip) {
+            stats({prof_sim_ms_.begin() + ptrdiff_t(skip), prof_sim_ms_.end()}, "prof sim");
+            stats({prof_hud_ms_.begin() + ptrdiff_t(skip), prof_hud_ms_.end()}, "prof hud+misc");
+            stats({prof_clut_ms_.begin() + ptrdiff_t(skip), prof_clut_ms_.end()}, "prof collect.clut");
+            stats({prof_anim_ms_.begin() + ptrdiff_t(skip), prof_anim_ms_.end()}, "prof collect.anim");
+            stats({prof_anim_pose_ms_.begin() + ptrdiff_t(skip), prof_anim_pose_ms_.end()}, "prof collect.anim.pose");
+            stats({prof_anim_sync_ms_.begin() + ptrdiff_t(skip), prof_anim_sync_ms_.end()}, "prof collect.anim.sync");
+            stats({prof_cars_ms_.begin() + ptrdiff_t(skip), prof_cars_ms_.end()}, "prof collect.cars");
+            stats({prof_wet_items_ms_.begin() + ptrdiff_t(skip), prof_wet_items_ms_.end()}, "prof wet.items");
+            stats({prof_wet_render_ms_.begin() + ptrdiff_t(skip), prof_wet_render_ms_.end()}, "prof wet.render");
+            stats({prof_clip_ms_.begin() + ptrdiff_t(skip), prof_clip_ms_.end()}, "prof draw.clip");
+            stats({prof_encode_ms_.begin() + ptrdiff_t(skip), prof_encode_ms_.end()}, "prof draw.encode");
+            stats({prof_gles_ms_.begin() + ptrdiff_t(skip), prof_gles_ms_.end()}, "prof draw.gles_replay");
+            stats({prof_ubo_ms_.begin() + ptrdiff_t(skip), prof_ubo_ms_.end()}, "prof draw.gles_ubo");
+            stats({prof_post_ms_.begin() + ptrdiff_t(skip), prof_post_ms_.end()}, "prof draw.post");
+            double st_sum = 0, pa_sum = 0, dcb = 0, dco = 0, dcib = 0, dcob = 0;
+            for (size_t i = skip; i < prof_steps_.size(); ++i) {
+                st_sum += prof_steps_[i], pa_sum += prof_passes_[i];
+                dcb += prof_dc_batch_[i], dco += prof_dc_ordered_[i];
+                dcib += prof_dc_in_order_blend_[i], dcob += prof_dc_other_blend_[i];
+            }
+            const double cnt = double(prof_steps_.size() - skip);
+            LOG_INFO("Drive: prof counts over %zu frames: sim_steps/frame %.2f, gles_passes/frame %.2f, dc(batch %.1f, ordered %.1f, in_order_blend %.1f, other_blend %.1f)",
+                     prof_steps_.size() - skip, st_sum / cnt, pa_sum / cnt, dcb / cnt, dco / cnt, dcib / cnt, dcob / cnt);
+        }
+        interval_ms_.clear(), work_ms_.clear(), collect_ms_.clear(), prepare_ms_.clear(), draw_ms_.clear(), env_ms_.clear(), wet_ms_.clear(),
+        glow_ms_.clear(), draw_calls_.clear();
+        prof_sim_ms_.clear(), prof_hud_ms_.clear(), prof_clut_ms_.clear(), prof_anim_ms_.clear(), prof_anim_pose_ms_.clear(), prof_anim_sync_ms_.clear(),
+        prof_cars_ms_.clear(), prof_wet_items_ms_.clear(), prof_wet_render_ms_.clear(), prof_clip_ms_.clear(), prof_encode_ms_.clear(),
+        prof_gles_ms_.clear(), prof_ubo_ms_.clear(), prof_post_ms_.clear(), prof_steps_.clear(), prof_passes_.clear(),
+        prof_dc_batch_.clear(), prof_dc_ordered_.clear(), prof_dc_in_order_blend_.clear(), prof_dc_other_blend_.clear();
     }
 
     void draw_lists(Ui& ui) {
@@ -6850,7 +6987,18 @@ private:
     double clock_ = 0;
     gt3r::race::FramePacer pacer_;
     Uint64 step_ns_ = 0, last_frame_ns_ = 0, render_end_ns_ = 0, outside_ns_ = 0;
+    int step_count_ = 0;
     std::vector<float> work_ms_, interval_ms_;
+    std::vector<float> collect_ms_, prepare_ms_, draw_ms_; // the frame's own work, split (frame_work.h)
+    std::vector<float> env_ms_, wet_ms_, glow_ms_;       // the parts inside them
+    std::vector<int> draw_calls_;
+    std::vector<float> prof_sim_ms_, prof_hud_ms_, prof_clut_ms_, prof_anim_ms_, prof_anim_pose_ms_, prof_anim_sync_ms_, prof_cars_ms_, prof_wet_items_ms_, prof_wet_render_ms_;
+    std::vector<float> prof_clip_ms_, prof_encode_ms_, prof_gles_ms_, prof_ubo_ms_, prof_post_ms_;
+    std::vector<int> prof_steps_, prof_passes_, prof_dc_batch_, prof_dc_ordered_, prof_dc_in_order_blend_, prof_dc_other_blend_;
+#ifdef __SWITCH__
+    int sw_perf_frames_ = 0, sw_perf_draws_ = 0;
+    double sw_perf_interval_ = 0, sw_perf_work_ = 0, sw_perf_sim_ = 0, sw_perf_collect_ = 0, sw_perf_clut_ = 0, sw_perf_draw_ = 0;
+#endif
 };
 
 } // namespace

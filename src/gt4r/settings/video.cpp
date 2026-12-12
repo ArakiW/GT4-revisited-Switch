@@ -66,6 +66,22 @@ Video Video::load(const gt3r::IniDocument& c) {
     v.quick_loading = gt3r::to_lower(gt3r::trim(c.get(kSection, "loading_page").value_or("quick"))) != "original";
     if (const auto t = c.get(kSection, "msaa")) v.msaa = step_of(std::atoi(t->c_str()), {1, 2, 4, 8});
     if (const auto t = c.get(kSection, "anisotropy")) v.anisotropy = step_of(std::atoi(t->c_str()), {1, 2, 4, 8, 16});
+    v.car_reflections = flag(c, "car_reflections", v.car_reflections);
+    v.lamp_occlusion = flag(c, "lamp_occlusion", v.lamp_occlusion);
+    v.wet_road = flag(c, "wet_road", v.wet_road);
+#ifdef __SWITCH__
+    v.splash = true;
+#else
+    v.splash = flag(c, "splash", v.splash);
+#endif
+    if (const auto t = c.get(kSection, "wet_road_interval")) {
+        const int n = std::atoi(t->c_str());
+        v.wet_road_interval = n < 1 ? 1 : n > 4 ? 4 : n;
+    }
+    if (const auto t = c.get(kSection, "env_cube_faces")) {
+        const int n = std::atoi(t->c_str());
+        v.env_cube_faces = n < 1 ? 1 : n > 6 ? 6 : n;
+    }
     v.render_scale = gt3r::platform::parse_render_scale(c.get(kSection, "render_scale").value_or("auto"));
     v.gamma = gt3r::render::parse_gamma(c.get(kSection, "gamma").value_or(""));
     // (the shared engine's reading takes an unknown word for 16:9: here only "16:9" and "4:3" are other than the screen's shape)
@@ -90,6 +106,9 @@ void Video::save(gt3r::IniDocument& c) const {
     on_off("show_fps", show_fps, was.show_fps);
     on_off("dynamic_resolution", dynamic_resolution, was.dynamic_resolution);
     on_off("texture_packs", texture_packs, was.texture_packs);
+#ifndef __SWITCH__
+    on_off("splash", splash, was.splash);
+#endif
     on_off("showroom_wheels", showroom_wheels, was.showroom_wheels);
     if (stretch_16_9 != was.stretch_16_9)
         c.set(kSection, "stretch_images_to_16_9", stretch_16_9 == Stretch::On ? "on" : stretch_16_9 == Stretch::Off ? "off" : "auto");
@@ -113,10 +132,11 @@ std::string describe(const Video& v) {
     char b[512];
     std::snprintf(b, sizeof b,
                   "fullscreen %s, vsync %s, limit_60fps %s, msaa %d, anisotropy %d, render_scale %s, dynamic_resolution %s, menu_models %s, "
-                  "texture_packs %s, showroom_wheels %s, aspect %s, stretch_images_to_16_9 %s, split_screen %s, gamma %s, gpu %s",
+                  "texture_packs %s, showroom_wheels %s, aspect %s, stretch_images_to_16_9 %s, split_screen %s, gamma %s, gpu %s, splash %s",
                   on(v.fullscreen), on(v.vsync), on(v.limit_60fps), v.msaa, v.anisotropy, v.render_scale ? two_digits(*v.render_scale).c_str() : "auto",
                   on(v.dynamic_resolution), v.sharp_menu_models ? "screen" : "console", on(v.texture_packs), on(v.showroom_wheels),
-                  gt3r::platform::aspect_value(v.aspect), stretch, v.split_side_by_side ? "side_by_side" : "stacked", two_digits(v.gamma).c_str(), gpu_value(v.gpu));
+                  gt3r::platform::aspect_value(v.aspect), stretch, v.split_side_by_side ? "side_by_side" : "stacked", two_digits(v.gamma).c_str(), gpu_value(v.gpu),
+                  on(v.splash));
     return b;
 }
 

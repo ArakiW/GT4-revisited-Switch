@@ -55,9 +55,18 @@ std::string this_release_asset() {
 }
 
 void VersionCheck::start(const std::string& server, const GameVersion& ours, RvPlatform platform, int timeout_ms) {
+#if defined(__SWITCH__)
+    // The console has no network to ask, and the engine's check runs in a detached thread:
+    // newlib's pthread_detach is not implemented there, so the thread would fail to start.
+    (void)server;
+    (void)ours;
+    (void)platform;
+    (void)timeout_ms;
+#else
     rv::GameTag tag = game_tag();
     tag.version = ours;
     check_.start(server, ours, platform, timeout_ms, std::move(tag));
+#endif
 }
 
 std::optional<VersionCheck::Result> VersionCheck::take() {
