@@ -2,6 +2,8 @@
 
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-请我喝冰可乐%20%7C%20Buy%20me%20a%20Cold%20Cola-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/arakiw)
 
+**简体中文** | [English](README_EN.md) | [Upstream README](README_UPSTREAM.md)
+
 将《跑车浪漫旅 4》（Gran Turismo 4）C++ 原生重制引擎 **GT4 Revisited** 移植并深度优化至 **Nintendo Switch**，实现全程稳定 **60 FPS**、完整**简体中文正式版**、**《GT4 序章》官方中文配音教学盘热切换**、**v3.0.4 高清贴图包 Switch 专用优化支持**、**内置改钱/存档编辑**以及 **Switch 主菜单桌面 NSP 直装**。
 
 > **免责声明**：本仓库**仅包含开源移植层与 Switch 优化源码**，**不包含任何 PlayStation 2 游戏光盘镜像（`.iso` / `.chd`）、版权资产、主机密钥或官方 SDK 文件**。游戏内容须由玩家自行提取自合法拥有的原版光盘。上游原项目文档见 [README_UPSTREAM.md](README_UPSTREAM.md)。

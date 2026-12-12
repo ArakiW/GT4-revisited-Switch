@@ -1,0 +1,68 @@
+GT4 Revisited — Nintendo Switch Native Port (60 FPS Release)
+================================================================================
+GitHub Repository & Releases: https://github.com/ArakiW/GT4-revisited-Switch
+
+[1. TWO WAYS TO LAUNCH (NSP RECOMMENDED)]
+Option A — Installable Switch HOME Menu NSP (Recommended):
+  - Install `gt4r.nsp` using DBI / Tinfoil / Awoo Installer.
+  - Launch `GT4 Revisited` straight from the Switch HOME Menu (automatically gets
+    full 3.28 GB application memory without Applet Mode and displays the embedded
+    1080p "Presented by ArakiW" splash screen).
+  - Game discs, saves, config, and texture packs share `sdmc:/switch/gt4r/`.
+
+Option B — Homebrew Menu NRO:
+  - Copy the `switch/gt4r/` folder onto your SD card's `switch/` directory.
+  - Hold R while launching any installed game to open full-memory Homebrew Menu,
+    then launch `GT4 Revisited`.
+
+[2. SD CARD LAYOUT (SINGLE FOLDER, EXFAT RECOMMENDED)]
+Please use an exFAT SD card (`gt4.iso` is ~5.73 GB, larger than FAT32's 4 GB limit;
+keep `gt4.iso` as a single intact file rather than split `00`/`01` folders):
+
+    sdmc:/switch/gt4r/gt4r.nsp        Installable HOME Menu NSP
+    sdmc:/switch/gt4r/gt4r.nro        Homebrew Menu NRO
+    sdmc:/switch/gt4r/gt4r.nacp       Homebrew Menu metadata
+    sdmc:/switch/gt4r/config.ini      Switch 60 FPS defaults + dual-disc quick list
+    sdmc:/switch/gt4r/gt4.iso         Your own Gran Turismo 4 disc (e.g. SCCS-60002)
+    sdmc:/switch/gt4r/prologue.iso    Your own GT4 Prologue Chinese-Voice disc (SCAJ-20066)
+    sdmc:/switch/gt4r/mods/           (Optional) Switch 60 FPS HD track texture pack
+
+[3. HOW TO HOT-SWITCH TO THE GT4 PROLOGUE CHINESE-VOICE TUTORIAL DISC]
+GT4 Prologue (`prologue.iso` / SCAJ-20066) features 46 Driving Academy lessons with
+full official Mandarin Chinese instructor voice narration!
+
+Switch in 3 steps with zero restart:
+  Step 1: On the GT4 Title Screen (or GT Mode World Map), press the `-` (Minus /
+          Select) button on your controller (or tap `GT4R menu` in the bottom-left)
+          to return to the GT4 REVISITED Home Menu.
+  Step 2: Scroll down to `Discs...` and press A to open `SETTINGS -> Disc & saves`.
+  Step 3: Under `Discs opened before`, select `prologue.iso` and press A (`open`)
+          to immediately launch GT4 Prologue!
+  * To switch back to full GT4, press `-` on the Prologue title screen -> `Discs...`
+    -> select `gt4.iso`. Your last disc is automatically remembered in `config.ini`.
+
+[4. SAVE EDITOR & HD TEXTURE PACKS]
+  - Save Editor: In the GT4 REVISITED Home Menu, open `Save editor` to modify Credits
+    (up to 99,999,999 Cr.), add cars, or unlock licenses (keeps an automatic backup).
+  - HD Texture Pack: Place a Switch-optimized track texture pack inside
+    `sdmc:/switch/gt4r/mods/` and toggle it on/off under `Mods`.
+
+[5. DEFAULT SWITCH CONTROLS (PRO CONTROLLER / DUAL JOY-CON)]
+  - Steer: Left Stick (analog) / D-Pad
+  - Gas / Brake: Right Stick Up / Down (analog), or ZR / ZL
+  - Shift Up / Down: A / X
+  - Handbrake / View: B / Y
+  - Reverse / Nitrous: L / R
+  - Look Behind: R3 (Right Stick Click)
+  - Pause: +
+  - Return to GT4R Hub (Title / World Map): - (Minus / Select)
+
+[6. SWITCH 60 FPS PRESET (config.ini)]
+Wave 16 Switch-tuned defaults hold 60 FPS across tracks including SSR5 Night:
+    msaa = 1
+    anisotropy = 2
+    showroom_wheels = off
+    dynamic_resolution = on
+    wet_road_interval = 2
+    env_cube_faces = 1
+Performance logs are written to `sdmc:/switch/gt4r/gt4r.log`.
