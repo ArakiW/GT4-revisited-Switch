@@ -21,7 +21,7 @@ A native **Nintendo Switch** port and deep **60 FPS** optimization of **GT4 Revi
 | Feature | Status & Details |
 |---|---|
 | **Wave 16 Locked 60 FPS Optimization** | ✅ 16 rounds of Switch (Tegra X1 / Mesa 20.1 / OpenGL ES 3.2) GPU & CPU optimization — GLES draw batching, animated-model precomputation, lamp occlusion culling, staggered wet-road & env-cube reflections, and Mesa-aware dynamic resolution. Holds **60 FPS** even on heavy tracks like **Special Stage Route 5 (Night, 6-car grid)**. |
-| **Installable Switch HOME Menu NSP (r2 Launch Fix)** | ✅ Standard 3-NCA CFW **`gt4r.nsp`** (Title ID `0x0100673400048000`) audited against Horizon OS KAC/SAC (removed privileged `svcGetSystemInfo 0x6f`, added SDL3 `psm` service + transfer-memory SVCs + standard `0x100000` stack). Launches straight from the Switch HOME Menu with full **3.28 GB** application RAM. `gt4r.nro` is also provided. |
+| **Installable Switch HOME Menu NSP (r3 Stability Hardening)** | ✅ Standard 3-NCA CFW **`gt4r.nsp`** (Title ID `0x0100673400048000`) audited against Horizon OS KAC/SAC — `VideoCapture = 0` (`Disable`) to avoid capture-buffer conflicts on newer firmwares, **4 MiB** `MainThreadStackSize`, **1 MiB** wrapped worker thread stacks (replacing libnx's 128 KB default), and full **3.28 GB** application RAM. `gt4r.nro` is also provided. |
 | **Native FAT32 & exFAT Support (Zero-Overhead Split-ISO)** | ✅ Built-in transparent multi-part reader in `gt3r::File`: reads side-by-side **`gt4.iso.00` + `gt4.iso.01`** (each `<= 3.00 GiB`), split folders **`gt4.iso/00` + `01`** (works even without the Horizon Archive bit), and single-file `gt4.iso` / `.chd` at full native speed with zero decompression overhead! |
 | **Crisp 1080p Embedded Boot Splash** | ✅ 4K-supersampled 1920×1080 *Presented by ArakiW* splash screen compiled directly into the binary (`kSplashPng[]`) and locked on for Switch builds so it cannot be accidentally deleted or disabled externally. |
 | **Full Simplified Chinese GT4 & Multi-Region Discs** | ✅ Verified with *Gran Turismo 4* Simplified Chinese (`SCCS-60002 v1.00`) as well as standard GT4 PS2 disc dumps — 700+ cars, full GT Mode career, Arcade Mode, licenses, and saves. |
@@ -65,7 +65,8 @@ sdmc:/
 ### 3. Install & Launch
 - **NSP (Recommended)**: Install `gt4r.nsp` using DBI, Tinfoil, or Awoo Installer, then launch **GT4 Revisited** directly from the Nintendo Switch HOME Menu.
   > ⚠️ **Atmosphère Note**: Launching unsigned homebrew `.nsp` titles from the Switch HOME Menu requires up-to-date **sigpatches / `sys-patch`** matching your firmware. If Horizon OS refuses to start unsigned titles, update `sys-patch` / sigpatches or hold **R** on any game to launch `gt4r.nro` via full-memory Homebrew Menu.
-- **NRO (Homebrew Menu)**: Hold **R** while opening any installed title on the Switch HOME Menu to enter full-memory Homebrew Menu, then launch **GT4 Revisited**.
+- **NRO (Homebrew Menu)**: **Must hold R** while opening any installed title on the Switch HOME Menu to enter full-memory Homebrew Menu, then launch **GT4 Revisited**.
+  > ⚠️ **Do NOT launch from Album / Applet Mode (`Program: 010000000000100D`)!** Applet Mode only grants ~350–442 MB RAM and can trigger Atmosphère **`2168-0001`** crashes when selecting modes or loading 3D car menus/HD textures. `r3` detects Applet Mode (auto-pauses HD texture packs and displays an on-screen warning), but full **3.28 GB** RAM via `gt4r.nsp` or Title Takeover (hold **R**) is strongly recommended.
 
 ---
 

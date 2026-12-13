@@ -2,18 +2,20 @@ GT4 Revisited（《跑车浪漫旅 4 / GT赛车4》Nintendo Switch 原生移植�
 =============================================================================================
 开源主页与源码：https://github.com/ArakiW/GT4-revisited-Switch
 
-【一、支持两种启动方式（推荐安装 NSP 直启，r2 已修复真机启动报错）】
+【一、支持两种启动方式（推荐安装 NSP 直启，r3 稳定性全面加固）】
 1. 方式 A：安装桌面 NSP（强烈推荐）
    - 使用 DBI / Tinfoil / Awoo Installer 安装 `gt4r.nsp`。
-   - 安装完成后，`GT4 Revisited` 会直接出现在 Switch 主菜单桌面，点击即玩（自动获得完整
-     3.28 GB 应用内存，无需按住 R 进相册模式，并内置 1080p 高清《由 ArakiW 敬献》启动封面）。
+   - `r3` 已关闭 NSP 录像占用（VideoCapture=0）、将主线程栈扩容至 4 MiB、所有后台工作线程栈扩容至 1 MiB，
+     并移除应用禁用系统调用与补齐服务权限；安装后直接从主菜单点开即可独享完整 3.28 GB 应用内存。
    - 游戏光盘镜像与存档统一放在 SD 卡 `sdmc:/switch/gt4r/` 目录中（与 NRO 完全共用同一目录）。
    - ※ 温馨提示：安装运行自制未签名 `.nsp` 需要 Atmosphère 搭配最新 **sigpatches / sys-patch**。
      如未打签名补丁导致桌面无法启动，请更新 `sys-patch` / `sigpatches`，或改用方式 B 运行 `gt4r.nro`。
 
-2. 方式 B：通过 Homebrew Menu 运行 NRO
+2. 方式 B：通过 Homebrew Menu 运行 NRO（切勿直接点相册！）
    - 将整个 `switch/gt4r/` 文件夹拷贝至 Switch SD 卡的 `switch/` 目录下。
-   - 在 Switch 上按住 R 打开任意已安装游戏进入完整内存模式 Homebrew Menu，选择 `GT4 Revisited` 启动。
+   - 在 Switch 上**按住 R 键打开任意已安装游戏**进入完整内存模式 Homebrew Menu，选择 `GT4 Revisited` 启动。
+   - ※ 切勿直接点相册（Applet 模式，`Program: 010000000000100D`）启动，相册模式仅约 400 MB 内存，
+     在游戏菜单选模式时极易触发 `2168-0001` 报错！
 
 【二、SD 卡目录结构（统一单目录，FAT32 & exFAT 全兼容！）】
 本版（v0.1.5-switch-r2）已内置多卷分段 ISO 透明直读，**无需压缩解压、零性能损耗、无需设置 Archive 位**！

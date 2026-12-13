@@ -2,21 +2,23 @@ GT4 Revisited — Nintendo Switch Native Port (60 FPS Release)
 ================================================================================
 GitHub Repository & Releases: https://github.com/ArakiW/GT4-revisited-Switch
 
-[1. TWO WAYS TO LAUNCH (NSP RECOMMENDED — r2 REAL-HARDWARE FIX INCLUDED)]
+[1. TWO WAYS TO LAUNCH (NSP RECOMMENDED — r3 STABILITY HARDENING)]
 Option A — Installable Switch HOME Menu NSP (Recommended):
   - Install `gt4r.nsp` using DBI / Tinfoil / Awoo Installer.
-  - Launch `GT4 Revisited` straight from the Switch HOME Menu (automatically gets
-    full 3.28 GB application memory without Applet Mode and displays the embedded
-    1080p "Presented by ArakiW" splash screen).
+  - `r3` disables NSP VideoCapture (0), expands MainThreadStackSize to 4 MiB, and
+    enlarges all Switch worker thread stacks to 1 MiB (replacing libnx's 128 KB
+    default), giving full 3.28 GB application memory straight from the HOME Menu.
   - Game discs, saves, config, and texture packs share `sdmc:/switch/gt4r/`.
   - Note: Unsigned homebrew `.nsp` titles require Atmosphere with up-to-date
     sigpatches / `sys-patch`. If Horizon refuses unsigned titles, update
     sigpatches / `sys-patch` or launch `gt4r.nro` via full-memory Homebrew Menu.
 
-Option B — Homebrew Menu NRO:
+Option B — Homebrew Menu NRO (DO NOT USE ALBUM / APPLET MODE!):
   - Copy the `switch/gt4r/` folder onto your SD card's `switch/` directory.
   - Hold R while launching any installed game to open full-memory Homebrew Menu,
     then launch `GT4 Revisited`.
+  - Warning: Launching via Album / Applet Mode (`010000000000100D`) only gives
+    ~350-442 MB RAM and can cause `2168-0001` crashes when selecting game modes.
 
 [2. SD CARD LAYOUT (SINGLE FOLDER — FAT32 & EXFAT BOTH SUPPORTED!)]
 As of v0.1.5-switch-r2, `gt4r` natively reads multi-part split ISOs transparently

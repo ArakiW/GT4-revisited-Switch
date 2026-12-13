@@ -24,4 +24,8 @@ struct MemoryInfo {
 // What the machine says. On the console: the console's own numbers.
 MemoryInfo memory_info();
 
+// True on Switch when running inside the low-memory Album/Applet environment (~350-442 MB RAM
+// instead of full 3.28 GB Application RAM). Always false on desktop/mobile.
+bool is_low_memory_applet();
+
 } // namespace gt4r::platform

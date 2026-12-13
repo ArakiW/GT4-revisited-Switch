@@ -12,6 +12,7 @@
 #include "gt4r/formats/model/mdls.h"
 #include "gt4r/menu/project.h"
 #include "gt4r/net/identity.h"
+#include "gt4r/platform/memory.h"
 #include "gt4r_version.h"
 
 #include <algorithm>
@@ -142,6 +143,13 @@ public:
         y += 8;
         if (!d.problem.empty())
             for (const std::string& line : Ui::wrap(d.problem, 280)) ui.text(340, y, line, colors::kBad), y += 12;
+        if (platform::is_low_memory_applet()) {
+            const platform::MemoryInfo mem = platform::memory_info();
+            const std::string warn = "LOW RAM APPLET MODE (" + std::to_string(mem.available / (1024 * 1024)) +
+                                     " MB): Install gt4r.nsp or hold R on any game for full 3.28 GB RAM (HD texture packs paused to avoid crashes).";
+            for (const std::string& line : Ui::wrap(warn, 280)) ui.text(340, y + 4, line, colors::kBad), y += 12;
+            y += 4;
+        }
         const std::string error = error_.empty() ? app.last_error() : error_; // (or the disc image that could not be opened)
         for (const std::string& line : Ui::wrap(error, 280)) ui.text(340, y + 8, line, colors::kBad), y += 12;
         ui.footer(developer_ ? "{Up/Down}: select  {Cross}: open  {Triangle}: back" : "{Up/Down}: select  {Cross}: open");

@@ -240,6 +240,9 @@ include(cmake/Packaging.cmake)
 if(NINTENDO_SWITCH)
   nx_generate_nacp(OUTPUT gt4r.nacp NAME "GT4 Revisited" AUTHOR "GT4 Revisited" VERSION "${GT4R_VERSION}")
   nx_create_nro(gt4r NACP gt4r.nacp)
+  # Ensure all Switch std::thread / std::async workers get >= 1 MiB stack (512 KiB in Applet mode)
+  # instead of libnx's 128 KB default (implemented in src/gt4r/platform/switch_memory.cpp).
+  target_link_options(gt4r PRIVATE -Wl,--wrap=pthread_create)
   # newlib (the Switch's C library) has no O_CLOEXEC: its open() takes FD_CLOEXEC instead,
   # which its descriptor handling ignores the way the flag does elsewhere.
   target_compile_definitions(gt3r_engine PUBLIC O_CLOEXEC=0)

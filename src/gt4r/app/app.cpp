@@ -333,6 +333,17 @@ bool App::init(int argc, char** argv) {
     }
     LOG_INFO("%s %s (engine %s); user data: %s", kAppName, GT4R_VERSION, GT3R_VERSION, data_dir_.c_str());
     load_settings();
+#if defined(SDL_PLATFORM_SWITCH)
+    if (gt4r::platform::is_low_memory_applet()) {
+        const gt4r::platform::MemoryInfo mem = gt4r::platform::memory_info();
+        LOG_WARN("Switch: running in low-memory Applet/Album mode (%llu MB RAM) — install gt4r.nsp or hold R on a game for full 3.28 GB RAM",
+                 (unsigned long long)(mem.available / (1024 * 1024)));
+        if (video_.texture_packs) {
+            video_.texture_packs = false;
+            LOG_WARN("Switch: auto-disabled HD texture_packs in Applet mode to prevent out-of-memory crashes");
+        }
+    }
+#endif
     if (mobile) video_.fullscreen = true; // (phones and tablets: the whole screen, without the system's bars)
 
     // A scripted run does not take the keyboard from whoever is at the machine: its window is never shown, or (--visible) opens

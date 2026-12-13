@@ -11,4 +11,6 @@ MemoryInfo memory_info() {
     return MemoryInfo{};
 }
 
+bool is_low_memory_applet() { return false; }
+
 } // namespace gt4r::platform

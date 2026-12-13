@@ -7,7 +7,7 @@
     installable Nintendo Switch HOME Menu NSP (`gt4r.nsp`) containing:
       - Program NCA (ExeFS: `main` NSO with embedded non-deletable ArakiW boot splash
         + CFW `main.npdm` with SdCard permission 0x200000; RomFS: `about.txt`)
-      - Control NCA (`control.nacp` with VideoCapture=Manual + 256x256 GT4 icon)
+      - Control NCA (`control.nacp` with VideoCapture=Disable (0) + 256x256 GT4 icon)
       - Meta NCA (CNMT-digest-fixed metadata accepted by DBI / Tinfoil / Awoo / Citron)
 
     Note: Game discs (`gt4.iso`, `prologue.iso`), saves, and mods stay on the SD card
@@ -130,6 +130,10 @@ $npdmBytes = [System.IO.File]::ReadAllBytes($cfwNpdmPath)
 if ($npdmBytes.Length -lt 0x80 -or [System.Text.Encoding]::ASCII.GetString($npdmBytes, 0, 4) -ne 'META') {
     throw 'main.npdm missing META magic'
 }
+$mainStack = [System.BitConverter]::ToUInt32($npdmBytes, 0x1C)
+if ($mainStack -lt 0x400000) {
+    throw ("main.npdm MainThreadStackSize 0x{0:X} is smaller than required 0x400000 (4 MiB)" -f $mainStack)
+}
 $aciOff = [System.BitConverter]::ToUInt32($npdmBytes, 0x70)
 $npdmTid = [System.BitConverter]::ToUInt64($npdmBytes, $aciOff + 0x10)
 $tidMatch = [regex]::Match($metaText, '<ApplicationId>0x([0-9a-fA-F]+)</ApplicationId>')
@@ -208,8 +212,8 @@ Copy-Item -LiteralPath $controlNacp.FullName -Destination (Join-Path $cfw 'contr
 Copy-Item -LiteralPath $controlIcon.FullName -Destination (Join-Path $cfw 'control\icon_AmericanEnglish.dat')
 
 $nacpBytes = [System.IO.File]::ReadAllBytes((Join-Path $cfw 'control\control.nacp'))
-if ($nacpBytes.Length -ne 0x4000 -or $nacpBytes[0x3035] -ne 1) {
-    throw ("control.nacp check failed (len={0}, VideoCapture=0x{1:X2})" -f $nacpBytes.Length, $nacpBytes[0x3035])
+if ($nacpBytes.Length -ne 0x4000 -or $nacpBytes[0x3035] -ne 0) {
+    throw ("control.nacp check failed (len={0}, VideoCapture=0x{1:X2}, expected 0=Disable)" -f $nacpBytes.Length, $nacpBytes[0x3035])
 }
 
 function Convert-ToWslPath([string]$windowsPath) {
