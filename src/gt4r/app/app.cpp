@@ -199,6 +199,9 @@ bool App::init(int argc, char** argv) {
     // in gt4r.prev.log, and why the game closed when it did not close by itself.
     {
         const std::string dir = user_data_dir();
+#if defined(SDL_PLATFORM_SWITCH)
+        SDL_CreateDirectory("sdmc:/switch");
+#endif
         SDL_CreateDirectory(dir.c_str());
         gt3r::log_file::open(dir);
     }
@@ -206,7 +209,12 @@ bool App::init(int argc, char** argv) {
     const bool mobile = gt3r::platform::is_mobile();
     // Phones and tablets have no command line: <user data>/args.txt holds one argument a line (for tests), and "--env NAME=value"
     // there sets a variable the run reads.
-    std::vector<std::string> arg_list(argv, argv + argc);
+    std::vector<std::string> arg_list;
+    if (argv && argc > 0) {
+        arg_list.reserve(size_t(argc));
+        for (int i = 0; i < argc; ++i)
+            if (argv[i]) arg_list.emplace_back(argv[i]);
+    }
     std::vector<char*> arg_ptrs;
 #if defined(SDL_PLATFORM_SWITCH)
     // Switch: the console has no command line of its own either; <data>/args.txt holds one
@@ -488,6 +496,35 @@ bool App::init(int argc, char** argv) {
     if (scripted_) keep_pace_in_background();
     if (recorder_) apply_sound(); // (no music in a recording)
     if (disc_path.empty()) disc_path = config_.get("game", "disc").value_or("");
+#if defined(SDL_PLATFORM_SWITCH)
+    if (disc_path.empty()) {
+        // Switch has no native OS file picker dialog: if config.ini is absent (for example a fresh
+        // HOME Menu NSP install), auto-discover gt4.iso / prologue.iso (single or FAT32 split) in
+        // sdmc:/switch/gt4r/ so the game boots straight in without manual editing.
+        for (const char* def : {"sdmc:/switch/gt4r/gt4.iso", "sdmc:/switch/gt4r/prologue.iso"}) {
+            if (gt3r::disc_image_exists(def)) {
+                disc_path = def;
+                break;
+            }
+        }
+        if (disc_path.empty()) {
+            for (const gt3r::HostDirEntry& e : gt3r::host_dir_entries(data_dir_)) {
+                const std::string lower = gt3r::to_lower(e.name);
+                if (lower.size() > 7 && (lower.ends_with(".iso.00") || lower.ends_with(".chd.00"))) {
+                    disc_path = data_dir_ + e.name.substr(0, e.name.size() - 3);
+                    break;
+                }
+                if (lower.size() > 4 && (lower.ends_with(".iso") || lower.ends_with(".chd"))) {
+                    const std::string cand = data_dir_ + e.name;
+                    if (gt3r::disc_image_exists(cand)) {
+                        disc_path = cand;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+#endif
     if (!disc_path.empty()) last_error_ = open_disc(disc_path);
     if (disc_) {
         push(make_hub_screen());

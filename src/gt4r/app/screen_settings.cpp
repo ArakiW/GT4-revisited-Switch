@@ -540,7 +540,7 @@ private:
         if (!discs_known_) {
             discs_known_ = true;
             discs_.clear();
-            for (const std::string& p : app.recent_discs()) discs_.push_back({p, p.find("://") != std::string::npos || gt3r::host_path_exists(p), app.disc_record(p)});
+            for (const std::string& p : app.recent_discs()) discs_.push_back({p, p.find("://") != std::string::npos || gt3r::disc_image_exists(p), app.disc_record(p)});
         }
         const std::string current = app.disc() ? app.config().get("game", "disc").value_or("") : "";
         if (app.disc()) {

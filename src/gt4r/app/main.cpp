@@ -36,14 +36,14 @@ void to_console() {
 } // namespace
 
 SDL_AppResult SDL_AppInit(void** state, int argc, char** argv) {
-    for (int i = 1; i < argc; ++i)
-        if (!std::strcmp(argv[i], "--version")) {
+    for (int i = 1; i < argc && argv; ++i)
+        if (argv[i] && !std::strcmp(argv[i], "--version")) {
             to_console();
             std::printf("GT4 Revisited %s (engine %s)\n", GT4R_VERSION, GT3R_VERSION);
             return SDL_APP_SUCCESS;
         }
-    for (int i = 1; i < argc; ++i)
-        if (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h")) {
+    for (int i = 1; i < argc && argv; ++i)
+        if (argv[i] && (!std::strcmp(argv[i], "--help") || !std::strcmp(argv[i], "-h"))) {
             to_console();
             std::printf("GT4 Revisited %s\n\n", GT4R_VERSION);
             std::printf("usage: gt4r [disc.iso|disc.chd] [options]\n\n"

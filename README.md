@@ -21,7 +21,8 @@
 | 功能特性 | 状态与说明 |
 |---|---|
 | **Wave 16 全程 60 FPS 深度优化** | ✅ 针对 Switch Tegra X1 / Mesa 20.1 完成 16 轮 GPU/CPU 管线优化（GLES 合批、动画模型预计算、路灯遮挡优化、湿地反射与车身环境反射错峰、动态分辨率防抖），包括最吃性能的 **5 号高速夜赛（SSR5）6 车满编稳锁 60 FPS** |
-| **原生 Switch 主菜单 NSP 直装** | ✅ 提供标准 3-NCA 可安装 **`gt4r.nsp`**（Title ID `0x0100673400048000`），安装后直接从 Switch 主菜单启动，自动享有完整 3.28 GB 应用内存（同时提供 `gt4r.nro`） |
+| **原生 Switch 主菜单 NSP 直装（r2 已修复真机启动报错）** | ✅ 提供标准 3-NCA 可安装 **`gt4r.nsp`**（Title ID `0x0100673400048000`），已通过全量 ELF SVC 与 NPDM KAC/SAC 校验，安装后直接从 Switch 主菜单启动并享有完整 3.28 GB 应用内存（同时提供 `gt4r.nro`） |
+| **原生 FAT32 / exFAT 双格式通用（支持分卷 ISO 直读）** | ✅ 引擎底层 `gt3r::File` 原生支持跨分卷透明随机读取：直接支持 **`gt4.iso.00` + `gt4.iso.01`**（单文件均 ≤ 3.00 GiB）、**`gt4.iso/00` + `01` 分卷目录**（无需 Archive 位）以及 exFAT 单文件 `gt4.iso` / `.chd`，**零解压开销、100% 原速加载** |
 | **1080p 超采样启动封面内置绑定** | ✅ 4K 超采样渲染的 1920×1080《由 ArakiW 敬献》高清启动封面直接编译进程序本体（`kSplashPng[]`），无法外部误删或关闭 |
 | **完整简体中文版 GT4 支持** | ✅ 完美运行《跑车浪漫旅 4》国行简体中文正式版（`SCCS-60002 v1.00`），菜单、车库、赛事、驾照与存档全中文化 |
 | **《GT4 序章》官方中文配音教学盘双碟热切** | ✅ 完整支持《GT4 序章》官方中文语音版（`prologue.iso` / `SCAJ-20066`），内置 46 关全程中文配音驾驶学院教程，游戏内 **`Discs...`** 一键免重启切换！ |
@@ -39,8 +40,11 @@
 - **`gt4r.nro`**（备选：Homebrew Menu 启动版）
 - **`config.ini`** & **`args.txt`**（已调校好的 Switch 60 FPS 默认配置）
 
-### 2. 准备 SD 卡目录（推荐 exFAT）
-> **重要提示**：《GT4》完整光盘镜像 `gt4.iso` 约为 5.73 GB，超过了 FAT32 的 4 GB 单文件上限。请使用 **exFAT** 格式 SD 卡并保持 `gt4.iso` 为单个完整镜像文件（不要拆分为 `00`/`01` 文件夹）。
+### 2. 准备 SD 卡目录（完美兼容 **FAT32** 与 **exFAT**！）
+> **FAT32 友好支持（v0.1.5-switch-r2 新增）**：《GT4》完整光盘镜像 `gt4.iso` 约为 5.73 GB，超过了 FAT32 的 4 GB 单文件上限。现在程序已原生支持**多卷分段 ISO 直读**，**FAT32 与 exFAT 均可零开销满速运行**：
+> - **FAT32 用户（推荐）**：将 `gt4.iso` 按 3 GB（`3,221,225,472` 字节）或 4 GB 拆分为并列的 **`gt4.iso.00` + `gt4.iso.01`**（或放入 **`gt4.iso/00` + `01`** 文件夹，无需设置 Archive 归档属性），`config.ini` 保持 `gt4.iso` 即可自动拼接读取！
+> - **exFAT 用户**：直接放单个完整的 `gt4.iso`，或直接沿用 `gt4.iso.00` + `gt4.iso.01` 分卷（两格式通用）。
+> - **自动扫描**：即使没有拷贝 `config.ini`，Switch 首次启动也会自动识别 `sdmc:/switch/gt4r/` 内的 `gt4.iso`（含分卷）或 `prologue.iso`。
 
 将自备的光盘镜像与配置文件统一放入 SD 卡的 `sdmc:/switch/gt4r/` 目录：
 
@@ -48,18 +52,20 @@
 sdmc:/
 └── switch/
     └── gt4r/
-        ├── gt4r.nsp          # 桌面安装包（可用 DBI / Tinfoil / Awoo 安装）
-        ├── gt4r.nro          # Homebrew Menu 备选程序
-        ├── gt4r.nacp         # Homebrew Menu 元数据
-        ├── config.ini        # Switch 60 FPS 推荐配置与双盘列表
-        ├── args.txt          # 可选启动参数（默认留空）
-        ├── gt4.iso           # 自备《GT4》官方简体中文正式版（SCCS-60002）
-        ├── prologue.iso      # 自备《GT4 序章》官方中文语音教学版（SCAJ-20066）
-        └── mods/             # （可选）高清贴图包目录
+        ├── gt4r.nsp                  # 桌面安装包（可用 DBI / Tinfoil / Awoo 安装）
+        ├── gt4r.nro                  # Homebrew Menu 备选程序
+        ├── gt4r.nacp                 # Homebrew Menu 元数据
+        ├── config.ini                # Switch 60 FPS 推荐配置与双盘列表
+        ├── args.txt                  # 可选启动参数（默认留空）
+        ├── gt4.iso.00 + gt4.iso.01   # FAT32 分卷（每卷 ≤ 3 GB，FAT32/exFAT 通用）
+        │   （或 exFAT 单文件 gt4.iso / 分卷目录 gt4.iso/00+01）
+        ├── prologue.iso              # 自备《GT4 序章》官方中文语音教学版（1.87 GB，SCAJ-20066）
+        └── mods/                     # （可选）高清贴图包目录
 ```
 
 ### 3. 安装并启动
 - **NSP 方式（推荐）**：用 DBI / Tinfoil / Awoo 安装 `gt4r.nsp`，返回 Switch 主菜单直接点击 **GT4 Revisited** 图标即可游玩。
+  > ⚠️ **安装提示**：自制未签名 `.nsp` 需在 **Atmosphère + 最新 sigpatches / sys-patch** 环境下运行。如主菜单提示无法启动软件，请先确认系统已安装对应固件版本的 `sys-patch` / `sigpatches`（或按住 **R** 从完整内存 Homebrew Menu 运行 `gt4r.nro`）。
 - **NRO 方式**：在 Switch 主菜单按住 **R** 打开任意游戏进入完整内存模式 Homebrew Menu，选择 **GT4 Revisited** 启动。
 
 ---

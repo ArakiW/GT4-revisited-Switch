@@ -33,7 +33,7 @@ public:
         if (!known_) {
             known_ = true;
             for (const std::string& p : app.recent_discs())
-                if (p.find("://") != std::string::npos || gt3r::host_path_exists(p)) discs_.push_back(p);
+                if (p.find("://") != std::string::npos || gt3r::disc_image_exists(p)) discs_.push_back(p);
         }
         build(app);
         if (kCanQuit && app.menu().pressed(PadButton::Triangle)) app.quit();

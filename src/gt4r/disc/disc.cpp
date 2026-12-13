@@ -47,8 +47,8 @@ struct DiscMessage : FormatError {
     using FormatError::FormatError;
 };
 std::string missing_file_message(const std::string& path) {
-    return gt3r::host_path_exists(path) ? "This file could not be read: " + path + ". Check that it can be opened, then choose it again."
-                                        : "This file is not there: " + path + ". It may have been moved or renamed, or be on a drive that is not connected.";
+    return gt3r::disc_image_exists(path) ? "This file could not be read: " + path + ". Check that it can be opened, then choose it again."
+                                         : "This file is not there: " + path + ". It may have been moved or renamed, or be on a drive that is not connected.";
 }
 const char* const kNotADiscImage = "This file is not a disc image. Choose an .iso or .chd image made from your Gran Turismo 4 disc.";
 const char* const kOtherGame = "This is not a Gran Turismo 4 disc image. Choose an image made from your Gran Turismo 4 or Gran Turismo 4 Prologue disc.";

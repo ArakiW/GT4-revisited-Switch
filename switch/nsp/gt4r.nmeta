@@ -5,7 +5,7 @@
         <!-- Low 16 bits have the application bit (0x8000) set so Horizon OS am accepts the title. -->
         <ApplicationId>0x0100673400048000</ApplicationId>
         <ProgramIndex>0</ProgramIndex>
-        <MainThreadStackSize>0x200000</MainThreadStackSize>
+        <MainThreadStackSize>0x100000</MainThreadStackSize>
         <Is64BitInstruction>True</Is64BitInstruction>
         <ProcessAddressSpace>AddressSpace64Bit</ProcessAddressSpace>
         <FsAccessControlData>

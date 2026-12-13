@@ -2,30 +2,35 @@ GT4 Revisited（《跑车浪漫旅 4 / GT赛车4》Nintendo Switch 原生移植�
 =============================================================================================
 开源主页与源码：https://github.com/ArakiW/GT4-revisited-Switch
 
-【一、支持两种启动方式（推荐安装 NSP 直启）】
+【一、支持两种启动方式（推荐安装 NSP 直启，r2 已修复真机启动报错）】
 1. 方式 A：安装桌面 NSP（强烈推荐）
    - 使用 DBI / Tinfoil / Awoo Installer 安装 `gt4r.nsp`。
    - 安装完成后，`GT4 Revisited` 会直接出现在 Switch 主菜单桌面，点击即玩（自动获得完整
      3.28 GB 应用内存，无需按住 R 进相册模式，并内置 1080p 高清《由 ArakiW 敬献》启动封面）。
    - 游戏光盘镜像与存档统一放在 SD 卡 `sdmc:/switch/gt4r/` 目录中（与 NRO 完全共用同一目录）。
+   - ※ 温馨提示：安装运行自制未签名 `.nsp` 需要 Atmosphère 搭配最新 **sigpatches / sys-patch**。
+     如未打签名补丁导致桌面无法启动，请更新 `sys-patch` / `sigpatches`，或改用方式 B 运行 `gt4r.nro`。
 
 2. 方式 B：通过 Homebrew Menu 运行 NRO
    - 将整个 `switch/gt4r/` 文件夹拷贝至 Switch SD 卡的 `switch/` 目录下。
    - 在 Switch 上按住 R 打开任意已安装游戏进入完整内存模式 Homebrew Menu，选择 `GT4 Revisited` 启动。
 
-【二、SD 卡目录结构（统一单目录，推荐 exFAT）】
-请确认 SD 卡格式为 **exFAT**（`gt4.iso` 单文件 5.73 GB，大于 FAT32 4 GB 单文件上限；
-请保持 `gt4.iso` 为单个完整文件，不要拆分成 `00`/`01` 文件夹）。
+【二、SD 卡目录结构（统一单目录，FAT32 & exFAT 全兼容！）】
+本版（v0.1.5-switch-r2）已内置多卷分段 ISO 透明直读，**无需压缩解压、零性能损耗、无需设置 Archive 位**！
+全部文件单卷均 ≤ 3.00 GiB，直接复制到 **FAT32** 或 **exFAT** SD 卡均可直接运行：
+- 支持并列分卷：`gt4.iso.00` (3.00 GiB) + `gt4.iso.01` (2.34 GiB)（FAT32 / exFAT 通用推荐）
+- 支持分卷目录：`gt4.iso/00` + `01`（无需 Archive 位）
+- 支持完整单文件：exFAT 下的完整 `gt4.iso` / `prologue.iso` / `.chd`
 
 拷贝完成后，SD 卡上的路径如下：
-    sdmc:/switch/gt4r/gt4r.nsp        Switch 主菜单可安装桌面 NSP（含内置启动封面与图标）
-    sdmc:/switch/gt4r/gt4r.nro        Homebrew Menu 可执行程序（与 NSP 同源构建）
-    sdmc:/switch/gt4r/gt4r.nacp       Homebrew Menu 元数据
-    sdmc:/switch/gt4r/config.ini      Switch 60 FPS 优化默认配置与双盘快捷列表
-    sdmc:/switch/gt4r/args.txt        可选启动参数文件（默认留空，自动按 config.ini 记忆上次光盘）
-    sdmc:/switch/gt4r/gt4.iso         《GT赛车4》官方简体中文正式版（SCCS-60002 v1.00，需自备）
-    sdmc:/switch/gt4r/prologue.iso    《GT赛车4 序章》官方中文语音教学版（SCAJ-20066 v1.00，需自备）
-    sdmc:/switch/gt4r/mods/           （可选）放入 Switch 60 FPS 优化版 v3.0.4 高清贴图包
+    sdmc:/switch/gt4r/gt4r.nsp            Switch 主菜单可安装桌面 NSP（含内置启动封面与图标）
+    sdmc:/switch/gt4r/gt4r.nro            Homebrew Menu 可执行程序（与 NSP 同源构建）
+    sdmc:/switch/gt4r/gt4r.nacp           Homebrew Menu 元数据
+    sdmc:/switch/gt4r/config.ini          Switch 60 FPS 优化默认配置与双盘快捷列表
+    sdmc:/switch/gt4r/args.txt            可选启动参数文件（默认留空，自动记忆上次光盘）
+    sdmc:/switch/gt4r/gt4.iso.00 / .01    《GT赛车4》官方简体中文正式版 FAT32 分卷（或单文件 gt4.iso）
+    sdmc:/switch/gt4r/prologue.iso        《GT赛车4 序章》官方中文语音教学版（1.87 GB，SCAJ-20066）
+    sdmc:/switch/gt4r/mods/               （可选）Switch 60 FPS 优化版 v3.0.4 高清贴图包
 
 【三、重磅特点：如何切换到《GT4 序章》中文配音教学盘（prologue.iso）】
 除了完整的《GT赛车4》简体中文正式版外，本移植版还完整支持《GT赛车4 序章》官方中文配音版

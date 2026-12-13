@@ -21,7 +21,8 @@ A native **Nintendo Switch** port and deep **60 FPS** optimization of **GT4 Revi
 | Feature | Status & Details |
 |---|---|
 | **Wave 16 Locked 60 FPS Optimization** | ✅ 16 rounds of Switch (Tegra X1 / Mesa 20.1 / OpenGL ES 3.2) GPU & CPU optimization — GLES draw batching, animated-model precomputation, lamp occlusion culling, staggered wet-road & env-cube reflections, and Mesa-aware dynamic resolution. Holds **60 FPS** even on heavy tracks like **Special Stage Route 5 (Night, 6-car grid)**. |
-| **Installable Switch HOME Menu NSP** | ✅ Standard 3-NCA CFW **`gt4r.nsp`** (Title ID `0x0100673400048000`) installable via DBI / Tinfoil / Awoo. Launches directly from the Switch HOME Menu with full **3.28 GB** application memory (no Applet-mode RAM cap). `gt4r.nro` is also provided. |
+| **Installable Switch HOME Menu NSP (r2 Launch Fix)** | ✅ Standard 3-NCA CFW **`gt4r.nsp`** (Title ID `0x0100673400048000`) audited against Horizon OS KAC/SAC (removed privileged `svcGetSystemInfo 0x6f`, added SDL3 `psm` service + transfer-memory SVCs + standard `0x100000` stack). Launches straight from the Switch HOME Menu with full **3.28 GB** application RAM. `gt4r.nro` is also provided. |
+| **Native FAT32 & exFAT Support (Zero-Overhead Split-ISO)** | ✅ Built-in transparent multi-part reader in `gt3r::File`: reads side-by-side **`gt4.iso.00` + `gt4.iso.01`** (each `<= 3.00 GiB`), split folders **`gt4.iso/00` + `01`** (works even without the Horizon Archive bit), and single-file `gt4.iso` / `.chd` at full native speed with zero decompression overhead! |
 | **Crisp 1080p Embedded Boot Splash** | ✅ 4K-supersampled 1920×1080 *Presented by ArakiW* splash screen compiled directly into the binary (`kSplashPng[]`) and locked on for Switch builds so it cannot be accidentally deleted or disabled externally. |
 | **Full Simplified Chinese GT4 & Multi-Region Discs** | ✅ Verified with *Gran Turismo 4* Simplified Chinese (`SCCS-60002 v1.00`) as well as standard GT4 PS2 disc dumps — 700+ cars, full GT Mode career, Arcade Mode, licenses, and saves. |
 | **GT4 Prologue Chinese-Voice Tutorial Disc Hot-Switching** | ✅ Full support for *Gran Turismo 4 Prologue* Asia Traditional Chinese (`prologue.iso` / `SCAJ-20066 v1.00`), featuring the **46-lesson Driving Academy with full Mandarin Chinese instructor voiceover**. Switch seamlessly between discs inside **`Discs...`** without restarting! |
@@ -39,8 +40,11 @@ Go to [Releases](https://github.com/ArakiW/GT4-revisited-Switch/releases/latest)
 - **`gt4r.nro`** *(Optional: for launching via Homebrew Menu)*
 - **`config.ini`** *(Pre-tuned Switch 60 FPS defaults + dual-disc quick list)*
 
-### 2. Prepare Your SD Card (`exFAT` Recommended)
-> **Important**: A full single-file GT4 DVD9 dump (`gt4.iso`, ~5.73 GB) exceeds FAT32's 4 GB single-file limit. Use an **exFAT** SD card and keep `gt4.iso` as a single intact file (do not split it into `00`/`01` folders).
+### 2. Prepare Your SD Card (**FAT32** & **exFAT** Both Supported!)
+> **FAT32-Friendly Support (Added in `v0.1.5-switch-r2`)**: A full GT4 DVD9 dump (`gt4.iso`, ~5.73 GB) exceeds FAT32's 4 GB single-file limit. `gt4r` now transparently reads **multi-part split ISOs** at full native speed with zero CPU decompression overhead:
+> - **FAT32 SD Cards (Recommended Universal Layout)**: Split `gt4.iso` into `<= 3.00 GiB` chunks (`3,221,225,472` B) named **`gt4.iso.00` + `gt4.iso.01`** (or a split directory **`gt4.iso/00` + `01`** — works even without the Archive bit!). Leave `config.ini` pointing to `sdmc:/switch/gt4r/gt4.iso` and `gt4r` joins them automatically.
+> - **exFAT SD Cards**: Works identically with either a single `gt4.iso` file or split `gt4.iso.00` + `gt4.iso.01` chunks.
+> - **Zero-Config Auto-Discovery**: Even if `config.ini` is omitted on a fresh NSP install, Switch builds automatically detect `gt4.iso` (single or split) / `prologue.iso` inside `sdmc:/switch/gt4r/`.
 
 Place the config and your own legally dumped PS2 disc image(s) into **`sdmc:/switch/gt4r/`**:
 
@@ -48,17 +52,19 @@ Place the config and your own legally dumped PS2 disc image(s) into **`sdmc:/swi
 sdmc:/
 └── switch/
     └── gt4r/
-        ├── gt4r.nsp          # Installable HOME Menu NSP (install with DBI / Tinfoil / Awoo)
-        ├── gt4r.nro          # Optional Homebrew Menu NRO
-        ├── gt4r.nacp         # Homebrew Menu metadata
-        ├── config.ini        # Switch 60 FPS preset & dual-disc list
-        ├── gt4.iso           # Your own Gran Turismo 4 disc image (e.g. SCCS-60002)
-        ├── prologue.iso      # Optional: Your own GT4 Prologue Chinese-Voice disc (SCAJ-20066)
-        └── mods/             # Optional: Switch-optimized HD texture packs
+        ├── gt4r.nsp                  # Installable HOME Menu NSP (DBI / Tinfoil / Awoo)
+        ├── gt4r.nro                  # Optional Homebrew Menu NRO
+        ├── gt4r.nacp                 # Homebrew Menu metadata
+        ├── config.ini                # Switch 60 FPS preset & dual-disc list
+        ├── gt4.iso.00 + gt4.iso.01   # FAT32-safe split chunks (<= 3 GiB each; works on FAT32 & exFAT)
+        │                             # (or single intact gt4.iso on exFAT, or gt4.iso/00 + 01 folder)
+        ├── prologue.iso              # Optional: Your own GT4 Prologue Chinese-Voice disc (1.87 GB, SCAJ-20066)
+        └── mods/                     # Optional: Switch-optimized HD texture packs
 ```
 
 ### 3. Install & Launch
 - **NSP (Recommended)**: Install `gt4r.nsp` using DBI, Tinfoil, or Awoo Installer, then launch **GT4 Revisited** directly from the Nintendo Switch HOME Menu.
+  > ⚠️ **Atmosphère Note**: Launching unsigned homebrew `.nsp` titles from the Switch HOME Menu requires up-to-date **sigpatches / `sys-patch`** matching your firmware. If Horizon OS refuses to start unsigned titles, update `sys-patch` / sigpatches or hold **R** on any game to launch `gt4r.nro` via full-memory Homebrew Menu.
 - **NRO (Homebrew Menu)**: Hold **R** while opening any installed title on the Switch HOME Menu to enter full-memory Homebrew Menu, then launch **GT4 Revisited**.
 
 ---

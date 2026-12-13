@@ -14,11 +14,11 @@
     at `sdmc:/switch/gt4r/` (identical path to `gt4r.nro`).
 #>
 param(
-    [string]$Out = 'build-switch\gt4r.nsp',
-    [string]$ElfPath = 'build-switch\gt4r',
-    [string]$NspAssetDir = 'switch\nsp',
-    [string]$SdkRoot = '$env:NINTENDO_SDK_ROOT',
-    [string]$Packer = '$env:HACBREWPACK_PATH',
+    [string]$Out = 'D:\gt4-disc\GT4-revisited-switch\gt4-switch\build\gt4r-switch\gt4r.nsp',
+    [string]$ElfPath = 'D:\gt4-disc\GT4-revisited-switch\gt4-switch\build\gt4r-switch\gt4r',
+    [string]$NspAssetDir = 'D:\gt4-disc\GT4-revisited-switch\gt4-switch\nsp',
+    [string]$SdkRoot = 'E:\AI\Nintendo SDK 18.3(1).1\installed-sdk-18.3.1\NintendoSDK',
+    [string]$Packer = 'E:\AI\AC-SWITCH\analysis\nsp_sdk_20261012\implementer\cfw_packer_cnmt_digest_fork\source\hacbrewpack',
     [string]$Keyset = '',
     [string]$WslDistro = ''
 )
@@ -26,7 +26,11 @@ param(
 $ErrorActionPreference = 'Stop'
 
 if ($Keyset -eq '') {
-    $candidates = @($env:SWITCH_PROD_KEYS)
+    $candidates = @(
+        'D:\gt4-disc\GT4-revisited-switch\gt4-switch\citron\user\keys\prod.keys',
+        'E:\AI\FH1_SWITCH\tools\citron\user\keys\prod.keys',
+        'E:\Eden-rr3\prod.keys'
+    )
     $Keyset = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
     if (-not $Keyset) {
         throw ('No prod.keys found; checked: {0}' -f ($candidates -join ', '))
@@ -38,7 +42,10 @@ $nmetaSource = Join-Path $NspAssetDir 'gt4r.nmeta'
 $npdmJson = Join-Path $NspAssetDir 'gt4r-cfw-npdm.json'
 $romfsDir = Join-Path $NspAssetDir 'romfs'
 
-$toolCandidates = @((Join-Path $env:DEVKITPRO 'tools\bin'))
+$toolCandidates = @(
+    'E:\AI\GT4\dkp\opt\devkitpro\tools\bin',
+    'E:\AI\RealRacing3-switch\.tools\devkitPro\msys64\opt\devkitpro\tools\bin'
+)
 $elf2nso = $null
 $npdmtool = $null
 foreach ($dir in $toolCandidates) {
@@ -134,6 +141,67 @@ $fahOff = [System.BitConverter]::ToUInt32($npdmBytes, $aciOff + 0x20)
 $fahPerm = [System.BitConverter]::ToUInt64($npdmBytes, $aciOff + $fahOff + 4)
 if (($fahPerm -band [uint64]0x200000) -eq 0) {
     throw ("main.npdm FAH permissions 0x{0:X16} missing SdCard bit 0x200000" -f $fahPerm)
+}
+
+# Parse NPDM SAC (Service Access Control) and verify critical SDL3/libnx services (psm, nvdrv, vi:u, fsp-srv, audren:u, hid)
+$sacOff = [System.BitConverter]::ToUInt32($npdmBytes, $aciOff + 0x28)
+$sacSz  = [System.BitConverter]::ToUInt32($npdmBytes, $aciOff + 0x2C)
+$sacServices = [System.Collections.Generic.HashSet[string]]::new()
+$pos = 0
+while ($pos -lt $sacSz) {
+    $ctrl = $npdmBytes[$aciOff + $sacOff + $pos]
+    $slen = ($ctrl -band 0x07) + 1
+    $pos += 1
+    if ($pos + $slen -gt $sacSz) { break }
+    $sname = [System.Text.Encoding]::ASCII.GetString($npdmBytes, $aciOff + $sacOff + $pos, $slen)
+    [void]$sacServices.Add($sname)
+    $pos += $slen
+}
+foreach ($reqSvc in @('apm', 'appletOE', 'audren:u', 'bsd:u', 'fsp-srv', 'hid', 'nvdrv', 'psm', 'set:sys', 'sfdnsres', 'time:u', 'vi:u')) {
+    if (-not $sacServices.Contains($reqSvc)) {
+        throw ("main.npdm SAC missing required Switch service: {0}" -f $reqSvc)
+    }
+}
+
+# Parse NPDM KAC allowed SVC bitmask and verify EVERY svc #0xNN emitted in the ELF is allowed
+$kacOff = [System.BitConverter]::ToUInt32($npdmBytes, $aciOff + 0x30)
+$kacSz  = [System.BitConverter]::ToUInt32($npdmBytes, $aciOff + 0x34)
+$allowedSvcs = [System.Collections.Generic.HashSet[int]]::new()
+for ($k = 0; $k -lt $kacSz; $k += 4) {
+    $word = [System.BitConverter]::ToUInt32($npdmBytes, $aciOff + $kacOff + $k)
+    if (($word -band 0x1F) -eq 0x0F) {
+        $grp = ([int]($word -shr 29)) -band 0x7
+        $mask = ([uint32]($word -shr 5)) -band 0xFFFFFF
+        for ($bit = 0; $bit -lt 24; $bit++) {
+            if (($mask -band ([uint32]1 -shl $bit)) -ne 0) {
+                [void]$allowedSvcs.Add(($grp * 24) + $bit)
+            }
+        }
+    }
+}
+$objdump = $null
+foreach ($od in @(
+    'E:\AI\GT4\dkp\opt\devkitpro\devkitA64\bin\aarch64-none-elf-objdump.exe',
+    'E:\AI\RealRacing3-switch\.tools\devkitPro\msys64\opt\devkitpro\devkitA64\bin\aarch64-none-elf-objdump.exe'
+)) {
+    if (Test-Path -LiteralPath $od -PathType Leaf) { $objdump = $od; break }
+}
+if ($objdump) {
+    $disasm = & $objdump -d $ElfPath
+    $usedSvcs = [System.Collections.Generic.HashSet[int]]::new()
+    foreach ($line in $disasm) {
+        if ($line -match '\bsvc\s+#0x([0-9a-fA-F]+)') {
+            [void]$usedSvcs.Add([Convert]::ToInt32($Matches[1], 16))
+        }
+    }
+    $forbidden = @()
+    foreach ($s in ($usedSvcs | Sort-Object)) {
+        if (-not $allowedSvcs.Contains($s)) { $forbidden += ('0x{0:x2}' -f $s) }
+    }
+    if ($forbidden.Count -gt 0) {
+        throw ("ELF executes SVCs NOT permitted by main.npdm KAC (real Switch hardware would crash with InvalidSvc): {0}" -f ($forbidden -join ', '))
+    }
+    Write-Host ('Verified ELF SVCs ({0} unique) are 100% permitted by main.npdm KAC, and SAC includes psm + all required services.' -f $usedSvcs.Count)
 }
 
 Copy-Item -LiteralPath $controlNacp.FullName -Destination (Join-Path $cfw 'control\control.nacp')
