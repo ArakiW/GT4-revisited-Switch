@@ -12,6 +12,7 @@
 #include "gt4r/app/performance_hint.h"
 #include "gt4r/app/pipeline_warm.h"
 #include "gt4r/app/selfcheck.h"
+#include "gt4r/app/ui_lang.h"
 #include "gt4r/video/video_recorder.h"
 #include "gt4r/audio/app_sound.h"
 #include "gt4r/audio/your_music.h"
@@ -111,8 +112,14 @@ public:
     void request_disc(std::string path);
     // The discs opened before ([game] recent1.., the latest first), what each was then, and one taken off the list.
     std::vector<std::string> recent_discs() const;
+    // Disc images (.iso, .chd, FAT32 split .iso.00 / .chd.00, or split folder containing 00) found in the data folder.
+    std::vector<std::string> folder_discs() const;
     std::optional<gt3r::platform::DiscRecord> disc_record(const std::string& path) const;
     void forget_disc(const std::string& path);
+
+    // Extra-menu UI language (English / Simplified Chinese / Traditional Chinese / Japanese).
+    UiLang language() const { return ui_lang(); }
+    void set_language(UiLang lang);
 
     // The display's settings (settings/video.h), applied at once and kept in config.ini; the 3D renderer is taken at the start.
     const settings::Video& video() const { return video_; }

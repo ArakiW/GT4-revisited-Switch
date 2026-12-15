@@ -15,6 +15,8 @@ using gt3r::UiRect;
 using Pointer = gt3r::PointerInput::Action;
 
 void page_header(App& app, gt3r::Ui& ui, std::string_view title, std::string_view hint, std::string_view back) {
+    if (back == "< Back") back = tr("< Back", "< 返回", "< 返回", "< 戻る");
+    else if (back == "< Back to game") back = tr("< Back to game", "< 返回游戏", "< 返回遊戲", "< ゲームへ戻る");
     const UiRect& S = ui.safe();
     ui.fill(0, 0, ui.width(), 20, gt3r::colors::kPanel);
     const UiRect b{S.x + 4, 2, std::max(app.touch_ui() ? 72.0f : 64.0f, ui.tab_width(back)), 16};
@@ -304,7 +306,8 @@ std::string PageRows::hint() const {
     if (selected < 0 || selected >= int(rows.size())) return {};
     const PageRow& r = rows[size_t(selected)];
     std::string out;
-    if (r.change) out = r.slide ? "{Left/Right}: adjust" : "{Left/Right}: change";
+    if (r.change) out = r.slide ? tr("{Left/Right}: adjust", "{Left/Right}: 调整", "{Left/Right}: 調整", "{Left/Right}: 調整")
+                                : tr("{Left/Right}: change", "{Left/Right}: 切换", "{Left/Right}: 切換", "{Left/Right}: 切替");
     if (r.press && !r.press_hint.empty()) out += (out.empty() ? "" : "  ") + ("{Cross}: " + r.press_hint);
     if (r.other && !r.other_hint.empty()) out += (out.empty() ? "" : "  ") + ("{Square}: " + r.other_hint);
     return out;

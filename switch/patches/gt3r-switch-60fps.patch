@@ -1,3 +1,114 @@
+diff --git a/src/app/ui.cpp b/src/app/ui.cpp
+index a56522c..1bbd893 100644
+--- a/src/app/ui.cpp
++++ b/src/app/ui.cpp
+@@ -197,6 +197,18 @@ std::vector<std::string> Ui::wrap(std::string_view raw, float width) {
+         i = j;
+         if (word.empty()) break;
+         if (!line.empty() && text_width(line + ' ' + std::string(word)) > width) {
++            const bool has_non_ascii = std::any_of(word.begin(), word.end(), [](char ch) { return u8(ch) >= 0x80; });
++            if (has_non_ascii) {
++                const size_t fit = largest_fit(count_cps(word), [&](size_t k) {
++                    return text_width(line + ' ' + std::string(word.substr(0, prefix_bytes(word, k)))) <= width;
++                });
++                if (fit > 0) {
++                    const size_t b = prefix_bytes(word, fit);
++                    line += ' ';
++                    line.append(word.substr(0, b));
++                    word.remove_prefix(b);
++                }
++            }
+             out.push_back(std::move(line));
+             line.clear();
+         }
+diff --git a/src/app/ui_font.cpp b/src/app/ui_font.cpp
+index 62dff66..2631df9 100644
+--- a/src/app/ui_font.cpp
++++ b/src/app/ui_font.cpp
+@@ -28,6 +28,8 @@ extern const unsigned char kTitle[];
+ extern const std::size_t kTitle_size;
+ extern const unsigned char kPrompt[];
+ extern const std::size_t kPrompt_size;
++extern const unsigned char kCjk[];
++extern const std::size_t kCjk_size;
+ } // namespace font_data
+ 
+ namespace {
+@@ -76,7 +78,8 @@ const Face& face(FontFace which) {
+     static const Face body = load_face(font_data::kBody, font_data::kBody_size, "body");
+     static const Face title = load_face(font_data::kTitle, font_data::kTitle_size, "title");
+     static const Face prompt = load_face(font_data::kPrompt, font_data::kPrompt_size, "prompt");
+-    return which == FontFace::Title ? title : which == FontFace::Prompt ? prompt : body;
++    static const Face cjk = load_face(font_data::kCjk, font_data::kCjk_size, "cjk");
++    return which == FontFace::Title ? title : which == FontFace::Prompt ? prompt : which == FontFace::Cjk ? cjk : body;
+ }
+ 
+ // Button glyphs are drawn kPromptScale times the text's em (PromptFont's face buttons are then a
+@@ -86,13 +89,15 @@ constexpr float kPromptScale = 1.1f, kPromptMinHeight = 0.62f, kPromptMaxScale =
+ 
+ bool is_prompt(u32 cp) { return cp >= ui_font::kPromptBase && cp < ui_font::kPromptBase + 0x10000; }
+ 
+-// Where `cp` comes from in text set in `f`: PromptFont for prompt_glyph()s (when it loaded).
++// Where `cp` comes from in text set in `f`: PromptFont for prompt_glyph()s, Noto Sans CJK for
++// Chinese/Japanese characters Barlow lacks.
+ struct Source {
+     const Face* face;
+     FontFace which;
+     int glyph;
+-    float scale = 1; // of the em (button glyphs)
+-    float mid = 0;   // button glyphs: the middle of the glyph's box above the baseline, in its em
++    float scale = 1;      // of the em (button glyphs / CJK visual alignment)
++    float mid = 0;        // button glyphs: the middle of the glyph's box above the baseline, in its em
++    bool is_prompt = false;
+ };
+ Source source(FontFace f, u32 cp);
+ 
+@@ -127,16 +132,22 @@ Source source(FontFace f, u32 cp) {
+                 const float per_em = stbtt_ScaleForMappingEmToPixels(&p.info, 1.0f);
+                 const float h = float(y1 - y0) * per_em;
+                 const float scale = h > 0 ? std::clamp(kPromptMinHeight / h, kPromptScale, kPromptMaxScale) : kPromptScale;
+-                return {&p, FontFace::Prompt, g, scale, float(y0 + y1) / 2 * per_em};
++                return {&p, FontFace::Prompt, g, scale, float(y0 + y1) / 2 * per_em, true};
+             }
+         cp = kReplacement;
+     }
+     const Face& t = face(f);
++    if (int g = stbtt_FindGlyphIndex(&t.info, int(cp))) return {&t, f, g};
++    if (cp >= 0x80) {
++        const Face& c = face(FontFace::Cjk);
++        if (c.ok)
++            if (int g = stbtt_FindGlyphIndex(&c.info, int(cp))) return {&c, FontFace::Cjk, g, 0.94f, 0.0f, false};
++    }
+     return {&t, f, glyph_index(t, cp)};
+ }
+ 
+ // Lift of button glyph `src`'s baseline above the text's, in units at `em`.
+-float prompt_lift(FontFace f, float em, const Source& src) { return face(f).cap * em / 2 - src.mid * src.scale * em; }
++float prompt_lift(FontFace f, float em, const Source& src) { return src.is_prompt ? face(f).cap * em / 2 - src.mid * src.scale * em : 0.0f; }
+ 
+ } // namespace
+ 
+@@ -219,7 +230,7 @@ struct UiFontRenderer::Impl {
+     }
+ 
+     static constexpr int kMaxSide = 2048;
+-    static constexpr size_t kMaxAtlases = 12; // the faces' sizes and the button glyphs' sizes
++    static constexpr size_t kMaxAtlases = 16; // body, title, prompt, and CJK fallback atlases
+ 
+     Atlas& atlas(FontFace f, int px) {
+         ++tick;
+diff --git a/src/app/ui_font.h b/src/app/ui_font.h
+index f60be8e..303d76e 100644
+--- a/src/app/ui_font.h
++++ b/src/app/ui_font.h
+@@ -18,6 +18,7 @@ enum class FontFace : u8 {
+     Body,   // Barlow Semi Condensed Medium
+     Title,  // Barlow Condensed SemiBold
+     Prompt, // PromptFont (SIL OFL 1.1): controller and keyboard button glyphs, see prompt_glyph()
++    Cjk,    // Noto Sans CJK subset (SIL OFL 1.1): fallback for Simplified/Traditional Chinese & Japanese
+ };
+ 
+ namespace ui_font {
 diff --git a/src/base/file.cpp b/src/base/file.cpp
 index eb54837..16cbb1a 100644
 --- a/src/base/file.cpp

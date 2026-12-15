@@ -115,12 +115,13 @@ target_include_directories(gt3r_engine PUBLIC ${CMAKE_BINARY_DIR}/generated)
 set(GT3R_UI_FONTS
   ${GT3R_DIR}/third_party/fonts/barlow/BarlowSemiCondensed-Medium.ttf
   ${GT3R_DIR}/third_party/fonts/barlow/BarlowCondensed-SemiBold.ttf
-  ${GT3R_DIR}/third_party/fonts/promptfont/promptfont.ttf)
+  ${GT3R_DIR}/third_party/fonts/promptfont/promptfont.ttf
+  ${CMAKE_SOURCE_DIR}/packaging/fonts/NotoSansCJK-Subset.otf)
 set(GT3R_UI_FONT_SRC ${CMAKE_BINARY_DIR}/generated/ui_font_data.cpp)
 list(JOIN GT3R_UI_FONTS "|" _ui_font_files)
 add_custom_command(OUTPUT ${GT3R_UI_FONT_SRC}
   COMMAND ${CMAKE_COMMAND} -DOUT=${GT3R_UI_FONT_SRC} -DNAMESPACE=gt3r::font_data
-          -DNAMES=kBody|kTitle|kPrompt -DFILES=${_ui_font_files}
+          -DNAMES=kBody|kTitle|kPrompt|kCjk -DFILES=${_ui_font_files}
           -P ${GT3R_DIR}/cmake/EmbedFiles.cmake
   DEPENDS ${GT3R_UI_FONTS} ${GT3R_DIR}/cmake/EmbedFiles.cmake
   COMMENT "Embedding UI fonts"

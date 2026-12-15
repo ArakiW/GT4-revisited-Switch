@@ -42,12 +42,17 @@ SD card layout:
 GT4 Prologue (`prologue.iso` / SCAJ-20066) features 46 Driving Academy lessons with
 full official Mandarin Chinese instructor voice narration!
 
-Switch in 3 steps with zero restart:
+Switch in 3 steps with zero restart (v0.1.5-r4 adds English / 简体中文 / 繁體中文 / 日本語
+extra-menu language switching + automatic folder scanning for ANY .iso/.chd filename!):
   Step 1: On the GT4 Title Screen (or GT Mode World Map), press the `-` (Minus /
           Select) button on your controller (or tap `GT4R menu` in the bottom-left)
           to return to the GT4 REVISITED Home Menu.
+          * Switch UI language anytime on the Hub (`Language`) or top of `Discs...`.
   Step 2: Scroll down to `Discs...` and press A to open `SETTINGS -> Disc & saves`.
-  Step 3: Under `Discs opened before`, select `prologue.iso` and press A (`open`)
+          * Any `.iso`, `.chd`, or FAT32 split image placed in `sdmc:/switch/gt4r/`
+            (under ANY filename, including Traditional Chinese GT4 Prologue) is
+            auto-discovered automatically — press `Rescan disc folder` anytime!
+  Step 3: Select `prologue.iso` (or your Prologue disc filename) and press A (`open`)
           to immediately launch GT4 Prologue!
   * To switch back to full GT4, press `-` on the Prologue title screen -> `Discs...`
     -> select `gt4.iso`. Your last disc is automatically remembered in `config.ini`.

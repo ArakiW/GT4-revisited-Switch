@@ -311,6 +311,8 @@ bool App::init(int argc, char** argv) {
     SDL_CreateDirectory(mods_dir().c_str());
     config_path_ = data_dir_ + "config.ini";
     if (auto cfg = gt3r::IniDocument::load(config_path_)) config_ = std::move(*cfg);
+    if (const auto lang = config_.get("game", "language"); lang && !lang->empty()) set_ui_lang(parse_ui_lang(*lang));
+    else set_ui_lang(detect_system_ui_lang());
     // The console's own stick sign, decided before SDL started (see the platform's block above):
 #if defined(SDL_PLATFORM_SWITCH)
     {
@@ -510,8 +512,8 @@ bool App::init(int argc, char** argv) {
 #if defined(SDL_PLATFORM_SWITCH)
     if (disc_path.empty()) {
         // Switch has no native OS file picker dialog: if config.ini is absent (for example a fresh
-        // HOME Menu NSP install), auto-discover gt4.iso / prologue.iso (single or FAT32 split) in
-        // sdmc:/switch/gt4r/ so the game boots straight in without manual editing.
+        // HOME Menu NSP install), auto-discover gt4.iso / prologue.iso (single or FAT32 split) or any
+        // other .iso/.chd in sdmc:/switch/gt4r/ so the game boots straight in without manual editing.
         for (const char* def : {"sdmc:/switch/gt4r/gt4.iso", "sdmc:/switch/gt4r/prologue.iso"}) {
             if (gt3r::disc_image_exists(def)) {
                 disc_path = def;
@@ -519,20 +521,8 @@ bool App::init(int argc, char** argv) {
             }
         }
         if (disc_path.empty()) {
-            for (const gt3r::HostDirEntry& e : gt3r::host_dir_entries(data_dir_)) {
-                const std::string lower = gt3r::to_lower(e.name);
-                if (lower.size() > 7 && (lower.ends_with(".iso.00") || lower.ends_with(".chd.00"))) {
-                    disc_path = data_dir_ + e.name.substr(0, e.name.size() - 3);
-                    break;
-                }
-                if (lower.size() > 4 && (lower.ends_with(".iso") || lower.ends_with(".chd"))) {
-                    const std::string cand = data_dir_ + e.name;
-                    if (gt3r::disc_image_exists(cand)) {
-                        disc_path = cand;
-                        break;
-                    }
-                }
-            }
+            const std::vector<std::string> found = folder_discs();
+            if (!found.empty()) disc_path = found.front();
         }
     }
 #endif
@@ -657,6 +647,62 @@ db::SpecDb* App::db() {
 
 void App::save_config() {
     if (!config_.save(config_path_)) LOG_WARN("Could not save %s", config_path_.c_str());
+}
+
+void App::set_language(UiLang lang) {
+    set_ui_lang(lang);
+    config_.set("game", "language", ui_lang_code(lang));
+    save_config();
+}
+
+std::vector<std::string> App::folder_discs() const {
+    std::vector<std::string> out;
+    auto add_unique = [&](std::string path) {
+        if (path.empty() || !gt3r::disc_image_exists(path)) return;
+        for (const std::string& existing : out)
+            if (gt3r::platform::same_disc_path(existing, path)) return;
+        out.push_back(std::move(path));
+    };
+    auto scan_dir = [&](const std::string& dir, bool descend) {
+        std::string base = dir;
+        if (!base.empty() && base.back() != '/' && base.back() != '\\') base += '/';
+        for (const gt3r::HostDirEntry& e : gt3r::host_dir_entries(base)) {
+            if (e.name.empty() || e.name[0] == '.') continue;
+            const std::string lower = gt3r::to_lower(e.name);
+            const std::string full = base + e.name;
+            if (e.dir) {
+                // FAT32 split-image folder (e.g. gt4.iso/00 + 01), even without Horizon Archive bit.
+                if (gt3r::host_path_exists(full + "/00") && !gt3r::host_is_directory(full + "/00")) {
+                    add_unique(full);
+                    continue;
+                }
+                if (descend && lower != "mods" && lower != "music" && lower != "saves" &&
+                    lower != "screenshots" && lower != "textures" && lower != "mods-staging" && lower != "exports") {
+                    for (const gt3r::HostDirEntry& sub : gt3r::host_dir_entries(full)) {
+                        if (sub.name.empty() || sub.name[0] == '.') continue;
+                        const std::string sub_lower = gt3r::to_lower(sub.name);
+                        const std::string sub_full = full + "/" + sub.name;
+                        if (sub.dir) {
+                            if (gt3r::host_path_exists(sub_full + "/00") && !gt3r::host_is_directory(sub_full + "/00"))
+                                add_unique(sub_full);
+                        } else if (sub_lower.size() > 7 && (sub_lower.ends_with(".iso.00") || sub_lower.ends_with(".chd.00"))) {
+                            add_unique(full + "/" + sub.name.substr(0, sub.name.size() - 3));
+                        } else if (sub_lower.size() > 4 && (sub_lower.ends_with(".iso") || sub_lower.ends_with(".chd"))) {
+                            add_unique(sub_full);
+                        }
+                    }
+                }
+                continue;
+            }
+            if (lower.size() > 7 && (lower.ends_with(".iso.00") || lower.ends_with(".chd.00"))) {
+                add_unique(base + e.name.substr(0, e.name.size() - 3));
+            } else if (lower.size() > 4 && (lower.ends_with(".iso") || lower.ends_with(".chd"))) {
+                add_unique(full);
+            }
+        }
+    };
+    scan_dir(data_dir_, true);
+    return out;
 }
 
 void App::show_open_dialog() {

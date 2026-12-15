@@ -28,7 +28,7 @@ A native **Nintendo Switch** port and deep **60 FPS** optimization of **GT4 Revi
 | **GT4 Prologue Chinese-Voice Tutorial Disc Hot-Switching** | ✅ Full support for *Gran Turismo 4 Prologue* Asia Traditional Chinese (`prologue.iso` / `SCAJ-20066 v1.00`), featuring the **46-lesson Driving Academy with full Mandarin Chinese instructor voiceover**. Switch seamlessly between discs inside **`Discs...`** without restarting! |
 | **Switch 60 FPS HD Retexture Pack Support (v3.0.4)** | ✅ Supports mounting Switch-optimized track texture packs in `sdmc:/switch/gt4r/mods/` (DDS→PNG converted, >4096 skybox seams fixed, >256 textures bucket-snapped to keep 60 FPS without VRAM spikes). Toggleable anytime under `Mods`. |
 | **Built-in Save Editor** | ✅ Edit Credits (up to `99,999,999 Cr.`), add cars to your garage, and unlock licenses/events directly on the Switch (automatically keeps a backup of the original save). |
-| **Unified Single-Folder SD Layout** | ✅ Executable, config, discs, saves, and texture packs all live cleanly under `sdmc:/switch/gt4r/`. |
+| **Unified SD Layout, 4-Language UI & Disc Auto-Scan (r4)** | ✅ Everything lives cleanly under `sdmc:/switch/gt4r/`; the GT4R Hub, Setup, and `Discs...` extra menus support instant **English / 简体中文 / 繁體中文 / 日本語** switching (with embedded SIL OFL Noto Sans CJK glyphs + Switch system language auto-detect) and **automatically scan `sdmc:/switch/gt4r/` for any `.iso` / `.chd` / FAT32 split filename** (including Traditional Chinese GT4 Prologue `SCAJ-20066` under any filename!). |
 
 ---
 
