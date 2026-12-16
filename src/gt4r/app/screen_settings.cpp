@@ -1059,7 +1059,18 @@ private:
                               if (!pack_picking_) say("A folder picker could not be shown.", true);
                           });
         });
-        if (!app.vfs() || app.vfs()->mods().empty()) return;
+        if (!app.vfs() || app.vfs()->mods().empty()) {
+#if defined(SDL_PLATFORM_SWITCH)
+            if (!app.switch_dlc2_mounted()) {
+                rows_.info(tr("Optional HD Tracks DLC2", "可选高清赛道贴图 DLC2", "可選高畫質賽道貼圖 DLC2", "任意の高画質コース DLC2"),
+                           tr("Not installed (03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp)",
+                              "未安装（可按需安装 03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp）",
+                              "未安裝（可按需安裝 03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp）",
+                              "未インストール（03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp）"));
+            }
+#endif
+            return;
+        }
         rows_.heading("The upper one wins where two change the same file");
         for (const settings::ModPlace& place : places(app))
             for (const gt3r::ModInfo& m : app.vfs()->mods())
@@ -1069,7 +1080,8 @@ private:
                     r.enabled = true;
                     if (!m.for_disc) r.change = nullptr;
                     r.press = [this, id = m.id] { mod_ = id, message_.clear(), list_row_ = rows_.selected, list_first_ = rows_.scroll.first, rows_.selected = 0, rows_.scroll.first = 0; }, r.press_hint = "open";
-                    if (m.root.rfind("romfs:/", 0) != 0)
+                    const bool readonly_mod = m.root.rfind("romfs:/", 0) == 0 || m.root.rfind("dlc2:/", 0) == 0;
+                    if (!readonly_mod)
                         r.other = [this, a, id = m.id] { ask_remove(*a, id); }, r.other_hint = "remove";
                 }
     }
@@ -1104,14 +1116,16 @@ private:
             for (const std::string& d : m->discs) discs += (discs.empty() ? "" : ", ") + d;
             rows_.info("For the discs", discs);
         }
-        const bool builtin = m->root.rfind("romfs:/", 0) == 0;
+        const bool from_dlc2 = m->root.rfind("dlc2:/", 0) == 0;
+        const bool builtin = from_dlc2 || m->root.rfind("romfs:/", 0) == 0;
         const std::vector<settings::ModPlace> all = places(app);
         size_t at = 0;
         for (size_t i = 0; i < all.size(); ++i)
             if (all[i].id == id) at = i;
         if (!builtin && at > 0) rows_.action("Move up", "over " + name_of(app, all[at - 1].id), "move", [this, a, all, at] { reorder(*a, all, at, -1); });
         if (!builtin && at + 1 < all.size()) rows_.action("Move down", "under " + name_of(app, all[at + 1].id), "move", [this, a, all, at] { reorder(*a, all, at, 1); });
-        if (builtin) rows_.info(tr("Location", "位置", "位置", "場所"), tr("Built into NSP RomFS", "内置于大 NSP RomFS", "內建於大 NSP RomFS", "NSP RomFS 内蔵"));
+        if (from_dlc2) rows_.info(tr("Location", "位置", "位置", "場所"), tr("Installed via Switch DLC2", "已通过 Switch 高清贴图 DLC2 安装", "已透過 Switch 高畫質貼圖 DLC2 安裝", "Switch DLC2 としてインストール済み"));
+        else if (builtin) rows_.info(tr("Location", "位置", "位置", "場所"), tr("Built into NSP RomFS", "内置于大 NSP RomFS", "內建於大 NSP RomFS", "NSP RomFS 内蔵"));
         else {
             rows_.action("Its folder", m->root, "open it", [this, a, root = m->root] { show(*a, root); });
             rows_.action("Remove", "", "remove it", [this, a, id] { ask_remove(*a, id); });

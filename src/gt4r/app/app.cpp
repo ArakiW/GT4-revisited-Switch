@@ -167,6 +167,57 @@ std::string user_data_dir() {
     return dir;
 }
 
+#if defined(SDL_PLATFORM_SWITCH)
+namespace {
+
+constexpr u64 kSwitchDlc1Id = 0x0100673400049001ULL; // DataPack DLC1 (pool.02, pool.03)
+constexpr u64 kSwitchDlc2Id = 0x0100673400049002ULL; // Optional HD Track Textures DLC2 (mods/)
+
+bool mount_switch_dlc(u64 dlc_id, const char* mount_name) {
+    // Horizon OS nn::fs::MountAddOnContent uses fsp-srv OpenDataStorageByDataId with
+    // StorageId::None (resolves the application's installed AddOnContent on SD or NAND).
+    // Fall back to explicit storage IDs and OpenDataStorageByProgramId if needed.
+    const NcmStorageId storages[] = {
+        NcmStorageId_None,
+        NcmStorageId_SdCard,
+        NcmStorageId_BuiltInUser,
+        NcmStorageId_Any,
+    };
+    Result last_rc = 0;
+    for (NcmStorageId st : storages) {
+        Result rc = romfsMountFromDataArchive(dlc_id, st, mount_name);
+        if (R_SUCCEEDED(rc)) {
+            LOG_INFO("Mounted Switch DLC %016llx as %s:/ (storage=%d)",
+                     static_cast<unsigned long long>(dlc_id), mount_name, static_cast<int>(st));
+            return true;
+        }
+        last_rc = rc;
+    }
+    Result prog_rc = romfsMountDataStorageFromProgram(dlc_id, mount_name);
+    if (R_SUCCEEDED(prog_rc)) {
+        LOG_INFO("Mounted Switch DLC %016llx as %s:/ (by program id)",
+                 static_cast<unsigned long long>(dlc_id), mount_name);
+        return true;
+    }
+    LOG_INFO("Switch DLC %016llx (%s:/) not mounted (last data rc=0x%x, prog rc=0x%x)",
+             static_cast<unsigned long long>(dlc_id), mount_name,
+             static_cast<unsigned>(last_rc), static_cast<unsigned>(prog_rc));
+    return false;
+}
+
+} // namespace
+#endif
+
+bool App::missing_switch_dlc1() const {
+#if defined(SDL_PLATFORM_SWITCH)
+    return gt3r::host_path_exists("romfs:/discs/pool.00") &&
+           !gt3r::host_path_exists("romfs:/discs/pool.02") &&
+           (!switch_dlc1_mounted_ || !gt3r::host_path_exists("dlc1:/discs/pool.02"));
+#else
+    return false;
+#endif
+}
+
 bool App::init(int argc, char** argv) {
 #if defined(SDL_PLATFORM_SWITCH)
     // The Switch's filesystems, mounted before anything reads or writes a file: the SD
@@ -208,6 +259,10 @@ bool App::init(int argc, char** argv) {
         SDL_CreateDirectory(dir.c_str());
         gt3r::log_file::open(dir);
     }
+#if defined(SDL_PLATFORM_SWITCH)
+    switch_dlc1_mounted_ = mount_switch_dlc(kSwitchDlc1Id, "dlc1");
+    switch_dlc2_mounted_ = mount_switch_dlc(kSwitchDlc2Id, "dlc2");
+#endif
     if (const char* c = SDL_getenv("GT4R_CRASH_TEST")) gt3r::platform::crash_test(c); // throw | segv | abort
     const bool mobile = gt3r::platform::is_mobile();
     // Phones and tablets have no command line: <user data>/args.txt holds one argument a line (for tests), and "--env NAME=value"
@@ -628,6 +683,7 @@ std::string App::open_disc(const std::string& path) {
     vfs_->scan_mods(mods_dir(), &config_, false);
 #if defined(SDL_PLATFORM_SWITCH)
     vfs_->scan_mods("romfs:/mods", &config_, true);
+    if (switch_dlc2_mounted_) vfs_->scan_mods("dlc2:/mods", &config_, true);
 #endif
     if (const char* extra_mods = SDL_getenv("GT4R_EXTRA_MODS_DIR"); extra_mods && *extra_mods)
         vfs_->scan_mods(extra_mods, &config_, true);
@@ -1335,6 +1391,16 @@ void App::shutdown() {
     else if (renderer_) SDL_DestroyRenderer(renderer_);
     if (window_) SDL_DestroyWindow(window_);
     gt3r::log_file::close();
+#if defined(SDL_PLATFORM_SWITCH)
+    if (switch_dlc2_mounted_) {
+        romfsUnmount("dlc2");
+        switch_dlc2_mounted_ = false;
+    }
+    if (switch_dlc1_mounted_) {
+        romfsUnmount("dlc1");
+        switch_dlc1_mounted_ = false;
+    }
+#endif
     SDL_Quit();
 }
 

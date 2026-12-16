@@ -163,7 +163,7 @@ while ($pos -lt $sacSz) {
     [void]$sacServices.Add($sname)
     $pos += $slen
 }
-foreach ($reqSvc in @('apm', 'appletOE', 'audren:u', 'bsd:u', 'fsp-srv', 'hid', 'nvdrv', 'psm', 'set:sys', 'sfdnsres', 'time:u', 'vi:u')) {
+foreach ($reqSvc in @('aoc:u', 'apm', 'appletOE', 'audren:u', 'bsd:u', 'fsp-srv', 'hid', 'nvdrv', 'psm', 'set:sys', 'sfdnsres', 'time:u', 'vi:u')) {
     if (-not $sacServices.Contains($reqSvc)) {
         throw ("main.npdm SAC missing required Switch service: {0}" -f $reqSvc)
     }
@@ -223,6 +223,7 @@ function Convert-ToWslPath([string]$windowsPath) {
     return '/mnt/' + $full.Substring(0, 1).ToLower() + '/' + $full.Substring(3).Replace('\', '/')
 }
 
+$tidHex = '{0:x16}' -f $expectedTid
 $isNativeExe = $Packer.ToLowerInvariant().EndsWith('.exe')
 $packerExit = -1
 if ($isNativeExe) {
@@ -233,6 +234,7 @@ if ($isNativeExe) {
         $nativeArgs = @(
             '--keyset', $Keyset,
             '--keygeneration', '1',
+            '--titleid', $tidHex,
             '--tempdir', (Join-Path $cfw 'temp'),
             '--ncadir', (Join-Path $cfw 'nca'),
             '--nspdir', (Join-Path $cfw 'nsp'),
@@ -289,6 +291,7 @@ if ($isNativeExe) {
                 '--exec', (Convert-ToWslPath $Packer),
                 '--keyset', (Convert-ToWslPath $Keyset),
                 '--keygeneration', '1',
+                '--titleid', $tidHex,
                 '--tempdir', (Convert-ToWslPath (Join-Path $cfw 'temp')),
                 '--ncadir', (Convert-ToWslPath (Join-Path $cfw 'nca')),
                 '--nspdir', (Convert-ToWslPath (Join-Path $cfw 'nsp')),
@@ -315,6 +318,18 @@ if ($isNativeExe) {
     }
 }
 if ($packerExit -ne 0) { throw ("hacbrewpack failed with exit {0}" -f $packerExit) }
+
+$patchedNacp = [System.IO.File]::ReadAllBytes((Join-Path $cfw 'control\control.nacp'))
+$aocBaseId = [System.BitConverter]::ToUInt64($patchedNacp, 0x3070)
+$aocRegType = $patchedNacp[0x3027]
+$expectedAocBase = $expectedTid + [uint64]0x1000
+if ($aocBaseId -ne $expectedAocBase) {
+    throw ("control.nacp AddOnContentBaseId mismatch: got 0x{0:X16}, expected 0x{1:X16}" -f $aocBaseId, $expectedAocBase)
+}
+if ($aocRegType -ne 0) {
+    throw ("control.nacp AddOnContentRegistrationType mismatch: got {0}, expected 0 (AllOnLaunch)" -f $aocRegType)
+}
+Write-Host ('Verified control.nacp AddOnContentBaseId = 0x{0:X16} (AddOnContentRegistrationType=0 AllOnLaunch)' -f $aocBaseId)
 
 $built = Get-ChildItem -LiteralPath (Join-Path $cfw 'nsp') -Filter '*.nsp' | Select-Object -First 1
 if (-not $built) { throw 'hacbrewpack produced no NSP' }

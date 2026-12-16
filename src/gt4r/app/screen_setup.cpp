@@ -66,6 +66,15 @@ public:
                                   "ディスクはコピーされず、必要なファイルだけがイメージから直接読み込まれます。"),
                        colors::kDim);
         y += 48;
+        if (app.missing_switch_dlc1()) {
+            const std::string dlc_warn = tr(
+                "MISSING REQUIRED DATAPACK (DLC1): Please install 02_GT4R_v0.2.1_DataPack_DLC1.nsp on your Switch, then relaunch.",
+                "缺少必装数据包 DLC1！请用 DBI / Tinfoil / Awoo / Goldleaf 安装 02_GT4R_v0.2.1_DataPack_DLC1.nsp 后重新启动游戏。",
+                "缺少必裝資料包 DLC1！請用 DBI / Tinfoil / Awoo / Goldleaf 安裝 02_GT4R_v0.2.1_DataPack_DLC1.nsp 後重新啟動遊戲。",
+                "必須データパック DLC1 が未インストールです。02_GT4R_v0.2.1_DataPack_DLC1.nsp をインストールしてから再起動してください。");
+            for (const std::string& line : Ui::wrap(dlc_warn, 480)) ui.text_center(y, line, colors::kBad), y += 12;
+            y += 4;
+        }
         if (platform::is_low_memory_applet()) {
             const platform::MemoryInfo mem = platform::memory_info();
             const std::string mb = std::to_string(mem.available / (1024 * 1024));
@@ -81,7 +90,10 @@ public:
             for (const std::string& line : Ui::wrap(status_, 440)) ui.text_center(y, line, colors::kGood), y += 12;
             y += 2;
         }
-        for (const std::string& line : Ui::wrap(app.last_error(), 440)) ui.text_center(y, line, colors::kBad), y += 12;
+        if (!app.last_error().empty() &&
+            !(app.missing_switch_dlc1() && app.last_error().find("DLC1") != std::string::npos)) {
+            for (const std::string& line : Ui::wrap(app.last_error(), 440)) ui.text_center(y, line, colors::kBad), y += 12;
+        }
         rows_.render(ui, {100, y + 6, 440, std::max(85.0f, 336.0f - (y + 6))});
         ui.footer(kCanQuit ? tr("{Cross}: choose  {Left/Right}: language  {Triangle}: quit",
                                 "{Cross}: 选择  {Left/Right}: 切换语言  {Triangle}: 退出",

@@ -127,7 +127,7 @@ index e5c4085..0be57c6 100644
  };
  
 diff --git a/src/base/file.cpp b/src/base/file.cpp
-index eb54837..2715685 100644
+index eb54837..87eaf5e 100644
 --- a/src/base/file.cpp
 +++ b/src/base/file.cpp
 @@ -6,6 +6,10 @@
@@ -141,7 +141,7 @@ index eb54837..2715685 100644
  
  namespace gt3r {
  
-@@ -19,49 +23,199 @@ bool in_tree(const std::string& path) { return platform::is_document_tree_path(p
+@@ -19,49 +23,212 @@ bool in_tree(const std::string& path) { return platform::is_document_tree_path(p
  bool in_tree(const std::string&) { return false; }
  #endif
  
@@ -182,7 +182,20 @@ index eb54837..2715685 100644
 +        for (int i = 0; i < 100; ++i) {
 +            SDL_IOStream* io = nullptr;
 +            u64 sz = 0;
-+            if (!open_regular_io(prefix + part_suffix(i), io, sz)) break;
++            const std::string suffix = part_suffix(i);
++            bool opened = open_regular_io(prefix + suffix, io, sz);
++#if defined(SDL_PLATFORM_SWITCH) || defined(__SWITCH__)
++            if (!opened && prefix.rfind("romfs:/", 0) == 0) {
++                const std::string rel = prefix.substr(7) + suffix;
++                for (const char* dev : {"dlc1:/", "dlc2:/", "dlc3:/"}) {
++                    if (open_regular_io(std::string(dev) + rel, io, sz)) {
++                        opened = true;
++                        break;
++                    }
++                }
++            }
++#endif
++            if (!opened) break;
 +            parts.push_back({io, total, sz});
 +            total += sz;
 +        }
@@ -358,7 +371,7 @@ index eb54837..2715685 100644
      std::string open = path;
  #if defined(SDL_PLATFORM_ANDROID)
      if (in_tree(path) && (open = platform::document_uri(path)).empty()) return std::nullopt;
-@@ -117,6 +271,16 @@ bool host_is_directory(const std::string& path) {
+@@ -117,6 +284,16 @@ bool host_is_directory(const std::string& path) {
      return SDL_GetPathInfo(path.c_str(), &info) && info.type == SDL_PATHTYPE_DIRECTORY;
  }
  
@@ -375,7 +388,7 @@ index eb54837..2715685 100644
  std::optional<s64> host_file_mtime(const std::string& path) {
  #if defined(SDL_PLATFORM_ANDROID)
      if (in_tree(path)) {
-@@ -181,13 +345,28 @@ bool host_rename(const std::string& from, const std::string& to) {
+@@ -181,13 +358,28 @@ bool host_rename(const std::string& from, const std::string& to) {
          return host_copy_file(from, to) && host_remove(from);
      }
  #endif

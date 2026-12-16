@@ -26,6 +26,8 @@
         <DisplayVersion>0.2.1</DisplayVersion>
         <StartupUserAccount>None</StartupUserAccount>
         <UserAccountSwitchLock>Disable</UserAccountSwitchLock>
+        <AddOnContentRegistrationType>AllOnLaunch</AddOnContentRegistrationType>
+        <AddOnContentBaseId>0x0100673400049000</AddOnContentBaseId>
         <Screenshot>Allow</Screenshot>
         <VideoCapture>Disable</VideoCapture>
         <SupportedLanguage>AmericanEnglish</SupportedLanguage>

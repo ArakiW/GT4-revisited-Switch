@@ -192,9 +192,28 @@ std::unique_ptr<Disc> Disc::open_packed_disc(gt3r::Reader& hdr_file, const std::
         files.push_back(std::move(f));
     }
 
+    u64 required_pool_end = 0;
+    for (const ImageFile& f : files) {
+        const u64 f_len = f.packed ? f.stored_size : f.size;
+        if (f_len > 0) required_pool_end = std::max(required_pool_end, f.disc_offset + f_len);
+    }
+
     const std::string pool_path = parent_dir_of(path) + pool_prefix;
     auto pool = gt3r::File::open(pool_path);
     if (!pool) throw DiscMessage("Missing repacked asset pool beside " + path + " (" + pool_path + ".00)");
+    if (pool->size() < required_pool_end) {
+        LOG_WARN("Repacked pool %s is incomplete: have %llu bytes, need %llu bytes",
+                 pool_path.c_str(), static_cast<unsigned long long>(pool->size()),
+                 static_cast<unsigned long long>(required_pool_end));
+#if defined(SDL_PLATFORM_SWITCH) || defined(__SWITCH__)
+        if (path.rfind("romfs:/", 0) == 0) {
+            throw DiscMessage(
+                "Missing Switch DataPack DLC1! Please install 02_GT4R_v0.2.1_DataPack_DLC1.nsp.\n"
+                "缺少 Switch 必装数据包 DLC1！请安装 02_GT4R_v0.2.1_DataPack_DLC1.nsp 后重启游戏。");
+        }
+#endif
+        throw DiscMessage("Repacked asset pool is incomplete beside " + path + " (missing shard files).");
+    }
     disc->file_ = std::move(pool);
 
     finalize_disc_info(info, disc->volumes_, custom_desc);

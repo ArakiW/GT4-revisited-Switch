@@ -190,6 +190,9 @@ public:
     void set_mod_enabled(const std::string& id, bool on);
     // Counts those: the running menus add the mods' cars installed since they last looked (menu::refresh_mod_cars).
     u32 mods_generation() const { return mods_generation_; }
+    bool switch_dlc1_mounted() const { return switch_dlc1_mounted_; }
+    bool switch_dlc2_mounted() const { return switch_dlc2_mounted_; }
+    bool missing_switch_dlc1() const;
 
     // What the mouse did since the last frame (UI units), for the page on top.
     const std::vector<gt3r::PointerInput::Action>& pointer() const { return pointer_actions_; }
@@ -405,6 +408,8 @@ private:
     void forget_disc_music();
     bool db_tried_ = false;
     u32 mods_generation_ = 0;
+    bool switch_dlc1_mounted_ = false;
+    bool switch_dlc2_mounted_ = false;
     gt3r::IniDocument config_;
     std::string data_dir_, config_path_;
     MenuInput menu_;
