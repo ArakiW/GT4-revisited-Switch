@@ -654,8 +654,10 @@ const Command kCommands[] = {
 namespace gt4r::tool { int sim_main(int argc, char** argv); void sim_usage(); } // cmd_sim.cpp
 namespace gt4r::tool { int sound_main(int argc, char** argv); } // cmd_sound_compare.cpp
 namespace gt4r::tool { int menudraw_main(int argc, char** argv); } // cmd_menudraw.cpp
+namespace gt4r::tool { int repack_main(int argc, char** argv); } // cmd_repack.cpp
 
 int main(int argc, char** argv) {
+    if (const int r = gt4r::tool::repack_main(argc, argv); r >= 0) return r;
     if (const int r = gt4r::tool::sim_main(argc, argv); r >= 0) return r;
     if (const int r = gt4r::tool::sound_main(argc, argv); r >= 0) return r;
     if (const int r = gt4r::tool::menudraw_main(argc, argv); r >= 0) return r;

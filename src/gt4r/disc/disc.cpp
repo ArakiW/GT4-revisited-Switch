@@ -9,6 +9,7 @@
 #include "gt4r/disc/archive_index.h"
 
 #include <algorithm>
+#include <cstring>
 #include <set>
 
 namespace gt4r {
@@ -72,10 +73,152 @@ std::unique_ptr<Disc> Disc::open(const std::string& path) {
     }
 }
 
+namespace {
+
+// Populate DiscInfo region/language/product/verified/description from serial/version/digest/volumes.
+void finalize_disc_info(DiscInfo& info, const std::vector<VolumeInfo>& volumes, const std::string& custom_desc) {
+    info.game = !volumes.empty() && volumes[0].paged ? Game::GT4 : Game::Prologue;
+    info.description = std::string("Unverified ") + game_name(info.game) + " disc";
+    for (const KnownDisc& k : kKnownDiscs)
+        if (info.serial == k.serial && info.version == k.version) {
+            info.game = k.game;
+            info.description = k.description;
+            info.modified = info.digest != k.digest;
+            info.verified = !info.modified;
+        }
+    if (!custom_desc.empty()) info.description = custom_desc;
+    if (info.modified) LOG_WARN("Disc %s v%s: files differ from the release's (a modified copy)", info.serial.c_str(), info.version.c_str());
+    else if (!info.verified) LOG_WARN("Disc %s v%s has not been verified; continuing", info.serial.c_str(), info.version.c_str());
+    info.key = gt3r::short_serial(info.serial);
+    if (info.key.empty()) info.key = "disc-" + info.digest.substr(0, 8);
+    const std::string letters = info.serial.size() >= 4 ? info.serial.substr(0, 4) : std::string();
+    const bool traditional_chinese = letters == "SCAJ";
+    const bool europe = letters == "SCES" || letters == "SLES", japan = letters == "SCPS" || letters == "SLPS" || traditional_chinese;
+    const bool korea = letters == "SCKA" || letters == "SLKA", simplified_chinese = letters == "SCCS";
+    info.region = europe ? "uk" : traditional_chinese ? "tw" : japan ? "jp" : korea ? "kr" : simplified_chinese ? "cn" : "us";
+    info.language = europe ? "GB" : traditional_chinese ? "TW" : japan ? "JP" : korea ? "KR" : simplified_chinese ? "CN" : "US";
+    info.product = std::string(europe ? "BE" : japan ? "BI" : korea ? "BK" : simplified_chinese ? "BC" : "BA") +
+                   (gt3r::short_serial(info.serial).empty() ? "SCUS-97328" : gt3r::short_serial(info.serial));
+}
+
+bool read_pack_str(ByteSpan b, size_t& pos, std::string& out) {
+    if (pos + 4 > b.size()) return false;
+    const u32 n = rd32(b, pos);
+    pos += 4;
+    if (pos + n > b.size()) return false;
+    out.assign(reinterpret_cast<const char*>(b.data() + pos), n);
+    pos += n;
+    return true;
+}
+
+std::string parent_dir_of(const std::string& path) {
+    const size_t slash = path.find_last_of("/\\");
+    return slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
+}
+
+} // namespace
+
+std::optional<std::string> Disc::peek_packed_description(const std::string& path) {
+    auto f = gt3r::File::open(path);
+    if (!f || f->size() < 32) return std::nullopt;
+    const size_t n = static_cast<size_t>(std::min<u64>(f->size(), 4096));
+    const Bytes buf = f->read_at(0, n);
+    if (buf.size() < 16 || std::memcmp(buf.data(), "GT4D", 4) != 0 || rd32(buf, 4) != 1) return std::nullopt;
+    size_t pos = 12;
+    std::string serial, ver, video, vol_id, digest, desc;
+    if (!read_pack_str(buf, pos, serial) || !read_pack_str(buf, pos, ver) || !read_pack_str(buf, pos, video) ||
+        !read_pack_str(buf, pos, vol_id) || !read_pack_str(buf, pos, digest) || !read_pack_str(buf, pos, desc))
+        return std::nullopt;
+    if (!desc.empty()) return desc;
+    for (const KnownDisc& k : kKnownDiscs)
+        if (serial == k.serial && ver == k.version) return std::string(k.description);
+    return serial.empty() ? std::nullopt : std::optional<std::string>(serial);
+}
+
+std::unique_ptr<Disc> Disc::open_packed_disc(gt3r::Reader& hdr_file, const std::string& path) {
+    if (hdr_file.size() < 16 || hdr_file.size() > (128ull << 20))
+        throw DiscMessage(kUnreadable);
+    const Bytes buf = hdr_file.read_at(0, static_cast<size_t>(hdr_file.size()));
+    if (std::memcmp(buf.data(), "GT4D", 4) != 0 || rd32(buf, 4) != 1)
+        throw DiscMessage(kNotADiscImage);
+
+    std::unique_ptr<Disc> disc(new Disc());
+    DiscInfo& info = disc->info_;
+    size_t pos = 12;
+    std::string custom_desc;
+    if (!read_pack_str(buf, pos, info.serial) || !read_pack_str(buf, pos, info.version) ||
+        !read_pack_str(buf, pos, info.video) || !read_pack_str(buf, pos, info.volume_id) ||
+        !read_pack_str(buf, pos, info.digest) || !read_pack_str(buf, pos, custom_desc))
+        throw FormatError("GT4D header truncated");
+
+    if (pos + 4 > buf.size()) throw FormatError("GT4D program size missing");
+    const u32 prog_sz = rd32(buf, pos);
+    pos += 4;
+    if (prog_sz == 0 || pos + prog_sz > buf.size()) throw FormatError("GT4D program truncated");
+    disc->packed_program_.assign(buf.data() + pos, buf.data() + pos + prog_sz);
+    pos += prog_sz;
+
+    std::string pool_prefix;
+    if (!read_pack_str(buf, pos, pool_prefix) || pool_prefix.empty()) throw FormatError("GT4D pool prefix missing");
+
+    if (pos + 4 > buf.size()) throw FormatError("GT4D volume count missing");
+    const u32 vol_count = rd32(buf, pos);
+    pos += 4;
+    disc->volumes_.reserve(vol_count);
+    for (u32 i = 0; i < vol_count; ++i) {
+        VolumeInfo v;
+        if (!read_pack_str(buf, pos, v.name) || pos + 25 > buf.size()) throw FormatError("GT4D volume table truncated");
+        v.offset = gt3r::rd64(buf, pos); pos += 8;
+        v.size = gt3r::rd64(buf, pos); pos += 8;
+        v.paged = buf[pos++] != 0;
+        v.files = rd32(buf, pos); pos += 4;
+        v.unused_entries = rd32(buf, pos); pos += 4;
+        disc->volumes_.push_back(std::move(v));
+    }
+
+    if (pos + 4 > buf.size()) throw FormatError("GT4D file count missing");
+    const u32 file_count = rd32(buf, pos);
+    pos += 4;
+    std::vector<ImageFile> files;
+    files.reserve(file_count);
+    for (u32 i = 0; i < file_count; ++i) {
+        ImageFile f;
+        if (!read_pack_str(buf, pos, f.path) || pos + 18 > buf.size()) throw FormatError("GT4D file table truncated");
+        f.disc_offset = gt3r::rd64(buf, pos); pos += 8;
+        f.size = rd32(buf, pos); pos += 4;
+        f.stored_size = rd32(buf, pos); pos += 4;
+        f.packed = buf[pos++] != 0;
+        f.volume = buf[pos++];
+        files.push_back(std::move(f));
+    }
+
+    const std::string pool_path = parent_dir_of(path) + pool_prefix;
+    auto pool = gt3r::File::open(pool_path);
+    if (!pool) throw DiscMessage("Missing repacked asset pool beside " + path + " (" + pool_path + ".00)");
+    disc->file_ = std::move(pool);
+
+    finalize_disc_info(info, disc->volumes_, custom_desc);
+
+    disc->image_ = std::make_unique<ArchiveImage>(*disc->file_, std::move(files));
+    for (size_t i = 0; i < disc->image_->files().size(); ++i) disc->by_path_[disc->image_->files()[i].path] = i;
+    disc->volume_ = std::make_unique<gt3r::Volume>(*disc->image_, 0, disc->image_->size(), "The disc's volumes");
+    Disc* d = disc.get();
+    disc->volume_->set_program_reader([d] { return d->read_program(); });
+    disc->volume_->set_identity(info.key, info.serial);
+    LOG_INFO("Opened repacked %s (%s, %s v%s, %s, files %s, %zu entries)", path.c_str(), info.description.c_str(),
+             info.serial.c_str(), info.version.c_str(), info.video.c_str(), info.digest.c_str(),
+             disc->image_->files().size());
+    return disc;
+}
+
 std::unique_ptr<Disc> Disc::open_image(const std::string& path, std::string& problem) {
     std::unique_ptr<Disc> disc(new Disc());
     auto file = gt3r::File::open(path);
     if (!file) throw DiscMessage(missing_file_message(path));
+    if (file->size() >= 16) {
+        const Bytes magic = file->read_at(0, 4);
+        if (std::memcmp(magic.data(), "GT4D", 4) == 0) return open_packed_disc(*file, path);
+    }
     try {
         // By content: a picked file's path often has no extension.
         if (gt3r::ChdImage::is_chd(*file)) disc->file_ = gt3r::ChdImage::open(std::move(file));
@@ -159,31 +302,7 @@ std::unique_ptr<Disc> Disc::open_image(const std::string& path, std::string& pro
         for (size_t i = 0; i < 8; ++i) info.digest += kHex[d[i] >> 4], info.digest += kHex[d[i] & 15];
     }
 
-    // The game: Gran Turismo 4's volumes have a paged index, Prologue's are read from their front table.
-    info.game = disc->volumes_[0].paged ? Game::GT4 : Game::Prologue;
-    info.description = std::string("Unverified ") + game_name(info.game) + " disc";
-    for (const KnownDisc& k : kKnownDiscs)
-        if (info.serial == k.serial && info.version == k.version) {
-            info.game = k.game;
-            info.description = k.description;
-            info.modified = info.digest != k.digest;
-            info.verified = !info.modified;
-        }
-    if (info.modified) LOG_WARN("Disc %s v%s: files differ from the release's (a modified copy)", info.serial.c_str(), info.version.c_str());
-    else if (!info.verified) LOG_WARN("Disc %s v%s has not been verified; continuing", info.serial.c_str(), info.version.c_str());
-    info.key = gt3r::short_serial(info.serial);
-    if (info.key.empty()) info.key = "disc-" + info.digest.substr(0, 8);
-    // The region by the serial's letters (each program names its own: "us" 0x68BB20 in SCUS-97328, "uk" in SCES-51719, "jp"
-    // in SCPS-17001, "kr" 0x68BAA0 in SCKA-30001, "cn" 0x68E9A0 in SCCS-60002, "tw" 0x682420
-    // in SCAJ-30007, 0x475400 in SCAJ-20066), the card folder's letters likewise (0x1CC958: "BA", "BE", "BI", both SCAJ releases' too; Korea's
-    // "BK" 0x68BA78, the Simplified Chinese release's "BC" 0x68E978).
-    const std::string letters = info.serial.substr(0, 4);
-    const bool traditional_chinese = letters == "SCAJ";
-    const bool europe = letters == "SCES" || letters == "SLES", japan = letters == "SCPS" || letters == "SLPS" || traditional_chinese;
-    const bool korea = letters == "SCKA" || letters == "SLKA", simplified_chinese = letters == "SCCS";
-    info.region = europe ? "uk" : traditional_chinese ? "tw" : japan ? "jp" : korea ? "kr" : simplified_chinese ? "cn" : "us";
-    info.language = europe ? "GB" : traditional_chinese ? "TW" : japan ? "JP" : korea ? "KR" : simplified_chinese ? "CN" : "US";
-    info.product = std::string(europe ? "BE" : japan ? "BI" : korea ? "BK" : simplified_chinese ? "BC" : "BA") + (gt3r::short_serial(info.serial).empty() ? "SCUS-97328" : gt3r::short_serial(info.serial));
+    finalize_disc_info(info, disc->volumes_, {});
 
     disc->image_ = std::make_unique<ArchiveImage>(image, std::move(files));
     for (size_t i = 0; i < disc->image_->files().size(); ++i) disc->by_path_[disc->image_->files()[i].path] = i;
@@ -202,6 +321,7 @@ const ImageFile* Disc::file(const std::string& path) const {
 }
 
 Bytes Disc::read_program() {
+    if (!packed_program_.empty()) return packed_program_;
     auto core = find_file("CORE.GT4");
     if (!core && !info_.serial.empty()) core = find_file(info_.serial);
     if (!core) throw FormatError("CORE.GT4 missing");

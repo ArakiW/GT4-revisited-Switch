@@ -490,7 +490,12 @@ void App::rescan_mods() {
     if (!vfs_) return;
     forget_disc_music(); // (mods may replace the pieces)
     course_ahead_.forget();
-    vfs_->scan_mods(mods_dir(), &config_);
+    vfs_->scan_mods(mods_dir(), &config_, false);
+#if defined(SDL_PLATFORM_SWITCH)
+    vfs_->scan_mods("romfs:/mods", &config_, true);
+#endif
+    if (const char* extra_mods = SDL_getenv("GT4R_EXTRA_MODS_DIR"); extra_mods && *extra_mods)
+        vfs_->scan_mods(extra_mods, &config_, true);
     use_texture_packs();
     sound_.reset(); // (its banks are read again, as the database is)
     db_.reset(), db_tried_ = false;

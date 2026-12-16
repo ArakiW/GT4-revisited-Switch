@@ -22,10 +22,10 @@ index a56522c..1bbd893 100644
              line.clear();
          }
 diff --git a/src/app/ui_font.cpp b/src/app/ui_font.cpp
-index 62dff66..2631df9 100644
+index f2f9a2c..6fc9dfd 100644
 --- a/src/app/ui_font.cpp
 +++ b/src/app/ui_font.cpp
-@@ -28,6 +28,8 @@ extern const unsigned char kTitle[];
+@@ -30,6 +30,8 @@ extern const unsigned char kTitle[];
  extern const std::size_t kTitle_size;
  extern const unsigned char kPrompt[];
  extern const std::size_t kPrompt_size;
@@ -34,7 +34,7 @@ index 62dff66..2631df9 100644
  } // namespace font_data
  
  namespace {
-@@ -76,7 +78,8 @@ const Face& face(FontFace which) {
+@@ -78,7 +80,8 @@ const Face& face(FontFace which) {
      static const Face body = load_face(font_data::kBody, font_data::kBody_size, "body");
      static const Face title = load_face(font_data::kTitle, font_data::kTitle_size, "title");
      static const Face prompt = load_face(font_data::kPrompt, font_data::kPrompt_size, "prompt");
@@ -44,84 +44,104 @@ index 62dff66..2631df9 100644
  }
  
  // Button glyphs are drawn kPromptScale times the text's em (PromptFont's face buttons are then a
-@@ -86,13 +89,15 @@ constexpr float kPromptScale = 1.1f, kPromptMinHeight = 0.62f, kPromptMaxScale =
+@@ -112,13 +115,13 @@ Borrowed& borrowed() {
+     return b;
+ }
  
- bool is_prompt(u32 cp) { return cp >= ui_font::kPromptBase && cp < ui_font::kPromptBase + 0x10000; }
- 
--// Where `cp` comes from in text set in `f`: PromptFont for prompt_glyph()s (when it loaded).
+-// Where `cp` comes from in text set in `f`: PromptFont for prompt_glyph()s (when it loaded), the app's font for letters the
+-// embedded one lacks.
 +// Where `cp` comes from in text set in `f`: PromptFont for prompt_glyph()s, Noto Sans CJK for
-+// Chinese/Japanese characters Barlow lacks.
++// Chinese/Japanese characters Barlow lacks, then the app's borrowed disc font (e.g. Korean).
  struct Source {
-     const Face* face;
+     const Face* face; // null: borrowed
      FontFace which;
-     int glyph;
+-    int glyph; // its index; borrowed: the code point
 -    float scale = 1; // of the em (button glyphs)
--    float mid = 0;   // button glyphs: the middle of the glyph's box above the baseline, in its em
-+    float scale = 1;      // of the em (button glyphs / CJK visual alignment)
-+    float mid = 0;        // button glyphs: the middle of the glyph's box above the baseline, in its em
-+    bool is_prompt = false;
++    int glyph;       // its index; borrowed: the code point
++    float scale = 1; // of the em (button glyphs / CJK visual alignment)
+     float mid = 0;   // button glyphs: the middle of the glyph's box above the baseline, in its em
  };
  Source source(FontFace f, u32 cp);
- 
-@@ -127,16 +132,22 @@ Source source(FontFace f, u32 cp) {
-                 const float per_em = stbtt_ScaleForMappingEmToPixels(&p.info, 1.0f);
-                 const float h = float(y1 - y0) * per_em;
-                 const float scale = h > 0 ? std::clamp(kPromptMinHeight / h, kPromptScale, kPromptMaxScale) : kPromptScale;
--                return {&p, FontFace::Prompt, g, scale, float(y0 + y1) / 2 * per_em};
-+                return {&p, FontFace::Prompt, g, scale, float(y0 + y1) / 2 * per_em, true};
-             }
+@@ -165,7 +168,11 @@ Source source(FontFace f, u32 cp) {
          cp = kReplacement;
      }
      const Face& t = face(f);
+-    if (cp >= 0x80 && !stbtt_FindGlyphIndex(&t.info, int(cp))) {
 +    if (int g = stbtt_FindGlyphIndex(&t.info, int(cp))) return {&t, f, g};
 +    if (cp >= 0x80) {
 +        const Face& c = face(FontFace::Cjk);
 +        if (c.ok)
-+            if (int g = stbtt_FindGlyphIndex(&c.info, int(cp))) return {&c, FontFace::Cjk, g, 0.94f, 0.0f, false};
-+    }
-     return {&t, f, glyph_index(t, cp)};
++            if (int g = stbtt_FindGlyphIndex(&c.info, int(cp))) return {&c, FontFace::Cjk, g, 0.94f, 0.0f};
+         if (borrowed().find(cp)) return {nullptr, FontFace::Borrowed, int(cp)};
+         cp = plain_form(cp);
+     }
+@@ -184,7 +191,9 @@ float other_advance(const Source& src, float em) {
  }
  
- // Lift of button glyph `src`'s baseline above the text's, in units at `em`.
+ // Lift of button glyph `src`'s baseline above the text's, in units at `em`; a borrowed one's: its cell's middle.
 -float prompt_lift(FontFace f, float em, const Source& src) { return face(f).cap * em / 2 - src.mid * src.scale * em; }
-+float prompt_lift(FontFace f, float em, const Source& src) { return src.is_prompt ? face(f).cap * em / 2 - src.mid * src.scale * em : 0.0f; }
++float prompt_lift(FontFace f, float em, const Source& src) {
++    return src.which == FontFace::Cjk ? 0.0f : face(f).cap * em / 2 - src.mid * src.scale * em;
++}
  
- } // namespace
+ // Catmull-Rom's weights for the four samples round a place `t` (0 .. 1) between the middle two.
+ std::array<float, 4> cubic(float t) {
+@@ -234,10 +243,12 @@ void set_borrowed_font(BorrowedFont font) {
  
-@@ -219,7 +230,7 @@ struct UiFontRenderer::Impl {
+ bool can_draw(std::string_view s) {
+     const Face& f = face(FontFace::Body);
++    const Face& c = face(FontFace::Cjk);
+     if (!f.ok) return false;
+     for (size_t i = 0; i < s.size();) {
+         const u32 cp = next_cp(s, i);
+         if (cp < 0x20 || is_prompt(cp) || stbtt_FindGlyphIndex(&f.info, int(cp))) continue;
++        if (c.ok && stbtt_FindGlyphIndex(&c.info, int(cp))) continue;
+         if (!borrowed().find(cp) && !stbtt_FindGlyphIndex(&f.info, int(plain_form(cp)))) return false;
+     }
+     return true;
+@@ -325,7 +336,7 @@ struct UiFontRenderer::Impl {
      }
  
      static constexpr int kMaxSide = 2048;
--    static constexpr size_t kMaxAtlases = 12; // the faces' sizes and the button glyphs' sizes
-+    static constexpr size_t kMaxAtlases = 16; // body, title, prompt, and CJK fallback atlases
+-    static constexpr size_t kMaxAtlases = 12; // the faces' sizes, the button glyphs' and the borrowed letters'
++    static constexpr size_t kMaxAtlases = 16; // body, title, prompt, CJK, and borrowed atlases
  
      Atlas& atlas(FontFace f, int px) {
          ++tick;
 diff --git a/src/app/ui_font.h b/src/app/ui_font.h
-index f60be8e..303d76e 100644
+index e5c4085..0be57c6 100644
 --- a/src/app/ui_font.h
 +++ b/src/app/ui_font.h
-@@ -18,6 +18,7 @@ enum class FontFace : u8 {
-     Body,   // Barlow Semi Condensed Medium
-     Title,  // Barlow Condensed SemiBold
-     Prompt, // PromptFont (SIL OFL 1.1): controller and keyboard button glyphs, see prompt_glyph()
-+    Cjk,    // Noto Sans CJK subset (SIL OFL 1.1): fallback for Simplified/Traditional Chinese & Japanese
+@@ -18,9 +18,10 @@ namespace gt3r {
+ // size, so text stays sharp at any UI scale (HiDPI, phones). Layout is in UI
+ // (render) units; glyph origins snap to whole output pixels.
+ enum class FontFace : u8 {
+-    Body,   // Barlow Semi Condensed Medium
+-    Title,  // Barlow Condensed SemiBold
+-    Prompt, // PromptFont (SIL OFL 1.1): controller and keyboard button glyphs, see prompt_glyph()
++    Body,     // Barlow Semi Condensed Medium
++    Title,    // Barlow Condensed SemiBold
++    Prompt,   // PromptFont (SIL OFL 1.1): controller and keyboard button glyphs, see prompt_glyph()
++    Cjk,      // Noto Sans CJK subset (SIL OFL 1.1): fallback for Simplified/Traditional Chinese & Japanese
+     Borrowed, // the app's own letters, see set_borrowed_font(); not for draw() or width()
  };
  
- namespace ui_font {
 diff --git a/src/base/file.cpp b/src/base/file.cpp
-index eb54837..16cbb1a 100644
+index eb54837..2715685 100644
 --- a/src/base/file.cpp
 +++ b/src/base/file.cpp
-@@ -6,6 +6,7 @@
+@@ -6,6 +6,10 @@
  #include <SDL3/SDL_iostream.h>
  
  #include <algorithm>
 +#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
  
  namespace gt3r {
  
-@@ -19,45 +20,134 @@ bool in_tree(const std::string& path) { return platform::is_document_tree_path(p
+@@ -19,49 +23,199 @@ bool in_tree(const std::string& path) { return platform::is_document_tree_path(p
  bool in_tree(const std::string&) { return false; }
  #endif
  
@@ -241,12 +261,6 @@ index eb54837..16cbb1a 100644
      std::lock_guard lock(mutex_);
 -    if (SDL_SeekIO(io_, static_cast<Sint64>(offset), SDL_IO_SEEK_SET) < 0)
 -        throw FormatError("seek failed in " + path_);
--    size_t got = 0;
--    auto* p = static_cast<u8*>(out);
--    while (got < len) {
--        size_t n = SDL_ReadIO(io_, p + got, len - got);
--        if (n == 0) throw FormatError("short read in " + path_);
--        got += n;
 +    auto* dst = static_cast<u8*>(out);
 +    u64 cur = offset;
 +    size_t rem = len;
@@ -272,10 +286,79 @@ index eb54837..16cbb1a 100644
 +        dst += want;
 +        cur += want;
 +        rem -= want;
++    }
++}
++
++namespace {
++
++bool parse_packed_slice(const std::string& path, std::string& pack_out, u64& off_out, u64& len_out) {
++    const size_t sep = path.find(".gt4tpk#");
++    if (sep == std::string::npos) return false;
++    const size_t hash = sep + 7; // points to '#'
++    const size_t colon = path.find(':', hash + 1);
++    if (colon == std::string::npos || colon == hash + 1 || colon + 1 >= path.size()) return false;
++    char* end1 = nullptr;
++    char* end2 = nullptr;
++    const unsigned long long off = std::strtoull(path.c_str() + hash + 1, &end1, 10);
++    const unsigned long long len = std::strtoull(path.c_str() + colon + 1, &end2, 10);
++    if (end1 != path.c_str() + colon || end2 != path.c_str() + path.size()) return false;
++    pack_out = path.substr(0, hash);
++    off_out = static_cast<u64>(off);
++    len_out = static_cast<u64>(len);
++    return true;
++}
++
++std::optional<Bytes> read_packed_slice(const std::string& pack_path, u64 off, u64 len) {
++    struct CachedPack {
++        std::string path;
++        SDL_IOStream* io = nullptr;
++    };
++    static std::mutex g_mu;
++    static std::vector<CachedPack> g_cache;
++    std::lock_guard lock(g_mu);
++    SDL_IOStream* io = nullptr;
++    for (size_t i = 0; i < g_cache.size(); ++i) {
++        if (g_cache[i].path == pack_path) {
++            io = g_cache[i].io;
++            if (i > 0) std::swap(g_cache[0], g_cache[i]);
++            break;
++        }
++    }
++    if (!io) {
++        io = SDL_IOFromFile(pack_path.c_str(), "rb");
++        if (!io) return std::nullopt;
++        if (g_cache.size() >= 4) {
++            if (g_cache.back().io) SDL_CloseIO(g_cache.back().io);
++            g_cache.pop_back();
++        }
++        g_cache.insert(g_cache.begin(), {pack_path, io});
++    }
++    if (SDL_SeekIO(io, static_cast<Sint64>(off), SDL_IO_SEEK_SET) < 0) return std::nullopt;
++    Bytes out(static_cast<size_t>(len));
+     size_t got = 0;
+-    auto* p = static_cast<u8*>(out);
+-    while (got < len) {
+-        size_t n = SDL_ReadIO(io_, p + got, len - got);
+-        if (n == 0) throw FormatError("short read in " + path_);
++    while (got < out.size()) {
++        const size_t n = SDL_ReadIO(io, out.data() + got, out.size() - got);
++        if (n == 0) return std::nullopt;
+         got += n;
      }
++    return out;
  }
  
-@@ -117,6 +207,16 @@ bool host_is_directory(const std::string& path) {
++} // namespace
++
+ std::optional<Bytes> read_host_file(const std::string& path) {
++    std::string pack_path;
++    u64 slice_off = 0, slice_len = 0;
++    if (parse_packed_slice(path, pack_path, slice_off, slice_len))
++        return read_packed_slice(pack_path, slice_off, slice_len);
+     std::string open = path;
+ #if defined(SDL_PLATFORM_ANDROID)
+     if (in_tree(path) && (open = platform::document_uri(path)).empty()) return std::nullopt;
+@@ -117,6 +271,16 @@ bool host_is_directory(const std::string& path) {
      return SDL_GetPathInfo(path.c_str(), &info) && info.type == SDL_PATHTYPE_DIRECTORY;
  }
  
@@ -292,6 +375,35 @@ index eb54837..16cbb1a 100644
  std::optional<s64> host_file_mtime(const std::string& path) {
  #if defined(SDL_PLATFORM_ANDROID)
      if (in_tree(path)) {
+@@ -181,13 +345,28 @@ bool host_rename(const std::string& from, const std::string& to) {
+         return host_copy_file(from, to) && host_remove(from);
+     }
+ #endif
++#ifdef __SWITCH__
++    if (SDL_RenamePath(from.c_str(), to.c_str())) return true;
++    const std::string bak = to + ".old";
++    SDL_RemovePath(bak.c_str());
++    const bool moved_old = SDL_RenamePath(to.c_str(), bak.c_str());
++    if (SDL_RenamePath(from.c_str(), to.c_str())) {
++        if (moved_old) SDL_RemovePath(bak.c_str());
++        return true;
++    }
++    if (moved_old) SDL_RenamePath(bak.c_str(), to.c_str());
++    return false;
++#else
+     // SDL_RenamePath takes UTF-8 on every platform (std::filesystem would use the ANSI code
+     // page on Windows) and replaces an existing file.
+     return SDL_RenamePath(from.c_str(), to.c_str());
++#endif
+ }
+ 
+ bool host_copy_file(const std::string& from, const std::string& to) {
++#ifndef __SWITCH__
+     if (!in_tree(from) && !in_tree(to)) return SDL_CopyFile(from.c_str(), to.c_str());
++#endif
+     std::optional<Bytes> b = read_host_file(from);
+     if (!b) return false;
+     return write_host_file(to, *b);
 diff --git a/src/base/file.h b/src/base/file.h
 index 7efc41d..805d75a 100644
 --- a/src/base/file.h
@@ -322,8 +434,56 @@ index 7efc41d..805d75a 100644
  
  // Folders and files of the save folder (game/save_folder.h). These and the functions above
  // also take the paths of a folder picked on Android (platform/document_tree.h); failures set
+diff --git a/src/disc/core_image.cpp b/src/disc/core_image.cpp
+index 1ad3caa..61cb54a 100644
+--- a/src/disc/core_image.cpp
++++ b/src/disc/core_image.cpp
+@@ -8,6 +8,43 @@
+ namespace gt3r {
+ 
+ CoreImage CoreImage::decode(ByteSpan core_gt3) {
++    // Unpacked 32-bit little-endian MIPS ELF (e.g., GT4 Online Public Beta / Spec II SCUS_974.36,
++    // which ships the game program directly as the boot ELF instead of a packed CORE.GT4).
++    if (core_gt3.size() >= 52 && core_gt3[0] == 0x7F && core_gt3[1] == 'E' && core_gt3[2] == 'L' && core_gt3[3] == 'F') {
++        if (core_gt3[4] != 1 || core_gt3[5] != 1) throw FormatError("ELF: not 32-bit little-endian");
++        const u32 entry = rd32(core_gt3, 24);
++        const u32 phoff = rd32(core_gt3, 28);
++        const u16 phentsize = rd16(core_gt3, 42);
++        const u16 phnum = rd16(core_gt3, 44);
++        if (phentsize < 32 || phnum == 0 || phnum > 64 || size_t(phoff) + size_t(phentsize) * phnum > core_gt3.size())
++            throw FormatError("ELF: bad program header table");
++        struct Segment {
++            u32 load, size, at;
++        };
++        std::vector<Segment> segs;
++        for (u16 i = 0; i < phnum; ++i) {
++            const size_t o = size_t(phoff) + size_t(i) * phentsize;
++            if (rd32(core_gt3, o) != 1) continue; // PT_LOAD
++            const u32 off = rd32(core_gt3, o + 4);
++            const u32 vaddr = rd32(core_gt3, o + 8);
++            const u32 filesz = rd32(core_gt3, o + 16);
++            if (filesz == 0) continue;
++            if (size_t(off) + size_t(filesz) > core_gt3.size()) throw FormatError("ELF: segment past the end");
++            segs.push_back({vaddr, filesz, off});
++        }
++        if (segs.empty()) throw FormatError("ELF: no loadable segments");
++        u32 lo = ~0u, hi = 0;
++        for (const Segment& g : segs) lo = std::min(lo, g.load), hi = std::max(hi, g.load + g.size);
++        if (hi <= lo || hi - lo > 0x02000000) throw FormatError("ELF: segments out of range");
++        CoreImage img;
++        img.entry_point = entry;
++        img.load_address = lo;
++        img.image_size = hi - lo;
++        img.program.assign(hi - lo, 0);
++        for (const Segment& g : segs) std::copy_n(core_gt3.begin() + g.at, g.size, img.program.begin() + (g.load - lo));
++        return img;
++    }
++
+     if (core_gt3.size() < 6 || rd16(core_gt3, 0) != 0x0101) throw FormatError("CORE.GT3: bad header");
+     u32 unpacked_size = rd32(core_gt3, 2);
+     Bytes raw = inflate_raw(core_gt3.subspan(6), unpacked_size);
 diff --git a/src/formats/clut_animation.cpp b/src/formats/clut_animation.cpp
-index 5d6a3f6..91706f8 100644
+index 4337073..712369a 100644
 --- a/src/formats/clut_animation.cpp
 +++ b/src/formats/clut_animation.cpp
 @@ -157,8 +157,9 @@ ClutTextures::ClutTextures(ByteSpan tex1, bool region_crop) {
@@ -337,7 +497,24 @@ index 5d6a3f6..91706f8 100644
          }
          if (!animated) continue;
          r.index = ti;
-@@ -220,29 +221,47 @@ u32 ClutTextures::min_alpha(u32 index) const {
+@@ -181,7 +182,15 @@ ClutTextures::ClutTextures(ByteSpan tex1, bool region_crop) {
+ ClutTextures::ClutTextures(std::vector<Tex1::ClutAnimation> animations, std::vector<Record> records)
+     : player_(std::move(animations)), records_(std::move(records)) {
+     colours_.assign(player_.animations().size(), {});
+-    for (Record& r : records_) r.rgba.clear();
++    for (Record& r : records_) {
++        r.rgba.clear();
++        r.animated_entries.clear();
++        const u32 alpha_or = r.tcc ? 0u : 0xFF000000u;
++        for (u32 i = 0; i < 256; ++i) {
++            r.cur_pal[i] = r.palette[i] | alpha_or;
++            if (r.source[i] >= 0) r.animated_entries.push_back(u16(i));
++        }
++    }
+     refresh();
+ }
+ 
+@@ -227,29 +236,47 @@ u32 ClutTextures::min_alpha(u32 index) const {
  }
  
  void ClutTextures::recolour(Record& r) const {
@@ -396,10 +573,20 @@ index 5d6a3f6..91706f8 100644
          recolour(r);
          out.push_back(r.index);
 diff --git a/src/formats/clut_animation.h b/src/formats/clut_animation.h
-index e11ff12..3fcc712 100644
+index 1286d13..c40ce18 100644
 --- a/src/formats/clut_animation.h
 +++ b/src/formats/clut_animation.h
-@@ -78,7 +78,8 @@ public:
+@@ -75,7 +75,9 @@ public:
+         u32 cpsm = 0;           // TEX0.CPSM: how the palette's colours read (clut_rgba)
+         std::vector<u8> texels; // palette index per texel
+         u32 palette[256] = {};  // RGBA8 of the static entries
++        u32 cur_pal[256] = {};  // active RGBA8 palette (static entries pre-filled with tcc alpha)
+         s32 source[256];        // animated entries: (animation << 16 | word), else -1
++        std::vector<u16> animated_entries; // indices i where source[i] >= 0
+         std::vector<u32> rgba;  // the texels' colours now
+     };
+     // The set from its data (what a file other than a Tex1 carries: docs/formats/gltf.md "Color
+@@ -94,7 +96,8 @@ public:
      // Smallest texel alpha of record r over every frame of its animations (0..255).
      u32 min_alpha(u32 r) const;
      // Recolours the records whose animations changed colour since the last call; returns them.
@@ -409,21 +596,29 @@ index e11ff12..3fcc712 100644
      // Stops recolouring texture record `index` (a texture pack replaced it).
      void erase(u32 index);
  
-@@ -90,7 +91,9 @@ private:
-         u32 cpsm = 0;
-         std::vector<u8> texels; // palette index per texel
-         u32 palette[256] = {};  // RGBA8 of the static entries
-+        u32 cur_pal[256] = {};  // active RGBA8 palette (static entries pre-filled with tcc alpha)
-         s32 source[256];        // animated entries: (animation << 16 | word), else -1
-+        std::vector<u16> animated_entries; // indices i where source[i] >= 0
-         std::vector<u32> rgba;
-     };
-     void recolour(Record& r) const;
 diff --git a/src/formats/model/gtm1.cpp b/src/formats/model/gtm1.cpp
-index 9bb20ee..0b053d4 100644
+index 8b51c30..4fcd8b9 100644
 --- a/src/formats/model/gtm1.cpp
 +++ b/src/formats/model/gtm1.cpp
-@@ -1171,7 +1171,10 @@ scene::Model build_model(const Gtm1& g, const Options& opt, const std::string& n
+@@ -344,7 +344,7 @@ void Gtm1::run_at(u32 node, const RunParams& p, std::vector<Matrix>& stack, std:
+                 size_t join = SIZE_MAX;
+                 if (p.every_branch && callback_branches(id) && past + 1 < data.size()) {
+                     if (data[past] == 0x09 && past + 2 < data.size()) join = past + 1 + size_t(s16_at(past + 1));
+-                    else if (data[past] == 0x08) join = past + 1 + size_t(s32(std::int8_t(data[past + 1])));
++                    else if (data[past] == 0x08) join = past + 1 + size_t(data[past + 1]);
+                 }
+                 if (join != SIZE_MAX) {
+                     const s8 before = when[id];
+@@ -375,7 +375,7 @@ void Gtm1::run_at(u32 node, const RunParams& p, std::vector<Matrix>& stack, std:
+             pc = f + s16_at(f);
+             continue;
+         }
+-        case 0x08: pc = a + s32(std::int8_t(data[a])); continue;
++        case 0x08: pc = a + size_t(data[a]); continue;
+         case 0x09: pc = a + s16_at(a); continue;
+         case 0x0A: pc = a + 1 + 12 * size_t(data[a]) + 2; continue; // bbox cull: never culled here
+         case 0x0C: stack.push_back(stack.back()); pc = a; continue;
+@@ -1185,7 +1185,10 @@ scene::Model build_model(const Gtm1& g, const Options& opt, const std::string& n
              it = set_first.emplace(texset, first).first;
              set_size[texset] = u32(model.textures.size() - before);
              if (!clut.empty()) {
@@ -436,10 +631,10 @@ index 9bb20ee..0b053d4 100644
              }
          }
 diff --git a/src/race/billboards.cpp b/src/race/billboards.cpp
-index e32a16f..1602c08 100644
+index 41e4ea9..32f285a 100644
 --- a/src/race/billboards.cpp
 +++ b/src/race/billboards.cpp
-@@ -67,6 +67,7 @@ bool Billboards::load(render::GpuContext& ctx, ByteSpan b, const std::string& na
+@@ -68,6 +68,7 @@ scene::Model Billboards::build(ByteSpan b, const std::string& name, std::vector<
                  t.rgba = std::move(img.rgba);
                  // (decode() already maps the GS alpha 0..0x80 to 0..255.)
                  t.clamp_u = t.clamp_v = true;
@@ -447,7 +642,7 @@ index e32a16f..1602c08 100644
                  model.textures.push_back(std::move(t));
              }
          }
-@@ -166,7 +167,12 @@ void Billboards::add_items(std::vector<render::DrawItem>& items, const render::V
+@@ -185,7 +186,12 @@ void Billboards::add_items(std::vector<render::DrawItem>& items, const render::V
      float n = std::sqrt(r.x * r.x + r.z * r.z);
      if (n < 1e-4f) r = {1, 0, 0};
      else r = {r.x / n, 0, r.z / n};
@@ -527,7 +722,7 @@ index c7837d4..d09dee6 100644
  
  } // namespace gt3r::race
 diff --git a/src/race/lamp_glows.cpp b/src/race/lamp_glows.cpp
-index 843ee93..852718d 100644
+index 69629b0..de03b56 100644
 --- a/src/race/lamp_glows.cpp
 +++ b/src/race/lamp_glows.cpp
 @@ -73,14 +73,21 @@ float box_visibility(float px, float py, float z, const SDL_FRect& rect, const r
@@ -658,7 +853,7 @@ index 843ee93..852718d 100644
                  const float f = zp / z;
                  flare_.add(b, fr, rect, k.v.x * f, k.v.y * f, zp, ty.glow, {ty.rgb[0] * c, ty.rgb[1] * c, ty.rgb[2] * c},
 diff --git a/src/race/lamp_glows.h b/src/race/lamp_glows.h
-index b08dddc..fb3a556 100644
+index 0c3cbaa..8d6cb37 100644
 --- a/src/race/lamp_glows.h
 +++ b/src/race/lamp_glows.h
 @@ -92,6 +92,9 @@ struct Lamp {
@@ -683,7 +878,7 @@ index b08dddc..fb3a556 100644
  
  // Car lamp glows (GT3's car lamp pass; on courses with Env0 flag 0x8000,
 diff --git a/src/race/occluder.h b/src/race/occluder.h
-index fefb4fb..8fdfd02 100644
+index 7413066..fbd642a 100644
 --- a/src/race/occluder.h
 +++ b/src/race/occluder.h
 @@ -34,6 +34,15 @@ public:
@@ -703,7 +898,7 @@ index fefb4fb..8fdfd02 100644
  private:
      struct Tri {
 diff --git a/src/race/wet_road.cpp b/src/race/wet_road.cpp
-index 911a004..a7cd7b0 100644
+index 978e743..5f4787f 100644
 --- a/src/race/wet_road.cpp
 +++ b/src/race/wet_road.cpp
 @@ -234,6 +234,9 @@ SDL_GPUTexture* WetRoad::render(render::View3D& v, const render::Mat4& view, con
@@ -717,11 +912,11 @@ index 911a004..a7cd7b0 100644
      for (float& c : bo.clear) c = 0;
      bo.fog = false;
 diff --git a/src/render/dynamic_scale.cpp b/src/render/dynamic_scale.cpp
-index ce432bd..123f682 100644
+index c68e1c2..a03626c 100644
 --- a/src/render/dynamic_scale.cpp
 +++ b/src/render/dynamic_scale.cpp
-@@ -26,12 +26,65 @@ float DynamicScale::frame(double frame_ms, double present_ms) {
-         quick_ = true, probed_ = false;
+@@ -27,12 +27,65 @@ float DynamicScale::frame(double frame_ms, double present_ms) {
+         if (std::exchange(trial_, false)) scale_ = before_trial_; // (not judged: put back)
          return scale_;
      }
 +#ifdef __SWITCH__
@@ -785,8 +980,8 @@ index ce432bd..123f682 100644
 +#else
      if (window_ms_ < 1000) return scale_;
      const double avg = window_ms_ / frames_;
-     const bool gpu_bound = present_ms_ >= 0.25 * window_ms_;
-@@ -77,6 +130,7 @@ float DynamicScale::frame(double frame_ms, double present_ms) {
+     bool gpu_bound = present_ms_ >= 0.25 * window_ms_;
+@@ -106,6 +159,7 @@ float DynamicScale::frame(double frame_ms, double present_ms) {
          probed_ = true;
      }
      return scale_;
@@ -795,10 +990,10 @@ index ce432bd..123f682 100644
  
  } // namespace gt3r::render
 diff --git a/src/render/gpu_context.cpp b/src/render/gpu_context.cpp
-index d13190d..a743b04 100644
+index 9b780a4..4583e8e 100644
 --- a/src/render/gpu_context.cpp
 +++ b/src/render/gpu_context.cpp
-@@ -148,6 +148,7 @@ bool GpuContext::open_gles(SDL_Window* window, const GpuOptions& options) {
+@@ -150,6 +150,7 @@ bool GpuContext::open_gles(SDL_Window* window, const GpuOptions& options) {
      // The samplers get anisotropy only with GL_EXT_texture_filter_anisotropic, at most its limit.
      aniso_max_ = int(gles::max_anisotropy());
      anisotropy_ = aniso_max_ > 1;
@@ -806,7 +1001,7 @@ index d13190d..a743b04 100644
      if (!anisotropy_) LOG_INFO("3D renderer: anisotropic filtering unavailable on this GPU");
      return true;
  #else
-@@ -185,6 +186,16 @@ bool GpuContext::init(SDL_Window* window, const GpuOptions& options) {
+@@ -201,6 +202,16 @@ bool GpuContext::init(SDL_Window* window, const GpuOptions& options) {
      vs_copy_ = make_shader(Stage::CopyVertex);
      fs_copy_ = make_shader(Stage::CopyFragment);
      if (!gles_) fs_half_ = make_shader(Stage::HalfFragment);
@@ -821,9 +1016,9 @@ index d13190d..a743b04 100644
 +        fs_array_plain_opaque_ = make_shader(Stage::ArrayPlainOpaqueFragment);
 +    }
  
-     for (SDL_GPUTextureFormat f :
-          {SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTUREFORMAT_D24_UNORM, SDL_GPU_TEXTUREFORMAT_D16_UNORM})
-@@ -203,6 +214,10 @@ bool GpuContext::init(SDL_Window* window, const GpuOptions& options) {
+     stencil_ = false;
+     if (options.stencil && !gles_)
+@@ -229,6 +240,10 @@ bool GpuContext::init(SDL_Window* window, const GpuOptions& options) {
      Uploader up(device_);
      const u32 white = 0xFFFFFFFFu;
      white_ = up.texture_rgba(1, 1, &white, false);
@@ -833,8 +1028,8 @@ index d13190d..a743b04 100644
 +    }
      if (!white_ || !up.submit()) return false;
  
-     LOG_INFO("3D renderer: %s%s, MSAA %dx, anisotropy %dx, depth format %d, render scale %.2f",
-@@ -222,14 +237,23 @@ GpuContext::~GpuContext() {
+     set_texture_compression(options.texture_compression);
+@@ -249,14 +264,23 @@ GpuContext::~GpuContext() {
          release_pipelines();
          release_samplers();
          if (white_) SDL_ReleaseGPUTexture(device_, white_);
@@ -858,7 +1053,7 @@ index d13190d..a743b04 100644
          if (fs_filter_) SDL_ReleaseGPUShader(device_, fs_filter_);
          if (fs_resample_) SDL_ReleaseGPUShader(device_, fs_resample_);
          if (fs_fx_) SDL_ReleaseGPUShader(device_, fs_fx_);
-@@ -240,6 +264,430 @@ GpuContext::~GpuContext() {
+@@ -267,6 +291,430 @@ GpuContext::~GpuContext() {
  }
  
  SDL_GPUShader* GpuContext::make_shader(Stage stage) {
@@ -1289,7 +1484,7 @@ index d13190d..a743b04 100644
      // Each stage's generated shader (render/shaders/generated), in Stage order.
      static const ShaderCode kCode[] = {GT3R_SHADER_CODE(model_vert),       GT3R_SHADER_CODE(model_clip_vert),
                                         GT3R_SHADER_CODE(model_frag),       GT3R_SHADER_CODE(model_frag_plain),
-@@ -304,7 +752,12 @@ bool GpuContext::create_samplers() {
+@@ -331,7 +779,12 @@ bool GpuContext::create_samplers() {
          SDL_GPUSamplerCreateInfo si{};
          si.min_filter = SDL_GPU_FILTER_LINEAR;
          si.mag_filter = SDL_GPU_FILTER_LINEAR;
@@ -1302,7 +1497,7 @@ index d13190d..a743b04 100644
          si.address_mode_u = (i & 1) ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE : SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
          si.address_mode_v = (i & 2) ? SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE : SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
          si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_REPEAT;
-@@ -390,6 +843,8 @@ void GpuContext::release_pipelines() {
+@@ -541,6 +994,8 @@ void GpuContext::release_pipelines() {
      std::lock_guard lock(pipelines_mutex_);
      for (auto& [key, p] : pipelines_) SDL_ReleaseGPUGraphicsPipeline(device_, p);
      pipelines_.clear();
@@ -1311,24 +1506,25 @@ index d13190d..a743b04 100644
  }
  
  namespace {
-@@ -584,10 +1039,29 @@ bool GpuContext::build_pipeline(const PipelineKey& key) {
+@@ -741,10 +1196,30 @@ bool GpuContext::build_pipeline(const PipelineKey& key) {
  }
  
  SDL_GPUGraphicsPipeline* GpuContext::pipeline(const PipelineKey& key) {
 +    const bool fast_cache = !warm_thread_.joinable();
-+    const u32 packed = key.pack();
++    const u64 packed = key.pack();
++    const auto slot_for = [](u64 k) -> size_t { return size_t(((k ^ (k >> 32)) * 2654435761u) & (kPipeCacheSize - 1)); };
 +    if (fast_cache) {
-+        size_t slot = (packed * 2654435761u) & (kPipeCacheSize - 1);
-+        while (pipe_cache_[slot].key != ~0u) {
++        size_t slot = slot_for(packed);
++        while (pipe_cache_[slot].key != ~0ull) {
 +            if (pipe_cache_[slot].key == packed) return pipe_cache_[slot].pipe;
 +            slot = (slot + 1) & (kPipeCacheSize - 1);
 +        }
 +    }
 +    auto cache_insert = [&](SDL_GPUGraphicsPipeline* res) {
 +        if (!fast_cache || pipe_cache_count_ >= kPipeCacheSize / 2) return;
-+        size_t slot = (packed * 2654435761u) & (kPipeCacheSize - 1);
-+        while (pipe_cache_[slot].key != ~0u && pipe_cache_[slot].key != packed) slot = (slot + 1) & (kPipeCacheSize - 1);
-+        if (pipe_cache_[slot].key == ~0u) ++pipe_cache_count_;
++        size_t slot = slot_for(packed);
++        while (pipe_cache_[slot].key != ~0ull && pipe_cache_[slot].key != packed) slot = (slot + 1) & (kPipeCacheSize - 1);
++        if (pipe_cache_[slot].key == ~0ull) ++pipe_cache_count_;
 +        pipe_cache_[slot] = {packed, res};
 +    };
      {
@@ -1342,17 +1538,18 @@ index d13190d..a743b04 100644
      }
      // Not warmed: built here, on the render thread, which stalls the frame (~200 ms per
      // pipeline on some phone GPUs).
-@@ -595,25 +1069,29 @@ SDL_GPUGraphicsPipeline* GpuContext::pipeline(const PipelineKey& key) {
-     SDL_GPUGraphicsPipeline* p = create_pipeline(key);
+@@ -753,26 +1228,30 @@ SDL_GPUGraphicsPipeline* GpuContext::pipeline(const PipelineKey& key) {
      LOG_INFO("3D pipeline built on first use in %.0f ms: blend %d, cull %d, depth write %d, lines %d, coverage %d, "
               "alpha %d, spin copy %d, spin mask %d, depth only %d, depth reset %d, fx %d, plain %d, gs filter %d, resample %d, "
--             "single %d, clipped %d, depth bias %d, half samples %d",
-+             "single %d, clipped %d, depth bias %d, half samples %d, no discard %d",
+              "single %d, clipped %d, depth bias %d, half samples %d, prepass %d, transmission %d, stencil %d, cover %d, "
+-             "cover alpha %d, alpha fill %d",
++             "cover alpha %d, alpha fill %d, no discard %d",
               double(SDL_GetTicksNS() - t0) / 1e6, int(key.blend), int(key.cull), int(key.depth_write), int(key.lines),
               int(key.coverage), int(key.alpha), int(key.spin_copy), int(key.spin_mask), int(key.depth_only), int(key.depth_reset),
               int(key.fx), int(key.plain), int(key.gs_filter), int(key.resample), int(key.single), int(key.clipped),
--             int(key.depth_bias), int(key.half_samples));
-+             int(key.depth_bias), int(key.half_samples), int(key.no_discard));
+              int(key.depth_bias), int(key.half_samples), int(key.prepass), int(key.transmission), int(key.stencil), int(key.cover),
+-             int(key.cover_alpha), int(key.alpha_fill));
++             int(key.cover_alpha), int(key.alpha_fill), int(key.no_discard));
      std::lock_guard lock(pipelines_mutex_);
      auto [it, added] = pipelines_.emplace(key, p); // failures too, so we don't retry every frame
      if (!added && p) SDL_ReleaseGPUGraphicsPipeline(device_, p); // the warm-up made it meanwhile
@@ -1377,7 +1574,7 @@ index d13190d..a743b04 100644
      for (int k = 0; k < vertices; ++k) {
          const u32 at = u32(k * sizeof(scene::Vertex)), loc = u32(4 * k);
          SDL_GPUVertexAttribute* a = attrs + 4 * k;
-@@ -622,7 +1100,16 @@ SDL_GPUGraphicsPipeline* GpuContext::create_pipeline(const PipelineKey& key) {
+@@ -781,7 +1260,16 @@ SDL_GPUGraphicsPipeline* GpuContext::create_pipeline(const PipelineKey& key) {
          a[2] = {loc + 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, at + u32(offsetof(scene::Vertex, uv))};
          a[3] = {loc + 3, 0, SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, at + u32(offsetof(scene::Vertex, color))};
      }
@@ -1395,19 +1592,19 @@ index d13190d..a743b04 100644
  
      SDL_GPUColorTargetDescription color{};
      color.format = key.accum ? accum_format_ : kColorFormat;
-@@ -735,19 +1222,29 @@ SDL_GPUGraphicsPipeline* GpuContext::create_pipeline(const PipelineKey& key) {
+@@ -902,19 +1390,29 @@ SDL_GPUGraphicsPipeline* GpuContext::create_pipeline(const PipelineKey& key) {
      }
  
      SDL_GPUGraphicsPipelineCreateInfo info{};
 -    info.vertex_shader = key.clipped ? vs_clipped_ : key.spin_copy ? vs_copy_ : vs_;
-+    info.vertex_shader = key.clipped                                      ? vs_clipped_
-+                         : (key.morph && key.tex_array && vs_morph_array_) ? vs_morph_array_
-+                         : key.morph                                      ? vs_morph_
++    info.vertex_shader = key.clipped                                           ? vs_clipped_
++                         : (key.morph && key.tex_array && vs_morph_array_)     ? vs_morph_array_
++                         : key.morph                                           ? vs_morph_
 +                         : (key.mat_palette && key.tex_array && vs_mat_array_) ? vs_mat_array_
-+                         : key.tex_array                                  ? vs_array_
-+                         : key.spin_copy                                  ? vs_copy_
-+                                                                          : vs_;
-     info.fragment_shader = key.depth_reset ? fs_no_color_
++                         : key.tex_array                                       ? vs_array_
++                         : key.spin_copy                                       ? vs_copy_
++                                                                               : vs_;
+     info.fragment_shader = key.depth_reset || key.prepass ? fs_no_color_
                             : key.spin_copy ? fs_copy_
                             : key.resample  ? fs_resample_
                             : key.half_samples ? fs_half_
@@ -1427,7 +1624,7 @@ index d13190d..a743b04 100644
      info.primitive_type = key.lines ? SDL_GPU_PRIMITIVETYPE_LINELIST : SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
      info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
      info.rasterizer_state.cull_mode = key.lines || key.cull == CullMode::None ? SDL_GPU_CULLMODE_NONE
-@@ -855,6 +1352,9 @@ PendingGpuWork& pending_gpu_work() {
+@@ -1047,6 +1545,9 @@ PendingGpuWork& pending_gpu_work() {
  } // namespace
  
  void note_gpu_submits(SDL_GPUDevice* device, u32 submits, u64 bytes) {
@@ -1437,61 +1634,34 @@ index d13190d..a743b04 100644
      if (pending_gpu_work().add(submits, bytes)) SDL_WaitForGPUIdle(device);
  }
  
-@@ -878,7 +1378,7 @@ SDL_GPUBuffer* Uploader::buffer(SDL_GPUBufferUsageFlags usage, const void* data,
+@@ -1075,7 +1576,7 @@ SDL_GPUBuffer* Uploader::buffer(SDL_GPUBufferUsageFlags usage, const void* data,
      bi.size = size;
      SDL_GPUBuffer* b = SDL_CreateGPUBuffer(device_, &bi);
      if (!b) return nullptr;
--    pending_.push_back({b, nullptr, stage(data, size), size, 0, 0, 0, false});
-+    pending_.push_back({b, nullptr, stage(data, size), size, 0, 0, 0, 0, false});
+-    pending_.push_back({b, nullptr, stage(data, size), size, 0, 0, 0, false, false});
++    pending_.push_back({b, nullptr, stage(data, size), size, 0, 0, 0, 0, false, false});
      return b;
  }
  
-@@ -919,20 +1419,33 @@ u32 mip_levels(u32 w, u32 h) {
- std::vector<u32> half_size(const u32* rgba, u32 w, u32 h) {
-     const u32 hw = std::max(1u, w / 2), hh = std::max(1u, h / 2);
-     std::vector<u32> out(size_t(hw) * hh);
--    for (u32 y = 0; y < hh; ++y)
-+    if ((w & 1u) == 0 && (h & 1u) == 0) {
-+        for (u32 y = 0; y < hh; ++y) {
-+            const u32* r0 = rgba + size_t(2 * y) * w;
-+            const u32* r1 = r0 + w;
-+            u32* dst = out.data() + size_t(y) * hw;
-+            for (u32 x = 0; x < hw; ++x) {
-+                const u32 p0 = r0[2 * x], p1 = r0[2 * x + 1], p2 = r1[2 * x], p3 = r1[2 * x + 1];
-+                const u32 rb = ((p0 & 0x00FF00FFu) + (p1 & 0x00FF00FFu) + (p2 & 0x00FF00FFu) + (p3 & 0x00FF00FFu) + 0x00020002u) >> 2;
-+                const u32 ag = (((p0 >> 8) & 0x00FF00FFu) + ((p1 >> 8) & 0x00FF00FFu) + ((p2 >> 8) & 0x00FF00FFu) + ((p3 >> 8) & 0x00FF00FFu) + 0x00020002u) >> 2;
-+                dst[x] = (rb & 0x00FF00FFu) | ((ag & 0x00FF00FFu) << 8);
-+            }
-+        }
-+        return out;
-+    }
-+    for (u32 y = 0; y < hh; ++y) {
-+        const u32 y0 = std::min(2 * y, h - 1), y1 = std::min(2 * y + 1, h - 1);
-+        const u32* r0 = rgba + size_t(y0) * w;
-+        const u32* r1 = rgba + size_t(y1) * w;
-+        u32* dst = out.data() + size_t(y) * hw;
-         for (u32 x = 0; x < hw; ++x) {
-             const u32 x0 = std::min(2 * x, w - 1), x1 = std::min(2 * x + 1, w - 1);
--            const u32 y0 = std::min(2 * y, h - 1), y1 = std::min(2 * y + 1, h - 1);
--            const u32 p[4] = {rgba[size_t(y0) * w + x0], rgba[size_t(y0) * w + x1], rgba[size_t(y1) * w + x0],
--                              rgba[size_t(y1) * w + x1]};
--            u32 c = 0;
--            for (int shift = 0; shift < 32; shift += 8) {
--                u32 sum = 2;
--                for (u32 q : p) sum += (q >> shift) & 0xFF;
--                c |= (sum / 4) << shift;
--            }
--            out[size_t(y) * hw + x] = c;
-+            const u32 p0 = r0[x0], p1 = r0[x1], p2 = r1[x0], p3 = r1[x1];
-+            const u32 rb = ((p0 & 0x00FF00FFu) + (p1 & 0x00FF00FFu) + (p2 & 0x00FF00FFu) + (p3 & 0x00FF00FFu) + 0x00020002u) >> 2;
-+            const u32 ag = (((p0 >> 8) & 0x00FF00FFu) + ((p1 >> 8) & 0x00FF00FFu) + ((p2 >> 8) & 0x00FF00FFu) + ((p3 >> 8) & 0x00FF00FFu) + 0x00020002u) >> 2;
-+            dst[x] = (rb & 0x00FF00FFu) | ((ag & 0x00FF00FFu) << 8);
+@@ -1177,7 +1678,7 @@ SDL_GPUTexture* Uploader::texture_rgba(u32 w, u32 h, const u32* rgba, bool mipma
+         std::vector<u8> blocks;
+         compress_rgba_blocks(compressed_, rgba, w, h, blocks);
+         flush_if_full(blocks.size() + blocks.size() / 3);
+-        pending_.push_back({nullptr, tex, stage(blocks.data(), u32(blocks.size())), u32(blocks.size()), w, h, 0, false, true});
++        pending_.push_back({nullptr, tex, stage(blocks.data(), u32(blocks.size())), u32(blocks.size()), w, h, 0, 0, false, true});
+         std::vector<u32> level;
+         const u32* above = rgba;
+         u32 mw = w, mh = h;
+@@ -1186,7 +1687,7 @@ SDL_GPUTexture* Uploader::texture_rgba(u32 w, u32 h, const u32* rgba, bool mipma
+             mw = std::max(1u, mw / 2), mh = std::max(1u, mh / 2);
+             compress_rgba_blocks(compressed_, level.data(), mw, mh, blocks);
+             flush_if_full(blocks.size());
+-            pending_.push_back({nullptr, tex, stage(blocks.data(), u32(blocks.size())), u32(blocks.size()), mw, mh, i, false, true});
++            pending_.push_back({nullptr, tex, stage(blocks.data(), u32(blocks.size())), u32(blocks.size()), mw, mh, i, 0, false, true});
+             above = level.data();
          }
-+    }
-     return out;
- }
- 
-@@ -953,15 +1466,34 @@ SDL_GPUTexture* Uploader::texture_rgba(u32 w, u32 h, const u32* rgba, bool mipma
+         return tex;
+@@ -1195,10 +1696,29 @@ SDL_GPUTexture* Uploader::texture_rgba(u32 w, u32 h, const u32* rgba, bool mipma
      return tex;
  }
  
@@ -1511,24 +1681,27 @@ index d13190d..a743b04 100644
 +}
 +
  void Uploader::update_rgba(SDL_GPUTexture* tex, u32 w, u32 h, const u32* rgba, bool mipmaps, bool cycle) {
--    pending_.push_back({nullptr, tex, stage(rgba, w * h * 4), w * h * 4, w, h, 0, cycle});
 +    update_rgba_layer(tex, w, h, 0, rgba, mipmaps, cycle);
 +}
 +
 +void Uploader::update_rgba_layer(SDL_GPUTexture* tex, u32 w, u32 h, u32 layer, const u32* rgba, bool mipmaps, bool cycle) {
-+    pending_.push_back({nullptr, tex, stage(rgba, w * h * 4), w * h * 4, w, h, 0, layer, cycle});
+     const size_t base_bytes = size_t(w) * h * 4;
+     flush_if_full(mipmaps ? base_bytes + base_bytes / 3 : base_bytes);
+-    pending_.push_back({nullptr, tex, stage(rgba, u32(base_bytes)), u32(base_bytes), w, h, 0, cycle, false});
++    pending_.push_back({nullptr, tex, stage(rgba, u32(base_bytes)), u32(base_bytes), w, h, 0, layer, cycle, false});
      if (!mipmaps) return;
-     std::vector<u32> level;
+     std::vector<u32> level_a, level_b;
      const u32* above = rgba;
-     for (u32 i = 1, n = mip_levels(w, h); i < n; ++i) {
-         level = half_size(above, w, h);
+@@ -1208,7 +1728,7 @@ void Uploader::update_rgba(SDL_GPUTexture* tex, u32 w, u32 h, const u32* rgba, b
          w = std::max(1u, w / 2), h = std::max(1u, h / 2);
--        pending_.push_back({nullptr, tex, stage(level.data(), w * h * 4), w * h * 4, w, h, i, false});
-+        pending_.push_back({nullptr, tex, stage(level.data(), w * h * 4), w * h * 4, w, h, i, layer, false});
-         above = level.data();
+         const u32 bytes = u32(size_t(w) * h * 4);
+         flush_if_full(bytes);
+-        pending_.push_back({nullptr, tex, stage(cur.data(), bytes), bytes, w, h, i, false, false});
++        pending_.push_back({nullptr, tex, stage(cur.data(), bytes), bytes, w, h, i, layer, false, false});
+         above = cur.data();
      }
  }
-@@ -993,6 +1525,7 @@ bool Uploader::submit() {
+@@ -1244,6 +1764,7 @@ bool Uploader::submit() {
                      SDL_GPUTextureRegion dst{};
                      dst.texture = p.texture;
                      dst.mip_level = p.level;
@@ -1537,10 +1710,10 @@ index d13190d..a743b04 100644
                      dst.h = p.height;
                      dst.d = 1;
 diff --git a/src/render/gpu_context.h b/src/render/gpu_context.h
-index ed2ccf7..f8ec9b6 100644
+index 2d2b76b..95fd23e 100644
 --- a/src/render/gpu_context.h
 +++ b/src/render/gpu_context.h
-@@ -99,6 +99,23 @@ struct PipelineKey {
+@@ -100,6 +100,15 @@ struct PipelineKey {
      bool accum = false;
      // Half of each pixel's samples (DrawItem::half_samples): model.frag's HALF_SAMPLES variant.
      bool half_samples = false;
@@ -1553,18 +1726,26 @@ index ed2ccf7..f8ec9b6 100644
 +    bool tex_array = false;
 +    // OpenGL ES per-model vertex material palette (slot 2 UBO, index packed in a_layer).
 +    bool mat_palette = false;
-+    u32 pack() const {
-+        return u32(blend) | (u32(cull) << 3) | (u32(alpha) << 5) | (u32(depth_write) << 7) | (u32(lines) << 8) |
-+               (u32(coverage) << 9) | (u32(transmission) << 10) | (u32(single) << 11) | (u32(clipped) << 12) |
-+               (u32(spin_copy) << 13) | (u32(spin_mask) << 14) | (u32(fx) << 15) | (u32(resample) << 16) |
-+               (u32(plain) << 17) | (u32(gs_filter) << 18) | (u32(depth_only) << 19) | (u32(depth_reset) << 20) |
-+               (u32(depth_bias) << 21) | (u32(accum) << 22) | (u32(half_samples) << 23) | (u32(no_discard) << 24) |
-+               (u32(morph) << 25) | (u32(tex_array) << 26) | (u32(mat_palette) << 27);
+     // With depth_only: an item's depth pre-pass (DrawItem::depth_prepass), through no_color.frag
+     // and a little away from the eye, so that the item's own passes at that depth pass over it.
+     bool prepass = false;
+@@ -117,6 +126,15 @@ struct PipelineKey {
+     // The alpha alone, the glass's coverage again after the frame alpha's passes (View3D, in a picture over a
+     // transparent clear): 1 set to 0, 2 the source alpha laid over it (As + Ad x (1 - As)).
+     u8 cover_alpha = 0;
++    u64 pack() const {
++        return u64(blend) | (u64(cull) << 3) | (u64(alpha) << 5) | (u64(depth_write) << 7) | (u64(lines) << 8) |
++               (u64(coverage) << 9) | (u64(transmission) << 10) | (u64(single) << 11) | (u64(clipped) << 12) |
++               (u64(spin_copy) << 13) | (u64(spin_mask) << 14) | (u64(fx) << 15) | (u64(resample) << 16) |
++               (u64(plain) << 17) | (u64(gs_filter) << 18) | (u64(depth_only) << 19) | (u64(depth_reset) << 20) |
++               (u64(depth_bias) << 21) | (u64(accum) << 22) | (u64(half_samples) << 23) | (u64(no_discard) << 24) |
++               (u64(morph) << 25) | (u64(tex_array) << 26) | (u64(mat_palette) << 27) | (u64(prepass) << 28) |
++               (u64(stencil & 7u) << 29) | (u64(alpha_fill) << 32) | (u64(cover) << 33) | (u64(cover_alpha & 3u) << 34);
 +    }
      auto operator<=>(const PipelineKey&) const = default;
  };
  
-@@ -153,6 +170,20 @@ public:
+@@ -175,6 +193,20 @@ public:
      const char* driver_name() const { return SDL_GetGPUDeviceDriver(device_); }
      // The OpenGL ES device (gpu_gles.h) rather than SDL_GPU's.
      bool gles() const { return gles_; }
@@ -1585,7 +1766,7 @@ index ed2ccf7..f8ec9b6 100644
  
      // Offscreen 3D formats.
      static constexpr SDL_GPUTextureFormat kColorFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-@@ -237,7 +268,15 @@ private:
+@@ -269,7 +301,15 @@ private:
          CopyVertex,
          CopyFragment,
          NoColorFragment,
@@ -1602,7 +1783,7 @@ index ed2ccf7..f8ec9b6 100644
      };
      SDL_GPUShader* make_shader(Stage stage);
      bool create_samplers();
-@@ -255,6 +294,7 @@ private:
+@@ -291,6 +331,7 @@ private:
      bool anisotropy_ = true; // the device was created with anisotropic filtering
      int aniso_level_ = 4;    // the samplers' anisotropy (when anisotropy_)
      int aniso_max_ = 16;     // the device's limit (SDL_GPU: 16 wherever it has anisotropy)
@@ -1610,7 +1791,7 @@ index ed2ccf7..f8ec9b6 100644
  #if GT3R_XR
      bool xr_ = false;
      xr::Session::DeviceRequest xr_request_;
-@@ -264,8 +304,16 @@ private:
+@@ -300,8 +341,16 @@ private:
      SDL_Renderer* renderer_ = nullptr;
      SDL_GPUShader* vs_ = nullptr;
      SDL_GPUShader* vs_clipped_ = nullptr;
@@ -1627,20 +1808,21 @@ index ed2ccf7..f8ec9b6 100644
      SDL_GPUShader* fs_filter_ = nullptr;   // ... with GS_FILTER (PipelineKey::gs_filter)
      SDL_GPUShader* fs_resample_ = nullptr; // model.frag's RESAMPLE variant (PipelineKey::resample)
      SDL_GPUShader* fs_fx_ = nullptr;       // model.frag's FX variant (PipelineKey::fx)
-@@ -275,12 +323,20 @@ private:
+@@ -311,6 +360,7 @@ private:
      SDL_GPUShader* fs_half_ = nullptr; // model.frag's HALF_SAMPLES variant (PipelineKey::half_samples)
      SDL_GPUSampler* samplers_[8] = {};
      SDL_GPUTexture* white_ = nullptr;
 +    SDL_GPUTexture* white_array_ = nullptr;
      SDL_GPUTextureFormat depth_format_ = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+     bool stencil_ = false;
      SDL_GPUTextureFormat accum_format_ = kColorFormat;
-     SDL_GPUSampleCount samples_ = SDL_GPU_SAMPLECOUNT_1;
+@@ -320,6 +370,13 @@ private:
      bool msaa_supported(SDL_GPUSampleCount c) const; // both the color and the depth target
      std::map<PipelineKey, SDL_GPUGraphicsPipeline*> pipelines_;
      std::mutex pipelines_mutex_; // pipelines_ (warm_pipelines' thread adds to it)
 +    static constexpr size_t kPipeCacheSize = 512;
 +    struct PipeCacheEntry {
-+        u32 key = ~0u;
++        u64 key = ~0ull;
 +        SDL_GPUGraphicsPipeline* pipe = nullptr;
 +    };
 +    std::array<PipeCacheEntry, kPipeCacheSize> pipe_cache_{};
@@ -1648,10 +1830,10 @@ index ed2ccf7..f8ec9b6 100644
      std::thread warm_thread_;
      std::atomic<bool> warm_stop_{false};
      bool warm_ = false; // warm_pipelines was asked for (again after an MSAA change)
-@@ -343,9 +399,14 @@ public:
-     explicit Uploader(SDL_GPUDevice* device);
-     SDL_GPUBuffer* buffer(SDL_GPUBufferUsageFlags usage, const void* data, u32 size);
-     SDL_GPUTexture* texture_rgba(u32 width, u32 height, const u32* rgba, bool mipmaps);
+@@ -393,9 +450,14 @@ public:
+     // `compress`: in the Uploader's block format, uncompressed where the device cannot make that one; `compressed` tells.
+     SDL_GPUTexture* texture_rgba(u32 width, u32 height, const u32* rgba, bool mipmaps, bool compress = false,
+                                  bool* compressed = nullptr);
 +    // Allocates an uninitialized w x h x layers RGBA8 2D texture array; populate via update_rgba_layer.
 +    SDL_GPUTexture* texture_array_create(u32 width, u32 height, u32 layers, bool mipmaps);
      // New texels for a texture made by texture_rgba (same size and mipmaps). cycle: frames
@@ -1663,20 +1845,20 @@ index ed2ccf7..f8ec9b6 100644
      bool submit();
  
  private:
-@@ -353,7 +414,7 @@ private:
+@@ -403,7 +465,7 @@ private:
          SDL_GPUBuffer* buffer;
          SDL_GPUTexture* texture;
          u32 offset, size; // in staging_
 -        u32 width, height, level;
 +        u32 width, height, level, layer;
          bool cycle;
+         bool compressed;
      };
-     u32 stage(const void* data, u32 size);
 diff --git a/src/render/gpu_gles.cpp b/src/render/gpu_gles.cpp
-index 19c1069..c3bf44d 100644
+index 7d2081d..a62ba2d 100644
 --- a/src/render/gpu_gles.cpp
 +++ b/src/render/gpu_gles.cpp
-@@ -67,6 +67,7 @@ namespace {
+@@ -68,6 +68,7 @@ namespace {
      X(PFNGLDELETESAMPLERSPROC, glDeleteSamplers) \
      X(PFNGLDELETESHADERPROC, glDeleteShader) \
      X(PFNGLDELETETEXTURESPROC, glDeleteTextures) \
@@ -1684,7 +1866,7 @@ index 19c1069..c3bf44d 100644
      X(PFNGLDEPTHFUNCPROC, glDepthFunc) \
      X(PFNGLPOLYGONOFFSETPROC, glPolygonOffset) \
      X(PFNGLDEPTHMASKPROC, glDepthMask) \
-@@ -112,7 +113,9 @@ namespace {
+@@ -113,7 +114,9 @@ namespace {
      X(PFNGLTEXIMAGE2DPROC, glTexImage2D) \
      X(PFNGLTEXPARAMETERIPROC, glTexParameteri) \
      X(PFNGLTEXSTORAGE2DPROC, glTexStorage2D) \
@@ -1694,7 +1876,7 @@ index 19c1069..c3bf44d 100644
      X(PFNGLUNIFORM1IPROC, glUniform1i) \
      X(PFNGLUNIFORMBLOCKBINDINGPROC, glUniformBlockBinding) \
      X(PFNGLUSEPROGRAMPROC, glUseProgram) \
-@@ -261,10 +264,21 @@ struct SDL_GPUTexture {
+@@ -275,10 +278,21 @@ struct SDL_GPUTexture {
      GLenum target = 0; // GL_TEXTURE_2D or GL_TEXTURE_CUBE_MAP (textures)
  };
  
@@ -1716,7 +1898,7 @@ index 19c1069..c3bf44d 100644
  };
  
  struct SDL_GPUTransferBuffer {
-@@ -298,6 +312,13 @@ struct VertexAttr {
+@@ -312,6 +326,13 @@ struct VertexAttr {
      }
  };
  
@@ -1730,7 +1912,7 @@ index 19c1069..c3bf44d 100644
  } // namespace
  
  struct SDL_GPUGraphicsPipeline {
-@@ -314,8 +335,10 @@ struct SDL_GPUGraphicsPipeline {
+@@ -328,8 +349,10 @@ struct SDL_GPUGraphicsPipeline {
      GLenum eq_rgb = GL_FUNC_ADD, eq_a = GL_FUNC_ADD;
      GLboolean mask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
      Uint32 pitch = 0;
@@ -1742,15 +1924,15 @@ index 19c1069..c3bf44d 100644
  };
  
  struct SDL_GPUDevice {
-@@ -325,6 +348,7 @@ struct SDL_GPUDevice {
+@@ -339,6 +362,7 @@ struct SDL_GPUDevice {
      bool angle = true;                // Windows: ANGLE when bundled (off: the driver's OpenGL ES)
      std::string description;          // gles::description()
      GLint ubo_align = 256;
 +    GLint max_array_layers = 256;
      bool aniso = false;
      bool half_float_target = false; // RGBA16F renders and blends (EXT_color_buffer_half_float / _float)
-     float max_aniso = 1;
-@@ -335,11 +359,16 @@ struct SDL_GPUDevice {
+     bool astc_4x4 = false;          // GL_KHR_texture_compression_astc_ldr
+@@ -352,11 +376,16 @@ struct SDL_GPUDevice {
                                          GLsizei instances, GLint base_vertex) = nullptr;
      GLuint vao = 0, ubo = 0;
      GLuint scratch_read = 0, scratch_draw = 0; // frame buffers for resolves and copies
@@ -1768,7 +1950,7 @@ index 19c1069..c3bf44d 100644
  };
  
  namespace {
-@@ -429,9 +458,11 @@ namespace {
+@@ -446,9 +475,11 @@ namespace {
  
  struct DrawRec {
      SDL_GPUGraphicsPipeline* pipe;
@@ -1780,7 +1962,7 @@ index 19c1069..c3bf44d 100644
      Uint32 ib_offset;
      GLenum ib_type;
      GLuint tex[kSlots];
-@@ -456,9 +487,11 @@ struct SDL_GPURenderPass {
+@@ -473,9 +504,11 @@ struct SDL_GPURenderPass {
      SDL_GPUDepthStencilTargetInfo depth{};
      // Bindings while recording.
      SDL_GPUGraphicsPipeline* pipe = nullptr;
@@ -1792,7 +1974,7 @@ index 19c1069..c3bf44d 100644
      Uint32 ib_offset = 0;
      GLenum ib_type = GL_UNSIGNED_INT;
      GLuint tex[kSlots] = {};
-@@ -484,36 +517,82 @@ struct SDL_GPUCommandBuffer {
+@@ -501,36 +534,82 @@ struct SDL_GPUCommandBuffer {
          bool in_arena = false;
      } uniforms[2][kSlots];
      std::vector<Uint8> arena;
@@ -1879,7 +2061,7 @@ index 19c1069..c3bf44d 100644
      GLuint program = ~0u;
      int cull = -1;
      GLenum cull_face = 0, front_face = 0;
-@@ -524,12 +603,14 @@ struct ReplayState {
+@@ -541,12 +620,14 @@ struct ReplayState {
      int blend = -1;
      GLenum blend_f[4] = {}, blend_eq[2] = {};
      int mask = -1;
@@ -1896,7 +2078,7 @@ index 19c1069..c3bf44d 100644
      GLuint tex[kSlots] = {~0u, ~0u, ~0u, ~0u};
      GLuint smp[kSlots] = {~0u, ~0u, ~0u, ~0u};
      Uint32 ubo_offset[2][kSlots], ubo_size[2][kSlots];
-@@ -552,68 +633,125 @@ void set_cap(GLenum cap, bool on, int& cur) {
+@@ -569,68 +650,125 @@ void set_cap(GLenum cap, bool on, int& cur) {
  
  void replay(SDL_GPUDevice* dev, const std::vector<DrawRec>& draws, GLsizei w, GLsizei h) {
      ReplayState s;
@@ -2071,7 +2253,7 @@ index 19c1069..c3bf44d 100644
                  if (s.ubo_offset[st][k] == d.ubo_offset[st][k] && s.ubo_size[st][k] == d.ubo_size[st][k]) continue;
                  glBindBufferRange(GL_UNIFORM_BUFFER, (st == 0 ? 0 : kFragmentUboBase) + k, dev->ubo,
                                    GLintptr(d.ubo_offset[st][k]), GLsizeiptr(d.ubo_size[st][k]));
-@@ -633,7 +771,9 @@ void replay(SDL_GPUDevice* dev, const std::vector<DrawRec>& draws, GLsizei w, GL
+@@ -650,7 +788,9 @@ void replay(SDL_GPUDevice* dev, const std::vector<DrawRec>& draws, GLsizei w, GL
          }
          const Uint32 index_size = d.ib_type == GL_UNSIGNED_INT ? 4 : 2;
          const void* first = reinterpret_cast<const void*>(uintptr_t(d.ib_offset + d.first_index * index_size));
@@ -2082,7 +2264,7 @@ index 19c1069..c3bf44d 100644
              dev->draw_base_vertex(p->mode, GLsizei(d.count), d.ib_type, first, GLsizei(std::max<Uint32>(1, d.instances)),
                                    d.base_vertex);
          else if (d.instances > 1)
-@@ -644,19 +784,25 @@ void replay(SDL_GPUDevice* dev, const std::vector<DrawRec>& draws, GLsizei w, GL
+@@ -661,19 +801,25 @@ void replay(SDL_GPUDevice* dev, const std::vector<DrawRec>& draws, GLsizei w, GL
      // test applies to blits).
      set_cap(GL_SCISSOR_TEST, false, s.scissor);
      if (s.vp[0] != 0 || s.vp[1] != 0 || s.vp[2] != w || s.vp[3] != h) glViewport(0, 0, w, h);
@@ -2115,7 +2297,7 @@ index 19c1069..c3bf44d 100644
  }
  
  void restore_defaults() {
-@@ -701,11 +847,23 @@ void run_pass(SDL_GPURenderPass* pass) {
+@@ -718,11 +864,23 @@ void run_pass(SDL_GPURenderPass* pass) {
      }
  
      if (!pass->draws.empty()) {
@@ -2139,7 +2321,7 @@ index 19c1069..c3bf44d 100644
  
      // Multisample resolve into the resolve texture (a cube face, for cube resolves).
      const SDL_GPUStoreOp store = pass->color.store_op;
-@@ -752,9 +910,104 @@ bool active() { return g_device != nullptr; }
+@@ -769,9 +927,104 @@ bool active() { return g_device != nullptr; }
  bool angle() { return g_device && g_device->angle; }
  
  float max_anisotropy() { return g_device && g_device->aniso ? std::max(g_device->max_aniso, 1.0f) : 1.0f; }
@@ -2244,7 +2426,7 @@ index 19c1069..c3bf44d 100644
  } // namespace gt3r::render::gles
  
  SDL_WindowFlags gt3r_gl_window_flags() {
-@@ -771,6 +1024,8 @@ SDL_WindowFlags gt3r_gl_window_flags() {
+@@ -788,6 +1041,8 @@ SDL_WindowFlags gt3r_gl_window_flags() {
  
  void gt3r_gl_DestroyGPUDevice(SDL_GPUDevice* device) {
      if (!device || device != g_device) return SDL_DestroyGPUDevice(device);
@@ -2253,15 +2435,15 @@ index 19c1069..c3bf44d 100644
      // The GL objects went with the context (the renderer is destroyed first).
      delete device;
      g_device = nullptr;
-@@ -869,6 +1124,7 @@ SDL_Renderer* gt3r_gl_CreateGPURenderer(SDL_GPUDevice* device, SDL_Window* windo
+@@ -886,6 +1141,7 @@ SDL_Renderer* gt3r_gl_CreateGPURenderer(SDL_GPUDevice* device, SDL_Window* windo
      device->renderer = r;
      SDL_FlushRenderer(r);
      glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &device->ubo_align);
 +    glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &device->max_array_layers);
      device->aniso = has_extension("GL_EXT_texture_filter_anisotropic");
      device->half_float_target = has_extension("GL_EXT_color_buffer_half_float") || has_extension("GL_EXT_color_buffer_float");
-     GLint major = 0, minor = 0;
-@@ -986,7 +1242,7 @@ void gt3r_gl_ReleaseGPUShader(SDL_GPUDevice* device, SDL_GPUShader* shader) {
+     device->astc_4x4 = has_extension("GL_KHR_texture_compression_astc_ldr");
+@@ -1014,7 +1270,7 @@ void gt3r_gl_ReleaseGPUShader(SDL_GPUDevice* device, SDL_GPUShader* shader) {
  
  namespace {
  
@@ -2270,7 +2452,7 @@ index 19c1069..c3bf44d 100644
      const auto key = std::make_pair(vs->shader, fs->shader);
      if (auto it = dev->programs.find(key); it != dev->programs.end()) return it->second;
      GLuint prog = glCreateProgram();
-@@ -1000,25 +1256,36 @@ GLuint program_for(SDL_GPUDevice* dev, const SDL_GPUShader* vs, const SDL_GPUSha
+@@ -1028,25 +1284,36 @@ GLuint program_for(SDL_GPUDevice* dev, const SDL_GPUShader* vs, const SDL_GPUSha
          glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
          SDL_SetError("GLSL ES link: %s", log);
          glDeleteProgram(prog);
@@ -2316,7 +2498,7 @@ index 19c1069..c3bf44d 100644
  }
  
  } // namespace
-@@ -1028,10 +1295,10 @@ SDL_GPUGraphicsPipeline* gt3r_gl_CreateGPUGraphicsPipeline(SDL_GPUDevice* device
+@@ -1056,10 +1323,10 @@ SDL_GPUGraphicsPipeline* gt3r_gl_CreateGPUGraphicsPipeline(SDL_GPUDevice* device
      if (!g_device) return SDL_CreateGPUGraphicsPipeline(device, info);
      if (!device || !info || !info->vertex_shader || !info->fragment_shader) return nullptr;
      begin_gl(device);
@@ -2330,12 +2512,15 @@ index 19c1069..c3bf44d 100644
      switch (info->primitive_type) {
      case SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP: p->mode = GL_TRIANGLE_STRIP; break;
      case SDL_GPU_PRIMITIVETYPE_LINELIST: p->mode = GL_LINES; break;
-@@ -1078,10 +1345,27 @@ SDL_GPUGraphicsPipeline* gt3r_gl_CreateGPUGraphicsPipeline(SDL_GPUDevice* device
+@@ -1106,10 +1373,27 @@ SDL_GPUGraphicsPipeline* gt3r_gl_CreateGPUGraphicsPipeline(SDL_GPUDevice* device
              return nullptr;
          }
          p->attrs.push_back({a.location, f, a.offset});
 +        p->attrib_mask |= 1u << a.location;
-+    }
+     }
+-    p->vs_ubos = std::min<Uint32>(info->vertex_shader->num_uniform_buffers, kSlots);
+-    p->fs_ubos = std::min<Uint32>(info->fragment_shader->num_uniform_buffers, kSlots);
+-    p->fs_samplers = std::min<Uint32>(info->fragment_shader->num_samplers, kSlots);
 +    // Intern vertex attribute layout so pipeline switches sharing scene::Vertex skip glVertexAttribPointer.
 +    Uint32 lid = 0;
 +    for (size_t i = 0; i < device->layouts.size(); ++i) {
@@ -2347,10 +2532,7 @@ index 19c1069..c3bf44d 100644
 +    if (!lid) {
 +        device->layouts.emplace_back(p->pitch, p->attrs);
 +        lid = Uint32(device->layouts.size());
-     }
--    p->vs_ubos = std::min<Uint32>(info->vertex_shader->num_uniform_buffers, kSlots);
--    p->fs_ubos = std::min<Uint32>(info->fragment_shader->num_uniform_buffers, kSlots);
--    p->fs_samplers = std::min<Uint32>(info->fragment_shader->num_samplers, kSlots);
++    }
 +    p->layout_id = lid;
 +    const Uint32 vs_n = std::min<Uint32>(info->vertex_shader->num_uniform_buffers, kSlots);
 +    const Uint32 fs_n = std::min<Uint32>(info->fragment_shader->num_uniform_buffers, kSlots);
@@ -2361,7 +2543,7 @@ index 19c1069..c3bf44d 100644
      return p;
  }
  
-@@ -1131,7 +1415,8 @@ SDL_GPUTexture* gt3r_gl_CreateGPUTexture(SDL_GPUDevice* device, const SDL_GPUTex
+@@ -1159,7 +1443,8 @@ SDL_GPUTexture* gt3r_gl_CreateGPUTexture(SDL_GPUDevice* device, const SDL_GPUTex
          SDL_SetError("OpenGL ES: unsupported texture");
          return nullptr;
      }
@@ -2371,7 +2553,7 @@ index 19c1069..c3bf44d 100644
          SDL_SetError("OpenGL ES: unsupported texture type");
          return nullptr;
      }
-@@ -1151,12 +1436,17 @@ SDL_GPUTexture* gt3r_gl_CreateGPUTexture(SDL_GPUDevice* device, const SDL_GPUTex
+@@ -1179,12 +1464,17 @@ SDL_GPUTexture* gt3r_gl_CreateGPUTexture(SDL_GPUDevice* device, const SDL_GPUTex
              glRenderbufferStorage(GL_RENDERBUFFER, f.internal, GLsizei(info->width), GLsizei(info->height));
          glBindRenderbuffer(GL_RENDERBUFFER, 0);
      } else {
@@ -2383,15 +2565,15 @@ index 19c1069..c3bf44d 100644
          glGenTextures(1, &t->tex);
          glActiveTexture(GL_TEXTURE0);
          glBindTexture(t->target, t->tex);
--        if (t->target == GL_TEXTURE_2D && levels == 1 && !f.depth) {
+-        if (t->target == GL_TEXTURE_2D && levels == 1 && !f.depth && !f.compressed) {
 +        if (t->target == GL_TEXTURE_2D_ARRAY) {
 +            const GLsizei layers = GLsizei(std::max<Uint32>(1, info->layer_count_or_depth));
 +            glTexStorage3D(GL_TEXTURE_2D_ARRAY, levels, f.internal, GLsizei(info->width), GLsizei(info->height), layers);
-+        } else if (t->target == GL_TEXTURE_2D && levels == 1 && !f.depth) {
++        } else if (t->target == GL_TEXTURE_2D && levels == 1 && !f.depth && !f.compressed) {
              // Mutable: SDL's 2D renderer re-specifies the textures it wraps (View3D targets)
              // with glTexImage2D, which immutable storage rejects.
              glTexImage2D(GL_TEXTURE_2D, 0, GLint(f.internal), GLsizei(info->width), GLsizei(info->height), 0, f.format,
-@@ -1194,6 +1484,8 @@ SDL_GPUBuffer* gt3r_gl_CreateGPUBuffer(SDL_GPUDevice* device, const SDL_GPUBuffe
+@@ -1222,6 +1512,8 @@ SDL_GPUBuffer* gt3r_gl_CreateGPUBuffer(SDL_GPUDevice* device, const SDL_GPUBuffe
      auto* b = new SDL_GPUBuffer();
      b->target = (info->usage & SDL_GPU_BUFFERUSAGE_INDEX) ? GL_ELEMENT_ARRAY_BUFFER : GL_ARRAY_BUFFER;
      b->size = info->size;
@@ -2400,7 +2582,7 @@ index 19c1069..c3bf44d 100644
      glGenBuffers(1, &b->buf);
      glBindBuffer(b->target, b->buf);
      glBufferData(b->target, GLsizeiptr(info->size), nullptr, GL_STATIC_DRAW);
-@@ -1205,6 +1497,8 @@ void gt3r_gl_ReleaseGPUBuffer(SDL_GPUDevice* device, SDL_GPUBuffer* buffer) {
+@@ -1233,6 +1525,8 @@ void gt3r_gl_ReleaseGPUBuffer(SDL_GPUDevice* device, SDL_GPUBuffer* buffer) {
      if (!g_device) return SDL_ReleaseGPUBuffer(device, buffer);
      if (!buffer) return;
      begin_gl(device);
@@ -2409,7 +2591,7 @@ index 19c1069..c3bf44d 100644
      glDeleteBuffers(1, &buffer->buf);
      delete buffer;
  }
-@@ -1239,7 +1533,18 @@ void gt3r_gl_UnmapGPUTransferBuffer(SDL_GPUDevice* device, SDL_GPUTransferBuffer
+@@ -1267,7 +1561,18 @@ void gt3r_gl_UnmapGPUTransferBuffer(SDL_GPUDevice* device, SDL_GPUTransferBuffer
  SDL_GPUCommandBuffer* gt3r_gl_AcquireGPUCommandBuffer(SDL_GPUDevice* device) {
      if (!g_device) return SDL_AcquireGPUCommandBuffer(device);
      if (!device || !device->renderer) return nullptr;
@@ -2429,7 +2611,7 @@ index 19c1069..c3bf44d 100644
      c->dev = device;
      c->pass.cmd = c;
      c->copy.cmd = c;
-@@ -1250,7 +1555,12 @@ bool gt3r_gl_SubmitGPUCommandBuffer(SDL_GPUCommandBuffer* cmd) {
+@@ -1278,7 +1583,12 @@ bool gt3r_gl_SubmitGPUCommandBuffer(SDL_GPUCommandBuffer* cmd) {
      if (!g_device) return SDL_SubmitGPUCommandBuffer(cmd);
      if (!cmd) return false;
      if (cmd->pass.open) run_pass(&cmd->pass); // not ended: SDL_GPU would reject it; draw what was recorded
@@ -2443,7 +2625,7 @@ index 19c1069..c3bf44d 100644
      return true;
  }
  
-@@ -1296,10 +1606,22 @@ void gt3r_gl_UploadToGPUBuffer(SDL_GPUCopyPass* copy, const SDL_GPUTransferBuffe
+@@ -1324,10 +1634,22 @@ void gt3r_gl_UploadToGPUBuffer(SDL_GPUCopyPass* copy, const SDL_GPUTransferBuffe
      begin_gl(copy->cmd->dev);
      glBindBuffer(b->target, b->buf);
      const Uint8* data = src->transfer_buffer->data.data() + src->offset;
@@ -2468,7 +2650,7 @@ index 19c1069..c3bf44d 100644
      glBindBuffer(b->target, 0);
  }
  
-@@ -1317,9 +1639,15 @@ void gt3r_gl_UploadToGPUTexture(SDL_GPUCopyPass* copy, const SDL_GPUTextureTrans
+@@ -1358,9 +1680,15 @@ void gt3r_gl_UploadToGPUTexture(SDL_GPUCopyPass* copy, const SDL_GPUTextureTrans
      glActiveTexture(GL_TEXTURE0);
      glBindTexture(t->target, t->tex);
      if (row != dst->w) glPixelStorei(GL_UNPACK_ROW_LENGTH, GLint(row));
@@ -2487,7 +2669,7 @@ index 19c1069..c3bf44d 100644
      if (row != dst->w) glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
      glBindTexture(t->target, 0);
  }
-@@ -1404,14 +1732,14 @@ SDL_GPURenderPass* gt3r_gl_BeginGPURenderPass(SDL_GPUCommandBuffer* cmd, const S
+@@ -1445,14 +1773,14 @@ SDL_GPURenderPass* gt3r_gl_BeginGPURenderPass(SDL_GPUCommandBuffer* cmd, const S
      p.has_depth = depth && depth->texture;
      if (p.has_depth) p.depth = *depth;
      p.pipe = nullptr;
@@ -2505,7 +2687,7 @@ index 19c1069..c3bf44d 100644
      return &p;
  }
  
-@@ -1431,6 +1759,7 @@ void gt3r_gl_BindGPUGraphicsPipeline(SDL_GPURenderPass* pass, SDL_GPUGraphicsPip
+@@ -1472,6 +1800,7 @@ void gt3r_gl_BindGPUGraphicsPipeline(SDL_GPURenderPass* pass, SDL_GPUGraphicsPip
  void gt3r_gl_BindGPUVertexBuffers(SDL_GPURenderPass* pass, Uint32 first_slot, const SDL_GPUBufferBinding* b, Uint32 n) {
      if (!g_device) return SDL_BindGPUVertexBuffers(pass, first_slot, b, n);
      if (!pass || !b || n == 0 || first_slot != 0) return; // one vertex buffer (slot 0)
@@ -2513,7 +2695,7 @@ index 19c1069..c3bf44d 100644
      pass->vb = b[0].buffer ? b[0].buffer->buf : 0;
      pass->vb_offset = b[0].offset;
  }
-@@ -1439,6 +1768,7 @@ void gt3r_gl_BindGPUIndexBuffer(SDL_GPURenderPass* pass, const SDL_GPUBufferBind
+@@ -1480,6 +1809,7 @@ void gt3r_gl_BindGPUIndexBuffer(SDL_GPURenderPass* pass, const SDL_GPUBufferBind
      if (!g_device) return SDL_BindGPUIndexBuffer(pass, b, size);
      if (!pass || !b) return;
      pass->ib = b->buffer ? b->buffer->buf : 0;
@@ -2521,7 +2703,7 @@ index 19c1069..c3bf44d 100644
      pass->ib_offset = b->offset;
      pass->ib_type = size == SDL_GPU_INDEXELEMENTSIZE_32BIT ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
  }
-@@ -1490,15 +1820,21 @@ void gt3r_gl_DrawGPUIndexedPrimitives(SDL_GPURenderPass* pass, Uint32 num_indice
+@@ -1531,15 +1861,21 @@ void gt3r_gl_DrawGPUIndexedPrimitives(SDL_GPURenderPass* pass, Uint32 num_indice
      SDL_GPUCommandBuffer* cmd = pass->cmd;
      DrawRec d{};
      d.pipe = pass->pipe;
@@ -2577,10 +2759,10 @@ index 5590963..4089d43 100644
  } // namespace gt3r::render::gles
  
 diff --git a/src/render/gpu_model.cpp b/src/render/gpu_model.cpp
-index 263bd71..97bec02 100644
+index 30fc1c2..7a03cb4 100644
 --- a/src/render/gpu_model.cpp
 +++ b/src/render/gpu_model.cpp
-@@ -25,74 +25,425 @@ ModelStats model_stats(const scene::Model& model, int lod) {
+@@ -25,79 +25,425 @@ ModelStats model_stats(const scene::Model& model, int lod) {
  
  namespace {
  
@@ -2873,8 +3055,11 @@ index 263bd71..97bec02 100644
 +void assemble(const std::vector<scene::Mesh>& meshes, size_t texture_count, bool lines, bool build_spheres,
 +              bool prebias, bool intern_states, std::vector<scene::Vertex>& vertices, std::vector<u32>& indices,
 +              std::vector<GpuModel::MeshInfo>& out, u32& tri_index_count) {
-+    size_t total_verts = 0, total_idx = 0;
-+    for (const scene::Mesh& m : meshes) total_verts += m.vertices.size(), total_idx += m.indices.size();
+     size_t total_verts = 0, total_idx = 0;
+     for (const scene::Mesh& m : meshes) total_verts += m.vertices.size(), total_idx += m.indices.size();
+-    vertices.reserve(vertices.size() + total_verts);
+-    indices.reserve(indices.size() + (lines ? total_idx * 2 : total_idx));
+-    out.reserve(out.size() + meshes.size());
 +    if (vertices.capacity() < total_verts) vertices.reserve(total_verts);
 +    if (indices.capacity() < total_idx) indices.reserve(total_idx);
 +    out.reserve(meshes.size());
@@ -3045,7 +3230,7 @@ index 263bd71..97bec02 100644
              const size_t mask = table.size() - 1;
              for (size_t i = info.index_offset; i < info.index_offset + index_count; i += 3)
                  for (int e = 0; e < 3; ++e) {
-@@ -103,11 +454,11 @@ void assemble(const std::vector<scene::Mesh>& meshes, size_t texture_count, bool
+@@ -108,11 +454,11 @@ void assemble(const std::vector<scene::Mesh>& meshes, size_t texture_count, bool
                      while (table[h] != ~u64(0) && table[h] != key) h = (h + 1) & mask;
                      if (table[h] == key) continue;
                      table[h] = key;
@@ -3060,7 +3245,7 @@ index 263bd71..97bec02 100644
      }
  }
  
-@@ -127,22 +478,261 @@ bool ensure_buffer(SDL_GPUDevice* device, SDL_GPUBufferUsageFlags usage, SDL_GPU
+@@ -132,26 +478,270 @@ bool ensure_buffer(SDL_GPUDevice* device, SDL_GPUBufferUsageFlags usage, SDL_GPU
      return true;
  }
  
@@ -3115,14 +3300,19 @@ index 263bd71..97bec02 100644
 +
  } // namespace
  
--GpuModel::GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometry)
+-GpuModel::GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometry, bool wireframe)
 -    : ctx_(&ctx), device_(ctx.device()), keep_(keep_geometry) {
 -    std::vector<scene::Vertex> vertices;
 -    std::vector<u32> indices;
--    assemble(model.meshes, model.textures.size(), true, vertices, indices, meshes_);
+-    assemble(model.meshes, model.textures.size(), wireframe, vertices, indices, meshes_);
 -    index_nodes();
 -    vertex_count_ = vertices.size();
-+GpuModel::GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometry, bool allow_empty_tex_array)
+-    bool fits16 = !indices.empty();
+-    for (const scene::Mesh& m : model.meshes)
+-        if (m.vertices.size() > 65535) fits16 = false;
+-    index16_ = fits16;
++GpuModel::GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometry, bool wireframe,
++                   bool allow_empty_tex_array)
 +    : ctx_(&ctx), device_(ctx.device()),
 +#ifdef __SWITCH__
 +      keep_(false)
@@ -3322,14 +3512,22 @@ index 263bd71..97bec02 100644
 +    std::vector<u32> indices;
 +    u32 tri_index_count = 0;
 +    const bool prebias = !keep_;
-+    assemble(model.meshes, model.textures.size(), true, keep_, prebias, prebias, vertices, indices, meshes_, tri_index_count);
++    assemble(model.meshes, model.textures.size(), wireframe, keep_, prebias, prebias, vertices, indices, meshes_, tri_index_count);
 +    index_nodes();
 +    vertex_count_ = vertices.size();
++    bool fits16 = !indices.empty();
++    if (prebias) {
++        if (vertices.size() > 65535) fits16 = false;
++    } else {
++        for (const scene::Mesh& m : model.meshes)
++            if (m.vertices.size() > 65535) fits16 = false;
++    }
++    index16_ = fits16;
 +    if (prebias && tri_index_count > 0) cpu_indices_.assign(indices.begin(), indices.begin() + tri_index_count);
      if (DeferredUploads* d = DeferredUploads::current()) { // (uploaded later, by run() on the GPU's thread)
          if (keep_) geometry_ = {vertices, indices};
          pending_ = std::make_shared<char>();
-@@ -158,6 +748,64 @@ GpuModel::GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometr
+@@ -167,6 +757,64 @@ GpuModel::GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometr
      if (keep_) geometry_ = {std::move(vertices), std::move(indices)};
  }
  
@@ -3393,8 +3591,8 @@ index 263bd71..97bec02 100644
 +
  void GpuModel::upload(const std::vector<scene::Vertex>& vertices, const std::vector<u32>& indices,
                        const std::vector<scene::Texture>& textures) {
-     Uploader up(device_);
-@@ -206,8 +854,8 @@ bool GpuModel::stage(const Upload* uploads, int count) {
+     Uploader up(device_, ctx_->compressed_format());
+@@ -223,8 +871,8 @@ bool GpuModel::stage(const Upload* uploads, int count) {
      for (int i = 0, at = 0; i < count; at += int(aligned(uploads[i].size)), ++i) {
          if (!uploads[i].size) continue;
          SDL_GPUTransferBufferLocation src{staging_, u32(at)};
@@ -3405,7 +3603,7 @@ index 263bd71..97bec02 100644
      }
      SDL_EndGPUCopyPass(cp);
      if (!SDL_SubmitGPUCommandBuffer(cmd)) return false;
-@@ -217,21 +865,87 @@ bool GpuModel::stage(const Upload* uploads, int count) {
+@@ -234,21 +882,87 @@ bool GpuModel::stage(const Upload* uploads, int count) {
  
  bool GpuModel::update_vertices(const std::vector<scene::Vertex>& all) {
      if (!vertices_ || all.size() != vertex_count_) return false;
@@ -3459,7 +3657,7 @@ index 263bd71..97bec02 100644
              ok = false;
              continue;
          }
--        if (ctx_->take_texture(t->texture)) {
+-        if (!t->compressed && ctx_->take_texture(t->texture)) {
 +        if (uses_tex_array_ && t->dyn_bucket >= 0 && size_t(t->dyn_bucket) < dyn_buckets_.size()) {
 +            DynamicBucket& db = dyn_buckets_[size_t(t->dyn_bucket)];
 +            const size_t li = size_t(t->array_layer);
@@ -3486,7 +3684,7 @@ index 263bd71..97bec02 100644
 +                up.update_rgba_layer(t->texture, t->array_width, t->array_height, u32(t->array_layer), up_buf.data(),
 +                                     !t->no_mips, false);
 +            }
-+        } else if (ctx_->take_texture(t->texture)) {
++        } else if (!t->compressed && ctx_->take_texture(t->texture)) {
 +#if GT3R_GLES
 +            if (gles::active() && gles::upload_rgba_layer_fast(t->texture, t->width, t->height, 0, u.rgba->data(), !t->no_mips)) {
 +                continue;
@@ -3495,7 +3693,7 @@ index 263bd71..97bec02 100644
              up.update_rgba(t->texture, t->width, t->height, u.rgba->data(), true, true);
          } else if (SDL_GPUTexture* own = up.texture_rgba(t->width, t->height, u.rgba->data(), true)) {
              ctx_->release_texture(t->texture); // other models keep drawing the shared texels
-@@ -240,6 +954,26 @@ bool GpuModel::update_textures(const std::vector<TextureUpdate>& updates) {
+@@ -258,6 +972,26 @@ bool GpuModel::update_textures(const std::vector<TextureUpdate>& updates) {
              ok = false;
          }
      }
@@ -3522,7 +3720,7 @@ index 263bd71..97bec02 100644
      return up.submit() && ok;
  }
  
-@@ -247,25 +981,139 @@ GpuModel::GpuModel(GpuContext& ctx, const GpuModel& textures)
+@@ -265,25 +999,139 @@ GpuModel::GpuModel(GpuContext& ctx, const GpuModel& textures)
      : ctx_(&ctx), device_(ctx.device()), texture_source_(&textures) {}
  
  bool GpuModel::update_geometry(const std::vector<scene::Mesh>& meshes) {
@@ -3672,7 +3870,7 @@ index 263bd71..97bec02 100644
      return ok;
  }
  
-@@ -289,7 +1137,61 @@ GpuModel::~GpuModel() {
+@@ -307,7 +1155,61 @@ GpuModel::~GpuModel() {
      if (staging_) SDL_ReleaseGPUTransferBuffer(device_, staging_);
      if (vertices_) SDL_ReleaseGPUBuffer(device_, vertices_);
      if (indices_) SDL_ReleaseGPUBuffer(device_, indices_);
@@ -3736,21 +3934,22 @@ index 263bd71..97bec02 100644
  
  } // namespace gt3r::render
 diff --git a/src/render/gpu_model.h b/src/render/gpu_model.h
-index 5eff1a3..b5ede32 100644
+index 76b7bc9..6412b2b 100644
 --- a/src/render/gpu_model.h
 +++ b/src/render/gpu_model.h
-@@ -25,7 +25,9 @@ class GpuModel {
- public:
+@@ -26,7 +26,10 @@ public:
      // `keep_geometry`: also keep the vertices and indices on the CPU (geometry()), for the
      // triangles GT3 clips at the guard band (DrawItem::guard_band).
--    GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometry = false);
+     // `wireframe`: also build a unique-edge line index list per mesh (ModelViewer wireframe).
+-    GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometry = false, bool wireframe = false);
 +    // `allow_empty_tex_array`: pack textures into 2D arrays even when `model.meshes` is empty
 +    // (for texture holders shared by GPU-morphed or static dynamic children).
-+    GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometry = false, bool allow_empty_tex_array = false);
++    GpuModel(GpuContext& ctx, const scene::Model& model, bool keep_geometry = false, bool wireframe = false,
++             bool allow_empty_tex_array = false);
      // A model whose geometry changes (update_geometry), drawn with `textures`' textures (shared:
      // that model must outlive this one; texture indices are its). Empty until the first update.
      GpuModel(GpuContext& ctx, const GpuModel& textures);
-@@ -37,6 +39,34 @@ public:
+@@ -38,6 +41,34 @@ public:
      // Rewrites the vertex buffer (same layout and count as at construction, meshes in
      // order), e.g. camera-facing billboards. Returns false on a size mismatch.
      bool update_vertices(const std::vector<scene::Vertex>& all);
@@ -3785,7 +3984,7 @@ index 5eff1a3..b5ede32 100644
      // Replaces textures' texels (RGBA8, the size they were uploaded with) and rebuilds their
      // mipmaps, e.g. textures recoloured by CLUT animations; a texture other models share
      // becomes this model's own first. Returns false when one is skipped (unknown index, size
-@@ -57,16 +87,27 @@ public:
+@@ -58,16 +89,27 @@ public:
          std::vector<u32> indices;
      };
      const Geometry* geometry() const { return keep_ ? &geometry_ : nullptr; }
@@ -3814,14 +4013,15 @@ index 5eff1a3..b5ede32 100644
          // Bounding sphere of the mesh's vertices in mesh space (before `transform`),
          // used for frustum culling, draw distance and transparency sorting.
          Vec3 center;
-@@ -81,9 +122,15 @@ public:
+@@ -82,10 +124,16 @@ public:
      };
      struct TextureInfo {
          SDL_GPUTexture* texture = nullptr;
 +        int dyn_bucket = -1; // >= 0 when backed by dyn_buckets_[dyn_bucket]
          bool clamp_u = false, clamp_v = false;
-         bool no_mips = false; // scene::Texture::no_mips
-+        bool dynamic = false; // scene::Texture::dynamic (CLUT-animated)
+         bool no_mips = false;    // scene::Texture::no_mips
++        bool dynamic = false;    // scene::Texture::dynamic (CLUT-animated)
+         bool compressed = false; // made in GpuContext::compressed_format()
          u32 width = 0, height = 0;
 +        u32 array_width = 0, array_height = 0; // dimensions of the 2D_ARRAY bucket (may upscale width/height)
 +        int array_bucket = -1; // >= 0 when packed into a 2D_ARRAY bucket
@@ -3830,7 +4030,7 @@ index 5eff1a3..b5ede32 100644
      };
  
      const std::vector<MeshInfo>& meshes() const { return meshes_; }
-@@ -107,12 +154,34 @@ private:
+@@ -112,12 +160,34 @@ private:
      // The constructor's GPU part (deferred on a thread with a DeferredUploads installed).
      void upload(const std::vector<scene::Vertex>& vertices, const std::vector<u32>& indices,
                  const std::vector<scene::Texture>& textures);
@@ -3865,7 +4065,7 @@ index 5eff1a3..b5ede32 100644
      };
      // Copies the uploads into their buffers through staging_ in one command buffer.
      bool stage(const Upload* uploads, int count);
-@@ -126,7 +195,20 @@ private:
+@@ -131,7 +201,20 @@ private:
      std::vector<MeshInfo> meshes_;
      // node_meshes(n) = node_meshes_[node_start_[n], node_start_[n + 1]).
      std::vector<u32> node_start_, node_meshes_;
@@ -3886,7 +4086,7 @@ index 5eff1a3..b5ede32 100644
      const GpuModel* texture_source_ = nullptr; // the model whose textures this one draws with
      u32 vertex_capacity_ = 0, index_capacity_ = 0; // update_geometry's buffers (bytes)
      size_t vertex_count_ = 0;
-@@ -136,7 +218,12 @@ private:
+@@ -142,7 +225,12 @@ private:
      SDL_GPUTransferBuffer* staging_ = nullptr;
      u32 staging_capacity_ = 0;
      std::vector<u32> uploaded_indices_; // update_geometry: the index buffer's contents
@@ -3900,7 +4100,7 @@ index 5eff1a3..b5ede32 100644
      // While the upload is left for DeferredUploads::run(): gone with the model, so a model destroyed before
      // run() is skipped.
 diff --git a/src/render/view3d.cpp b/src/render/view3d.cpp
-index ce36570..f9e1b8c 100644
+index 7e89979..e089b4e 100644
 --- a/src/render/view3d.cpp
 +++ b/src/render/view3d.cpp
 @@ -109,25 +109,98 @@ void frustum_planes(const Mat4& vp, float planes[6][4]) {
@@ -4106,7 +4306,7 @@ index ce36570..f9e1b8c 100644
  void View3D::Streamed::release(SDL_GPUDevice* dev) {
      if (vb) SDL_ReleaseGPUBuffer(dev, vb);
      if (ib) SDL_ReleaseGPUBuffer(dev, ib);
-@@ -446,6 +579,7 @@ View3D::~View3D() {
+@@ -449,6 +582,7 @@ View3D::~View3D() {
      if (quad_ib_) SDL_ReleaseGPUBuffer(ctx_.device(), quad_ib_);
      screen_.release(ctx_.device());
      clip_.release(ctx_.device());
@@ -4114,7 +4314,7 @@ index ce36570..f9e1b8c 100644
      release_cube();
      release_offscreen();
      if (placeholder_cube_) SDL_ReleaseGPUTexture(ctx_.device(), placeholder_cube_);
-@@ -608,8 +742,16 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
+@@ -611,8 +745,16 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
      }
      // The screen draws of the passes after the scene (presentation §L6), uploaded first.
      const ScreenUpload screen = upload_screen(cmd, opt, pw, ph);
@@ -4132,24 +4332,25 @@ index ce36570..f9e1b8c 100644
      if (has_depth_reset(items)) ensure_quad();
      const bool vignette = screen.ok && opt.vignette && !opt.vignette->empty();
      const bool post = (post_wanted(opt) || vignette) && ensure_post(&scene_);
-@@ -677,45 +819,105 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
-     dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-     dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+@@ -680,46 +822,106 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
+     dt.stencil_load_op = ctx_.stencil() ? dt.load_op : SDL_GPU_LOADOP_DONT_CARE; // (the frame alpha's full bit: PipelineKey::stencil)
+     dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
      dt.cycle = cycle && !opt.repeated;
--    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
--    SDL_SetGPUViewport(pass, &used_viewport);
--    SDL_SetGPUScissor(pass, &used_rect);
-     frame_alpha_written_ = false;
-     spin_rects_.clear();
-     spin_px_ = 0.5f * float(pw);
--    encode(cmd, pass, view, proj, eye, items, opt, Items::Early);
++    frame_alpha_written_ = false;
++    spin_rects_.clear();
++    spin_px_ = 0.5f * float(pw);
 +    const Uint64 t_enc0 = SDL_GetTicksNS();
 +    prepare_encode(cmd, view, proj, eye, items, opt, Items::Early);
-     spin_px_ = 0;
-+    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
-+    SDL_SetGPUViewport(pass, &used_viewport);
-+    SDL_SetGPUScissor(pass, &used_rect);
-+    encode(cmd, pass, view, proj, eye, items, opt, Items::Early);
++    spin_px_ = 0;
+     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
+     if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
+     SDL_SetGPUViewport(pass, &used_viewport);
+     SDL_SetGPUScissor(pass, &used_rect);
+-    frame_alpha_written_ = false;
+-    spin_rects_.clear();
+-    spin_px_ = 0.5f * float(pw);
+     encode(cmd, pass, view, proj, eye, items, opt, Items::Early);
+-    spin_px_ = 0;
      if (!after_pass) encode_after_scene(cmd, pass, view, proj, eye, items, opt, screen);
 +    const double enc_ms = double(SDL_GetTicksNS() - t_enc0) / 1e6;
      SDL_EndGPURenderPass(pass);
@@ -4265,7 +4466,7 @@ index ce36570..f9e1b8c 100644
          }
          if (lenses) copy_picture(cmd, staged, haze_src_, pw, ph, cycle);
          if (haze_low_valid_) { // the copy at the field's size: the mean of the texels under each texel
-@@ -815,6 +1017,9 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
+@@ -821,6 +1023,9 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
              encode_post(cmd, pass, last_, last_w_, last_h_, std::min(opt.trail, 1.0f), nullptr, nullptr, single);
          SDL_EndGPURenderPass(pass);
      }
@@ -4275,7 +4476,7 @@ index ce36570..f9e1b8c 100644
      if (opt.accumulate == DrawOptions::Accumulate::Add && opt.accumulate_quiet) {
          add_accumulated(cmd, pw, ph, false); // (into the mean only: the frame's last render shows it)
          SDL_SubmitGPUCommandBuffer(cmd);
-@@ -889,6 +1094,18 @@ void View3D::present(SDL_Renderer* renderer, const SDL_FRect& rect, const DrawOp
+@@ -895,6 +1100,18 @@ void View3D::present(SDL_Renderer* renderer, const SDL_FRect& rect, const DrawOp
      SDL_SetTextureAlphaModFloat(shown, 1.0f);
  }
  
@@ -4294,7 +4495,7 @@ index ce36570..f9e1b8c 100644
  bool View3D::post_wanted(const DrawOptions& o) const {
      return o.post_grade.on || (o.dissolve > 0 && snap_valid_) || (o.trail > 0 && last_valid_);
  }
-@@ -1270,6 +1487,8 @@ void View3D::encode_after_scene(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pa
+@@ -1276,6 +1493,8 @@ void View3D::encode_after_scene(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pa
      encode(cmd, pass, view, proj, eye, items, o, Items::Late);
      stats_.meshes_drawn += early.meshes_drawn, stats_.meshes_culled += early.meshes_culled;
      stats_.draw_calls += early.draw_calls, stats_.triangles += early.triangles;
@@ -4303,7 +4504,7 @@ index ce36570..f9e1b8c 100644
      if (up.ok && o.overlay && !o.overlay->empty()) encode_screen(cmd, pass, *o.overlay, up.overlay, false);
  }
  
-@@ -1293,7 +1512,7 @@ bool View3D::ensure_quad() {
+@@ -1299,7 +1518,7 @@ bool View3D::ensure_quad() {
  }
  
  void View3D::release_dof_levels() {
@@ -4312,14 +4513,15 @@ index ce36570..f9e1b8c 100644
          for (int k = 0; k < (set == dof_level_ ? 5 : set == dof_tmp_ ? 2 : 1); ++k) {
              if (set[k].tex) SDL_ReleaseGPUTexture(ctx_.device(), set[k].tex);
              set[k] = {};
-@@ -1688,115 +1907,77 @@ bool View3D::draw_to(SDL_GPUTexture* target, int w, int h, const Mat4& view, con
-     dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-     dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+@@ -1696,136 +1915,97 @@ bool View3D::draw_to(SDL_GPUTexture* target, int w, int h, const Mat4& view, con
+     dt.stencil_load_op = ctx_.stencil() ? dt.load_op : SDL_GPU_LOADOP_DONT_CARE; // (the frame alpha's full bit: PipelineKey::stencil)
+     dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
      dt.cycle = true;
--    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
-     frame_alpha_written_ = false;
++    frame_alpha_written_ = false;
 +    prepare_encode(cmd, view, proj, eye, items, opt, Items::Early);
-+    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
+     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
+     if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
+-    frame_alpha_written_ = false;
      encode(cmd, pass, view, proj, eye, items, opt, Items::Early);
      const DrawStats early = stats_;
      encode(cmd, pass, view, proj, eye, items, opt, Items::Late);
@@ -4383,6 +4585,7 @@ index ce36570..f9e1b8c 100644
 -        Mat4 world;
 -        float dist;
 -        int copies = 0, cells = 0; // a DrawItem::spin_turn item's turned copies (instances)
+-        bool prepass = false;      // its opaque passes go into the depth pre-pass (DrawItem::depth_prepass)
 -    };
 -    std::vector<Visible> vis;
 +void View3D::collect_visible(const Mat4& view, const Mat4& proj, const Mat4& view_proj, const float planes[6][4],
@@ -4410,9 +4613,28 @@ index ce36570..f9e1b8c 100644
              continue;
          }
          const int lod = item_lod(item, opt);
+-        // DrawItem::depth_prepass: where nothing of the mesh lies beyond GT3's far plane (model.frag
+-        // drops those fragments; the pre-pass's no_color.frag would write their depth).
+-        auto prepass_ok = [&](const DrawItem& it, const Placed& m) {
+-            if (!it.depth_prepass || !it.model_order || it.alpha < 1.0f || it.fade < 1.0f || it.wheel_blur ||
+-                it.half_samples || it.spin_turn != 0 || it.background || it.helper || (guard_on_ && it.guard_band) ||
+-                which == Items::SpinMask)
+-                return false;
+-            const float far = item_far(it, opt);
+-            if (far <= 0) return true;
+-            if (clip_scale(it) != 1.0f) return false;
+-            const Vec3 c = m.center;
+-            const float w = view_proj.at(3, 0) * c.x + view_proj.at(3, 1) * c.y + view_proj.at(3, 2) * c.z + view_proj.at(3, 3);
+-            return w + m.radius < far;
+-        };
 +        const float max_dist = item.draw_distance >= 0 ? item.draw_distance : opt.draw_distance;
 +        const bool need_dist = opt.sort_blended && !item.background && !item.in_order;
 +        const bool do_spin = item.spin_turn != 0 && spin_ok && !model->uses_tex_array();
++        const bool item_prepass_eligible =
++            item.depth_prepass && item.model_order && item.alpha >= 1.0f && item.fade >= 1.0f && !item.wheel_blur &&
++            !item.half_samples && item.spin_turn == 0 && !item.background && !item.helper &&
++            !(guard_on_ && item.guard_band) && which != Items::SpinMask &&
++            (far <= 0.0f || clip_scale(item) == 1.0f);
          for_each_mesh(item, [&](size_t mi) {
              const GpuModel::MeshInfo& mesh = model->meshes()[mi];
 -            if (lod >= 0 && mesh.lod != lod) return;
@@ -4428,9 +4650,20 @@ index ce36570..f9e1b8c 100644
              ++stats_.meshes_drawn;
 -            if (item.spin_turn == 0 || !ctx_.spin_copies()) {
 -                vis.push_back({&item, &mesh, m.world, m.dist});
+-                vis.back().prepass = prepass_ok(item, m);
 +            const bool within_far = far <= 0.0f || depth + m.radius <= far * 0.999f;
 +            if (!do_spin) {
-+                vis_.push_back({&item, &mesh, m.world, m.dist, 0, 0, m.identity_world, m.rigid_world, within_far});
++                bool prepass = false;
++                if (item_prepass_eligible) {
++                    if (far <= 0.0f) prepass = true;
++                    else {
++                        const Vec3 c = m.center;
++                        const float w = view_proj.at(3, 0) * c.x + view_proj.at(3, 1) * c.y +
++                                        view_proj.at(3, 2) * c.z + view_proj.at(3, 3);
++                        prepass = w + m.radius < far;
++                    }
++                }
++                vis_.push_back({&item, &mesh, m.world, m.dist, 0, 0, m.identity_world, m.rigid_world, within_far, prepass});
                  return;
              }
              // A spinning modelled rim: copies turned about the item's x axis, as many as its size on
@@ -4446,12 +4679,18 @@ index ce36570..f9e1b8c 100644
 -            const float radius_px = in_front ? r * sx / cw * spin_px_ : 0.0f;
 +            const float radius_px = in_front ? r * proj_sx / cw * spin_px_ : 0.0f;
              const float spread_px = radius_px * std::fabs(item.spin_turn);
--            const int n = spin_px_ > 0 ? spin_copy_count(spread_px, radius_px, samples) : samples;
+             const float gap = item.spin_copy_gap > 0 ? item.spin_copy_gap : opt.spin_copy_gap;
+-            const int most = item.spin_copy_most > 0 ? std::max(item.spin_copy_most, samples) : 64;
+-            const int n = spin_px_ > 0 ? std::max(std::min(spin_copy_count(spread_px, radius_px, samples, gap), most),
++            const int most = item.spin_copy_most > 0 ? std::max(item.spin_copy_most, gles_samples) : 64;
++            const int n = spin_px_ > 0 ? std::max(std::min(spin_copy_count(spread_px, radius_px, gles_samples, gap), most),
+                                                   item.spin_copy_least)
+-                                       : samples;
 -            const int cells = std::max(n / samples, 1);
 -            vis.push_back({&item, &mesh, m.world, m.dist, n, cells});
-+            const int n = spin_px_ > 0 ? spin_copy_count(spread_px, radius_px, gles_samples) : gles_samples;
++                                       : gles_samples;
 +            const int cells = std::max(n / gles_samples, 1);
-+            vis_.push_back({&item, &mesh, m.world, m.dist, n, cells, m.identity_world, m.rigid_world, within_far});
++            vis_.push_back({&item, &mesh, m.world, m.dist, n, cells, m.identity_world, m.rigid_world, within_far, false});
              if (spin_px_ > 0 && in_front) { // (the SpinMask pass has no copies: only mask shapes)
                  const Vec3 cc = view_proj.transform_point(c);
 -                const float rx = 1.1f * r * sx / (cw - r), ry = 1.1f * r * sy / (cw - r);
@@ -4459,7 +4698,7 @@ index ce36570..f9e1b8c 100644
                  SpinRect s{&item, cc.x / cw - rx, cc.y / cw - ry, cc.x / cw + rx, cc.y / cw + ry, spread_px,
                             spin_copy_period(cells)};
                  if (!spin_rects_.empty() && spin_rects_.back().item == &item) {
-@@ -1810,6 +1991,484 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -1839,6 +2019,496 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              }
          });
      }
@@ -4821,10 +5060,11 @@ index ce36570..f9e1b8c 100644
 +        phases_.push_back(ph);
 +    };
 +
++    auto is_model_order = [](const Visible& v) { return v.item->model_order && v.item->alpha >= 1.0f; };
 +    auto same_in_order = [&](size_t idx) {
 +        const DrawItem* a = vis_[idx - 1].item;
 +        const DrawItem* b = vis_[idx].item;
-+        return !b->background && (a == b || (a->in_order && b->in_order && b->in_order_join));
++        return !b->background && !is_model_order(vis_[idx]) && (a == b || (a->in_order && b->in_order && b->in_order_join));
 +    };
 +    size_t i = 0;
 +    while (i < vis_.size()) {
@@ -4832,14 +5072,25 @@ index ce36570..f9e1b8c 100644
 +            ++i;
 +            continue;
 +        }
-+        if (vis_[i].item->in_order) {
++        if (is_model_order(vis_[i])) {
++            size_t j = i + 1;
++            while (j < vis_.size() && !vis_[j].item->background && (solid || vis_[j].item->helper) &&
++                   is_model_order(vis_[j]))
++                ++j;
++            DrawPhase ph;
++            ph.vis_first = u32(i);
++            ph.vis_end = u32(j);
++            ph.model_order = true;
++            phases_.push_back(ph);
++            i = j;
++        } else if (vis_[i].item->in_order) {
 +            size_t j = i + 1;
 +            while (j < vis_.size() && same_in_order(j)) ++j;
 +            finish_phase(u32(i), u32(j), true, vis_[j - 1].item->depth_reset);
 +            i = j;
 +        } else {
 +            size_t j = i + 1;
-+            while (j < vis_.size() && !vis_[j].item->in_order) ++j;
++            while (j < vis_.size() && !vis_[j].item->in_order && !is_model_order(vis_[j])) ++j;
 +            finish_phase(u32(i), u32(j), false, false);
 +            i = j;
 +        }
@@ -4849,7 +5100,7 @@ index ce36570..f9e1b8c 100644
 +    // coalescing commutative pure-additive runs and adjacent identical primitives into batch_.ib.
 +    blended_.clear();
 +    for (const Visible& v : vis_)
-+        if (!v.item->background && !v.item->in_order && (solid || v.item->helper))
++        if (!v.item->background && !v.item->in_order && !is_model_order(v) && (solid || v.item->helper))
 +            for (const scene::Primitive& p : v.mesh->primitives)
 +                if (prim_blended(p) || v.item->alpha < 1.0f) {
 +                    blended_.push_back(&v);
@@ -4944,7 +5195,7 @@ index ce36570..f9e1b8c 100644
  
      // A draw waits until the next one: while nothing changes in between (pipeline, buffers,
      // uniforms, textures) and the next primitive's indices continue its own in the same mesh,
-@@ -1861,26 +2520,57 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -1896,26 +2566,61 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof(u));
          pushed_fu = u, fu_pushed = true;
      };
@@ -4953,6 +5204,7 @@ index ce36570..f9e1b8c 100644
 -    bool pushed_lines = false;
 -    auto use_mesh = [&](const Visible& v, bool lines) {
 +    SDL_GPUBuffer *bound_vb = nullptr, *bound_ib = nullptr;
++    SDL_GPUIndexElementSize bound_ib_size = SDL_GPU_INDEXELEMENTSIZE_32BIT;
 +    bool pushed_valid = false, pushed_identity = false, pushed_mesh_identity = false, pushed_lines = false;
 +    const DrawItem* pushed_item = nullptr;
 +    const Visible* pushed_vis = nullptr;
@@ -4964,20 +5216,24 @@ index ce36570..f9e1b8c 100644
 -        if (model != bound_model) {
 +        SDL_GPUBuffer* want_vb = model->vertex_buffer();
 +        SDL_GPUBuffer* want_ib = use_batch_ib ? batch_.ib : model->index_buffer();
++        const SDL_GPUIndexElementSize want_ib_size =
++            use_batch_ib ? SDL_GPU_INDEXELEMENTSIZE_32BIT : model->index_element_size();
 +        if (want_vb != bound_vb) {
              flush();
 -            SDL_GPUBufferBinding vb{model->vertex_buffer(), 0};
 +            SDL_GPUBufferBinding vb{want_vb, 0};
              SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
 -            SDL_GPUBufferBinding ib{model->index_buffer(), 0};
+-            SDL_BindGPUIndexBuffer(pass, &ib, model->index_element_size());
+-            bound_model = model;
 +            bound_vb = want_vb;
 +        }
-+        if (want_ib != bound_ib) {
++        if (want_ib != bound_ib || want_ib_size != bound_ib_size) {
 +            flush();
 +            SDL_GPUBufferBinding ib{want_ib, 0};
-             SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
--            bound_model = model;
++            SDL_BindGPUIndexBuffer(pass, &ib, want_ib_size);
 +            bound_ib = want_ib;
++            bound_ib_size = want_ib_size;
          }
 -        if (pushed == &v && pushed_lines == lines) return;
 -        Mat4 mvp = (lines ? line_view_proj : view_proj) * v.world;
@@ -5016,7 +5272,7 @@ index ce36570..f9e1b8c 100644
          for (int i = 0; i < 4; ++i) vu.view_z[i] = view.at(2, i);
          vu.fog[0] = opt.fog_start, vu.fog[1] = opt.fog_max, vu.fog[2] = opt.fog_gt3 ? 1.0f : 0.0f;
          if (v.copies > 0) { // the item's x axis through its origin, in the mesh's frame
-@@ -1890,14 +2580,21 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -1925,14 +2630,21 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              vu.spin_axis[3] = v.item->spin_turn / float(v.copies);
              vu.spin_pivot[0] = o.x, vu.spin_pivot[1] = o.y, vu.spin_pivot[2] = o.z;
          }
@@ -5043,11 +5299,10 @@ index ce36570..f9e1b8c 100644
      };
      // half: kAlphaFailBlend primitives are drawn in two halves: 1 = fragments passing the
      // alpha test (with depth write, in the opaque phase), 2 = the failing ones (blended,
-@@ -1907,7 +2604,15 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -1942,11 +2654,19 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
      push_lighting(VertexLighting{});
      bool vl_on = false;
      const bool spin_mask = which == Items::SpinMask;
--    auto draw_prim = [&](const Visible& v, const scene::Primitive& p, int half = 0) {
 +    const bool gles_no_discard = ctx_.gles_no_discard();
 +    const bool half_samples_ok = ctx_.half_samples();
 +    const float sampler_aniso_f = float(ctx_.sampler_anisotropy());
@@ -5055,14 +5310,19 @@ index ce36570..f9e1b8c 100644
 +    float last_ls[3] = {-1.0f, -1.0f, -1.0f};
 +    bool lights_cached = false;
 +    const GpuModel* pushed_mat_model = nullptr;
-+    auto draw_prim = [&](const Visible& v, const scene::Primitive& p, int half = 0, bool use_batch_ib = false,
-+                         u32 override_first = 0, u32 override_count = 0) {
+     // half 6: the second draw of a scene::kFrameAlpha pass whose alpha reaches the full 0x80 on some of
+     // its fragments: those set the stencil's full bit, nothing else (draw_prim). In a picture over a transparent
+     // clear, a glass's (blended as coverage): its cover bit. 7 and 8: a glass's coverage again at the end
+     // (PipelineKey::cover_alpha), where nothing covers the picture.
+-    auto draw_prim_one = [&](const Visible& v, const scene::Primitive& p, int half) {
++    auto draw_prim_one = [&](const Visible& v, const scene::Primitive& p, int half = 0, bool use_batch_ib = false,
++                             u32 override_first = 0, u32 override_count = 0) {
          if (v.item->hide_glass && (p.flags & scene::kGlass)) return;
          // The mask: what covers the picture (not the depth-only, alpha-only or added passes).
          if (spin_mask && (p.flags & (scene::kDepthOnly | scene::kAlphaOnly | scene::kAdditive | scene::kMultiplyDest)))
-@@ -1927,13 +2632,22 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
-         key.depth_bias = (p.flags & scene::kCoplanarOverlay) != 0;
-         key.coverage = opt.clear[3] < 1.0f || opt.transmission;
+@@ -1972,13 +2692,22 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+                               !opt.transmission && !spin_mask;
+         if (cover_fa && !((p.flags & scene::kAlphaBlend) && !(p.flags & scene::kAdditive))) key.coverage = false;
          key.spin_copy = v.copies > 0;
 +        key.morph = !key.spin_copy && v.item->model->is_morph();
          key.plain = !v.item->wheel_blur && !key.spin_copy && plain_pass(*v.item, p, opt);
@@ -5083,7 +5343,7 @@ index ce36570..f9e1b8c 100644
          if (p.flags & scene::kDepthOnly) {
              key.blend = BlendMode::Opaque, key.depth_only = true;
          } else if (p.flags & scene::kAlphaOnly) {
-@@ -1948,8 +2662,12 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2019,8 +2748,12 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          key.transmission = opt.transmission && !key.depth_only;
          // DrawItem::half_samples: every pass of the item (its depth-only ones too) in model.frag's HALF_SAMPLES
          // variant, which covers the plain and rare sampling paths; without sample masks the fade's dither instead.
@@ -5097,8 +5357,16 @@ index ce36570..f9e1b8c 100644
          // The mask's shapes are no copies (one instance, spin_axis.w 0: model.vert turns them by
          // nothing), but take the copies' mask pipeline: no cells, so spin_copy_samples writes every
          // sample (gl_SampleMask -1) and the blend leaves black wherever a shape is.
-@@ -1959,9 +2677,15 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
-             key.cull = cull, key.depth_write = false, key.spin_copy = key.spin_mask = true;
+@@ -2031,13 +2764,23 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+         }
+         if (half == 5) { // the depth pre-pass (DrawItem::depth_prepass)
+             const CullMode cull = key.cull;
++            const bool tex_array = v.item->model->uses_tex_array();
++            const bool morph = v.item->model->is_morph();
+             key = PipelineKey{};
+             key.cull = cull, key.depth_write = true, key.depth_only = key.prepass = true;
++            key.tex_array = tex_array;
++            key.morph = morph;
          }
          if (!bind(key)) return;
 -        use_mesh(v, false);
@@ -5115,7 +5383,7 @@ index ce36570..f9e1b8c 100644
          bool textured = false;
          bool base_only = false; // (sampled without mips: GpuModel::TextureInfo::no_mips)
          if (v.item->texture) {
-@@ -1970,7 +2694,8 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2046,7 +2789,8 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          } else if (p.texture >= 0) {
              const GpuModel::TextureInfo& t = model->textures()[size_t(p.texture)];
              if (t.texture)
@@ -5125,7 +5393,7 @@ index ce36570..f9e1b8c 100644
                                                t.no_mips)};
              textured = t.texture != nullptr;
              base_only = t.no_mips;
-@@ -2014,40 +2739,45 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2096,40 +2840,45 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              // buffer alpha the base pass wrote (1.0 on these models), not by the texel alpha.
              fu.params[2] = (p.flags & scene::kAdditive) ? 1.0f : 0.0f;
          }
@@ -5202,7 +5470,7 @@ index ce36570..f9e1b8c 100644
              }
          }
          if (reflection && !vertex_env) fu.params[2] *= v.item->reflection_scale;
-@@ -2059,10 +2789,13 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2141,10 +2890,13 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              fu.params[0] = p.under_ref, fu.env_c1[3] = p.under_alpha;
              if (half == 3) fu.params[0] += 2.0f; // the failing texels only
              if (half == 4) fu.env_c1[3] = 0;     // the passing ones only (the failing ones add nothing)
@@ -5218,7 +5486,7 @@ index ce36570..f9e1b8c 100644
              for (int i = 0; i < 3; ++i) {
                  fu.mat_ambient[i] = mt.ambient[i], fu.mat_diffuse[i] = mt.diffuse[i];
                  fu.mat_specular[i] = mt.specular[i], fu.mat_emission[i] = mt.emission[i] + mt.lamp_emission[i] * v.item->lamp;
-@@ -2076,6 +2809,9 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2158,6 +2910,9 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              // Ms = 0 and a shininess of ~0: p 4, adding nothing).
              bool spec = mt.specular[0] > 0 || mt.specular[1] > 0 || mt.specular[2] > 0;
              fu.mat_specular[3] = !spec && !sheen ? 0.0f : mt.shininess < 6 ? 4.0f : mt.shininess < 12 ? 8.0f : 16.0f;
@@ -5228,15 +5496,15 @@ index ce36570..f9e1b8c 100644
          }
          fu.fog_color[3] = opt.fog && !background && !v.item->helper && !v.item->no_fog ? 1.0f : 0.0f;
          for (int i = 0; i < 3; ++i) fu.fog_color[i] = p.fog_own ? p.fog_rgb[i] : opt.fog_color[i];
-@@ -2091,7 +2827,6 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2173,7 +2928,6 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          }
          fu.tint[3] = std::max(v.item->alpha, 0.0f); // > 1 (blended items): the blend clamps
          fu.tint[0] = fu.tint[1] = fu.tint[2] = v.item->tint;
 -        const bool guard = guard_on_ && v.item->guard_band;
          fu.output[1] = guard ? 1.0f : 0.0f; // model.vert sends the colour times w
          fu.output[2] = v.item->texture && v.item->gs_bilinear ? 1.0f : 0.0f;
-         fu.output[3] = (p.flags & scene::kDestAlphaTest) ? 1.0f : 0.0f;
-@@ -2101,18 +2836,19 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+         fu.output[3] = (p.flags & scene::kDestAlphaTest) && key.stencil != 3 ? 1.0f : 0.0f;
+@@ -2183,18 +2937,19 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          const int pre = multiplied ? std::clamp(v.item->pre_fix, 0, 255) : 128;
          const bool adds = key.blend == BlendMode::Additive || key.blend == BlendMode::DestAlphaAdd;
          picture_coefficients(pre, fix, adds, fu.picture[0], fu.picture[1]);
@@ -5259,7 +5527,7 @@ index ce36570..f9e1b8c 100644
              if (vertex_env) {
                  // The VU's environment programs read the camera's position in object space
                  // through a rigid inverse of the modelview (the backdrop: scale s, so s^2 x camera).
-@@ -2169,17 +2905,35 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2251,17 +3006,35 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              push_lighting(vl);
              vl_on = vertex_lit || vertex_env || color_2x;
          }
@@ -5301,7 +5569,7 @@ index ce36570..f9e1b8c 100644
          // The triangles GT3 clips at the guard band: their pieces (upload_clipped), in place of the
          // ones the draw above leaves out (model.vert).
          if (!guard) return;
-@@ -2187,32 +2941,17 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2269,13 +3042,14 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          if (it == clipped_.end() || it->second.count == 0) return;
          PipelineKey clip_key = key;
          clip_key.clipped = true;
@@ -5317,6 +5585,58 @@ index ce36570..f9e1b8c 100644
          SDL_DrawGPUIndexedPrimitives(pass, it->second.count, 1, it->second.first, 0, 0);
          ++stats_.draw_calls;
      };
+@@ -2296,56 +3070,40 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+         SDL_GPUBufferBinding vb{quad_vb_, 0}, ib{quad_ib_, 0};
+         SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+         SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+-        bound_model = nullptr; // the next mesh binds its own buffers again
++        bound_vb = bound_ib = nullptr; // the next mesh binds its own buffers again
+         VertexUniforms vu{};
+-        const Mat4 id;
+-        std::copy(id.m.begin(), id.m.end(), vu.mvp);
+-        std::copy(id.m.begin(), id.m.end(), vu.model);
+-        std::copy(id.m.begin(), id.m.end(), vu.normal_mat);
++        std::copy(kIdentity.m.begin(), kIdentity.m.end(), vu.mvp);
++        std::copy(kIdentity.m.begin(), kIdentity.m.end(), vu.model);
++        std::copy(kIdentity.m.begin(), kIdentity.m.end(), vu.normal_mat);
+         SDL_PushGPUVertexUniformData(cmd, 0, &vu, sizeof(vu));
+-        pushed = nullptr; // (the next mesh pushes its own)
++        pushed_valid = false; // (the next mesh pushes its own)
+         const SDL_GPUTextureSamplerBinding sbs[3] = {{ctx_.white_texture(), ctx_.sampler(true, true)},
+                                                      {placeholder_cube(), ctx_.sampler(true, true)},
+                                                      {ctx_.white_texture(), ctx_.sampler(true, true, true)}};
+         bind_samplers(sbs);
+-        FragmentUniforms fu{};
+-        fu.params[0] = -1, fu.params[1] = 1, fu.params[3] = 1; // flat_color as it is
+-        fu.flat_color[3] = 1;
+-        fu.light_dir[1] = 1;
+-        push_fragment(fu);
++        FragmentUniforms afu{};
++        afu.params[0] = -1, afu.params[1] = 1, afu.params[3] = 1; // flat_color as it is
++        afu.flat_color[3] = 1;
++        afu.light_dir[1] = 1;
++        push_fragment(afu);
+         SDL_DrawGPUIndexedPrimitives(pass, 6, 1, 0, 0, 0);
+         ++stats_.draw_calls;
+     };
+-    auto draw_prim = [&](const Visible& v, const scene::Primitive& p, int half = 0) {
++    auto draw_prim = [&](const Visible& v, const scene::Primitive& p, int half = 0, bool use_batch_ib = false,
++                         u32 override_first = 0, u32 override_count = 0) {
+         // (Not in a picture over a transparent clear: its alpha is the coverage, scene::kFrameAlpha passes leave it. Not at
+         // the depth pre-pass (half 5), which comes before the last of the course's passes: they write their alpha first.)
+         if (!alpha_filled && half != 5 && ctx_.stencil() && (p.flags & scene::kFrameAlpha) && !spin_mask && opt.clear[3] >= 1.0f &&
+             !opt.transmission)
+             alpha_filled = true, alpha_quad(2);
+-        draw_prim_one(v, p, half);
++        draw_prim_one(v, p, half, use_batch_ib, override_first, override_count);
+         if ((half == 0 || half == 2) && (p.flags & scene::kFrameAlpha) && (p.flags & scene::kAlphaBlend) &&
+             !(p.flags & (scene::kAdditive | scene::kAlphaOnly | scene::kDepthOnly)) && ctx_.stencil() && opt.clear[3] < 1.0f &&
+             !opt.transmission && !spin_mask)
+             glass_drawn.push_back({&v, &p});
+         constexpr u32 kSome = scene::kFrameAlpha | scene::kFullAlphaSome;
+         if ((half == 0 || half == 1) && ctx_.stencil() && (p.flags & (kSome | scene::kFullAlphaAll)) == kSome)
+-            draw_prim_one(v, p, 6);
+-    };
 -    // (Depth-only passes too: they follow the blended passes before them in model order.)
 -    auto prim_blended = [](const scene::Primitive& p) {
 -        return (p.flags & (scene::kAlphaBlend | scene::kAdditive | scene::kMultiplyDest | scene::kAlphaOnly |
@@ -5332,20 +5652,20 @@ index ce36570..f9e1b8c 100644
 -    auto hole_split = [](const scene::Primitive& p) {
 -        constexpr u32 kReflection = scene::kAdditive | scene::kEnvironmentMap | scene::kUnlit;
 -        return (p.flags & kReflection) == kReflection && p.under_ref >= 0 && p.under_alpha > 0;
--    };
-     bool solid = opt.wire != WireMode::Only;
- 
-     // Background (sky, backdrop): everything in model order, no depth writes.
-@@ -2222,7 +2961,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
++            draw_prim_one(v, p, 6, use_batch_ib, override_first, override_count);
+     };
+     // DrawItem::model_order: every pass of the item in model order, at its place in the list.
+     auto model_order = [](const Visible& v) { return v.item->model_order && v.item->alpha >= 1.0f; };
+@@ -2358,7 +3116,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
      auto draw_blended = [&](const Visible& v) {
          for (const scene::Primitive& p : v.mesh->primitives)
-             if (prim_blended(p) || v.item->alpha < 1.0f)
+             if ((prim_blended(p) || v.item->alpha < 1.0f) && !model_order(v))
 -                draw_prim(v, p, v.item->alpha < 1.0f ? 0 : split(p) ? 2 : hole_split(p) ? 4 : 0);
 +                draw_prim(v, p, v.item->alpha < 1.0f ? 0 : prim_split(p) ? 2 : prim_hole_split(p) ? 4 : 0);
      };
      // Opaque and alpha-tested, item by item; an in-order item's blended primitives follow its
      // opaque ones, in model order, before the next item's opaque ones (DrawItem::in_order_join
-@@ -2240,59 +2979,108 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2376,22 +3134,16 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          SDL_GPUBufferBinding vb{quad_vb_, 0}, ib{quad_ib_, 0};
          SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
          SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
@@ -5370,32 +5690,54 @@ index ce36570..f9e1b8c 100644
 -        const DrawItem* b = vis[i].item;
 -        return a == b || (a->in_order && b->in_order && b->in_order_join);
 -    };
+     // DrawItem::depth_prepass: the items' opaque passes, depth only, nearest item first (the list
+     // has them far to near), before the first model_order item.
+     auto depth_prepass = [&] {
+@@ -2401,7 +3153,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+             const Visible& v = vis[i];
+             if (!v.prepass || v.copies > 0 || !model_order(v)) continue;
+             for (const scene::Primitive& p : v.mesh->primitives)
+-                if (!prim_blended(p) && !(p.flags & kSkip) && !hole_split(p)) draw_prim(v, p, 5);
++                if (!prim_blended(p) && !(p.flags & kSkip) && !prim_hole_split(p)) draw_prim(v, p, 5);
+         }
+     };
+     bool prepassed = !solid;
+@@ -2411,46 +3163,110 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+         for (size_t i = 0; i < vis.size(); ++i)
+             if (vis[i].item->depth_reset && vis[i].item->in_order && !vis[i].item->background) prepass_at = i + 1;
+     }
 -    size_t run = 0; // first entry of the current item (or joined items)
 -    for (size_t i = 0; i < vis.size(); ++i) {
 -        const Visible& v = vis[i];
 -        if (i > 0 && !same_run(i)) run = i;
+-        if (!prepassed && i >= prepass_at) prepassed = true, depth_prepass();
 -        if (v.item->background || !(solid || v.item->helper)) continue;
--        for (const scene::Primitive& p : v.mesh->primitives) {
--            if (v.item->alpha < 1.0f) continue;
--            if (!prim_blended(p)) draw_prim(v, p);
--            else if (split(p)) draw_prim(v, p, 1);
--            else if (hole_split(p)) draw_prim(v, p, 3);
--        }
--        if (v.item->in_order && (i + 1 == vis.size() || !same_run(i + 1))) {
--            for (size_t k = run; k <= i; ++k) draw_blended(vis[k]);
--            if (v.item->depth_reset) reset_depth();
--        }
--    }
--    // The other blended primitives: model order, or back to front by mesh distance.
--    std::vector<const Visible*> blended;
--    for (const Visible& v : vis)
--        if (!v.item->background && !v.item->in_order && (solid || v.item->helper))
--            for (const scene::Primitive& p : v.mesh->primitives)
--                if (prim_blended(p) || v.item->alpha < 1.0f) {
--                    blended.push_back(&v);
--                    break;
+-        if (model_order(v)) {
+-            if (!prepassed) prepassed = true, depth_prepass();
+-            for (const scene::Primitive& p : v.mesh->primitives) {
+-                if (!prim_blended(p)) draw_prim(v, p);
+-                else if (split(p)) draw_prim(v, p, 1), draw_prim(v, p, 2);
+-                else if (hole_split(p)) draw_prim(v, p, 3), draw_prim(v, p, 4);
+-                else draw_prim(v, p);
 +    if (use_prepared) {
 +        for (const DrawPhase& ph : phases_) {
++            if (!prepassed && ph.vis_first >= prepass_at) prepassed = true, depth_prepass();
++            if (ph.model_order) {
++                if (!prepassed) prepassed = true, depth_prepass();
++                const int d0 = stats_.draw_calls;
++                for (u32 vi = ph.vis_first; vi < ph.vis_end; ++vi) {
++                    const Visible& v = vis[vi];
++                    for (const scene::Primitive& p : v.mesh->primitives) {
++                        if (!prim_blended(p)) draw_prim(v, p);
++                        else if (prim_split(p)) draw_prim(v, p, 1), draw_prim(v, p, 2);
++                        else if (prim_hole_split(p)) draw_prim(v, p, 3), draw_prim(v, p, 4);
++                        else draw_prim(v, p);
++                    }
++                }
++                flush();
++                stats_.dc_ordered += stats_.draw_calls - d0;
++                continue;
++            }
 +            const int d0 = stats_.draw_calls;
 +            for (u32 k = ph.batch_first; k < ph.batch_first + ph.batch_count; ++k) {
 +                const BatchDraw& bd = batch_draws_[k];
@@ -5418,22 +5760,26 @@ index ce36570..f9e1b8c 100644
 +                    const BatchDraw& bd = phase_blends_[k];
 +                    const Visible& v = vis[bd.vis_idx];
 +                    draw_prim(v, v.mesh->primitives[bd.prim_idx], bd.half, bd.use_batch_ib, bd.first_index, bd.index_count);
-                 }
--    if (opt.sort_blended)
--        std::stable_sort(blended.begin(), blended.end(),
--                         [](const Visible* a, const Visible* b) { return a->dist > b->dist; });
--    for (const Visible* v : blended) draw_blended(*v);
--    flush();
++                }
 +                flush();
 +                stats_.dc_in_order_blend += stats_.draw_calls - d2;
 +                if (ph.depth_reset) reset_depth();
-+            }
-+        }
+             }
+-            continue;
+         }
+-        for (const scene::Primitive& p : v.mesh->primitives) {
+-            if (v.item->alpha < 1.0f) continue;
+-            if (!prim_blended(p)) draw_prim(v, p);
+-            else if (split(p)) draw_prim(v, p, 1);
+-            else if (hole_split(p)) draw_prim(v, p, 3);
 +        const int db0 = stats_.draw_calls;
 +        for (const BatchDraw& bd : other_blends_) {
 +            const Visible& v = vis[bd.vis_idx];
 +            draw_prim(v, v.mesh->primitives[bd.prim_idx], bd.half, bd.use_batch_ib, bd.first_index, bd.index_count);
-+        }
+         }
+-        if (v.item->in_order && (i + 1 == vis.size() || !same_run(i + 1))) {
+-            for (size_t k = run; k <= i; ++k) draw_blended(vis[k]);
+-            if (v.item->depth_reset) reset_depth();
 +        flush();
 +        stats_.dc_other_blend += stats_.draw_calls - db0;
 +    } else {
@@ -5446,7 +5792,18 @@ index ce36570..f9e1b8c 100644
 +        for (size_t i = 0; i < vis.size(); ++i) {
 +            const Visible& v = vis[i];
 +            if (i > 0 && !same_run(i)) run = i;
++            if (!prepassed && i >= prepass_at) prepassed = true, depth_prepass();
 +            if (v.item->background || !(solid || v.item->helper)) continue;
++            if (model_order(v)) {
++                if (!prepassed) prepassed = true, depth_prepass();
++                for (const scene::Primitive& p : v.mesh->primitives) {
++                    if (!prim_blended(p)) draw_prim(v, p);
++                    else if (prim_split(p)) draw_prim(v, p, 1), draw_prim(v, p, 2);
++                    else if (prim_hole_split(p)) draw_prim(v, p, 3), draw_prim(v, p, 4);
++                    else draw_prim(v, p);
++                }
++                continue;
++            }
 +            for (const scene::Primitive& p : v.mesh->primitives) {
 +                if (v.item->alpha < 1.0f) continue;
 +                if (!prim_blended(p)) draw_prim(v, p);
@@ -5457,11 +5814,11 @@ index ce36570..f9e1b8c 100644
 +                for (size_t k = run; k <= i; ++k) draw_blended(vis[k]);
 +                if (v.item->depth_reset) reset_depth();
 +            }
-+        }
+         }
 +        // The other blended primitives: model order, or back to front by mesh distance.
 +        blended_.clear();
 +        for (const Visible& v : vis)
-+            if (!v.item->background && !v.item->in_order && (solid || v.item->helper))
++            if (!v.item->background && !v.item->in_order && !model_order(v) && (solid || v.item->helper))
 +                for (const scene::Primitive& p : v.mesh->primitives)
 +                    if (prim_blended(p) || v.item->alpha < 1.0f) {
 +                        blended_.push_back(&v);
@@ -5474,8 +5831,24 @@ index ce36570..f9e1b8c 100644
 +        for (const Visible* v : blended_) draw_blended(*v);
 +        flush();
 +        stats_.dc_other_blend += stats_.draw_calls - db0;
-+    }
-     // Wireframe.
+     }
+-    // The other blended primitives: model order, or back to front by mesh distance.
+-    std::vector<const Visible*> blended;
+-    for (const Visible& v : vis)
+-        if (!v.item->background && !v.item->in_order && !model_order(v) && (solid || v.item->helper))
+-            for (const scene::Primitive& p : v.mesh->primitives)
+-                if (prim_blended(p) || v.item->alpha < 1.0f) {
+-                    blended.push_back(&v);
+-                    break;
+-                }
+-    if (opt.sort_blended)
+-        std::stable_sort(blended.begin(), blended.end(),
+-                         [](const Visible* a, const Visible* b) { return a->dist > b->dist; });
+-    for (const Visible* v : blended) draw_blended(*v);
+     // The glasses' coverage where nothing covers the picture (the frame alpha the reflections were weighed by
+     // there: what is behind shows through the glass), then the cover pass: the alpha 1 where a car on the frame
+     // alpha covers the picture (PipelineKey::cover).
+@@ -2462,9 +3278,18 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
      if (opt.wire != WireMode::Off)
          for (const Visible& v : vis) {
              if (v.item->helper || v.item->background || !v.mesh->line_count) continue;
@@ -5496,15 +5869,15 @@ index ce36570..f9e1b8c 100644
                                                     {env_tex, ctx_.sampler(true, true)}, sphere_sb};
              bind_samplers(sbs);
              fu.params[0] = -1, fu.params[1] = 1, fu.params[2] = 0, fu.params[3] = 1;
-@@ -2562,6 +3350,7 @@ SDL_GPUTexture* View3D::render_offscreen(int slot, int w, int h, const Mat4& vie
-     dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+@@ -2734,6 +3559,7 @@ SDL_GPUTexture* View3D::render_offscreen(int slot, int w, int h, const Mat4& vie
+     dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
      dt.cycle = true;
      DrawStats keep = stats_;
 +    prepare_encode(cmd, view, proj, eye, items, opt);
      SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
+     if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
      encode(cmd, pass, view, proj, eye, items, opt);
-     SDL_EndGPURenderPass(pass);
-@@ -2570,6 +3359,90 @@ SDL_GPUTexture* View3D::render_offscreen(int slot, int w, int h, const Mat4& vie
+@@ -2743,6 +3569,90 @@ SDL_GPUTexture* View3D::render_offscreen(int slot, int w, int h, const Mat4& vie
      return o.color;
  }
  
@@ -5595,23 +5968,24 @@ index ce36570..f9e1b8c 100644
  void View3D::release_cube() {
      SDL_GPUDevice* dev = ctx_.device();
      for (SDL_GPUTexture** t : {&cube_, &cube_depth_, &cube_resolve_, &cube_msaa_}) {
-@@ -2673,8 +3546,10 @@ SDL_GPUTexture* View3D::render_env_cube(const Vec3& pos, const std::vector<DrawI
-         dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-         dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+@@ -2846,9 +3756,11 @@ SDL_GPUTexture* View3D::render_env_cube(const Vec3& pos, const std::vector<DrawI
+         dt.stencil_load_op = ctx_.stencil() ? dt.load_op : SDL_GPU_LOADOP_DONT_CARE; // (the frame alpha's full bit: PipelineKey::stencil)
+         dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
          dt.cycle = true;
 +        const Mat4 fview = look_at(pos, pos + kDir[f], kUp[f]);
 +        prepare_encode(cmd, fview, proj, pos, items, o);
          SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
+         if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
 -        encode(cmd, pass, look_at(pos, pos + kDir[f], kUp[f]), proj, pos, items, o);
 +        encode(cmd, pass, fview, proj, pos, items, o);
          SDL_EndGPURenderPass(pass);
          if (resolve) { // the face into its layer (the cube cycled at the first, as above)
              SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
 diff --git a/src/render/view3d.h b/src/render/view3d.h
-index 818959c..de5e541 100644
+index 2e382b4..fb2dd8e 100644
 --- a/src/render/view3d.h
 +++ b/src/render/view3d.h
-@@ -296,6 +296,8 @@ int spin_copy_period(int cells);
+@@ -304,6 +304,8 @@ int spin_copy_period(int cells);
  struct DrawStats {
      int meshes_drawn = 0, meshes_culled = 0, draw_calls = 0;
      size_t triangles = 0;
@@ -5620,7 +5994,7 @@ index 818959c..de5e541 100644
  };
  
  // A per-item light set for the GT3 lighting (GT3 point-light courses light each car with
-@@ -457,6 +459,8 @@ public:
+@@ -486,6 +488,8 @@ public:
          draw(renderer, rect, camera.view(), camera.projection(rect.w / std::max(rect.h, 1.0f)), camera.eye(), items,
               options);
      }
@@ -5629,7 +6003,7 @@ index 818959c..de5e541 100644
  
      // Renders straight into `target` (`w` x `h`, the context's colour format: a VR eye's canvas),
      // the multisampled picture resolved into it; no composite pass. False on failure.
-@@ -474,6 +478,9 @@ public:
+@@ -503,6 +507,9 @@ public:
      // own depth) and returns it for sampling (DrawItem::texture); null on failure.
      SDL_GPUTexture* render_offscreen(int slot, int w, int h, const Mat4& view, const Mat4& proj, const Vec3& eye,
                                       const std::vector<DrawItem>& items, const DrawOptions& options);
@@ -5639,7 +6013,7 @@ index 818959c..de5e541 100644
  
      // Physical size of the last picture (the part of the target drawn), for stats overlays.
      int pixel_width() const { return used_w_; }
-@@ -518,6 +525,67 @@ private:
+@@ -547,6 +554,69 @@ private:
      // (DrawItem::spin_mask_shape), as their filter's mask (PipelineKey::spin_mask, for spin_resolve).
      // The other passes leave the shapes out.
      enum class Items : u8 { All, Early, Late, SpinMask };
@@ -5652,6 +6026,7 @@ index 818959c..de5e541 100644
 +        bool identity_world = false;
 +        bool rigid_world = false;
 +        bool within_far = false;
++        bool prepass = false;      // its opaque passes go into the depth pre-pass (DrawItem::depth_prepass)
 +    };
 +    struct BatchDraw {
 +        u32 vis_idx = 0;
@@ -5665,7 +6040,7 @@ index 818959c..de5e541 100644
 +        u32 vis_idx = 0;
 +        u32 prim_idx = 0;
 +        u32 state_id = 0;
-+        u32 pipe_packed = 0;
++        u64 pipe_packed = 0;
 +        const GpuModel* model = nullptr;
 +        u64 world_id = 0;
 +        u32 seq = 0;
@@ -5680,12 +6055,13 @@ index 818959c..de5e541 100644
 +        u32 vis_first = 0, vis_end = 0;
 +        bool in_order = false;
 +        bool depth_reset = false;
++        bool model_order = false;
 +    };
 +    struct OpaqueSortKey {
 +        u32 vis_idx = 0;
 +        u32 prim_idx = 0;
 +        u32 state_id = 0;
-+        u32 pipe_packed = 0;
++        u64 pipe_packed = 0;
 +        int tex_index = -1;
 +        u8 order_bucket = 0;
 +        const GpuModel* model = nullptr;
@@ -5707,7 +6083,7 @@ index 818959c..de5e541 100644
      void encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Mat4& view, const Mat4& proj, const Vec3& eye,
                  const std::vector<DrawItem>& items, const DrawOptions& options, Items which = Items::All);
      // --- The passes after the scene (presentation §L6): DrawOptions::haze, late items, overlay,
-@@ -672,12 +740,24 @@ private:
+@@ -701,12 +771,24 @@ private:
      // display field (640 x 224, as wide as the picture at its spacing) for the haze lenses, which
      // displace that picture and keep this one's finer detail (encode_screen).
      DofLevel haze_low_;
@@ -5734,10 +6110,10 @@ index 818959c..de5e541 100644
      // Multisampled colour, shared by the six faces (each cleared): every face resolves into the
      // 2D cube_resolve_ and is copied into its cube_ layer from there. (Resolving straight into a
 diff --git a/src/scene/model.h b/src/scene/model.h
-index a61779c..bc2576c 100644
+index 5d53872..d5f4607 100644
 --- a/src/scene/model.h
 +++ b/src/scene/model.h
-@@ -159,6 +159,7 @@ struct Texture {
+@@ -170,6 +170,7 @@ struct Texture {
      Texels rgba; // RGBA8 row-major (copies share the texels: scene/texels.h)
      bool clamp_u = false, clamp_v = false;
      bool no_mips = false; // sampled from the full-size image only (GS MXL 0): tyres, car bodies
@@ -5745,3 +6121,158 @@ index a61779c..bc2576c 100644
      // The game samples it point-filtered (its Tex1 record's TEX1: MMAG NEAREST): no texel's colour
      // spreads into its neighbours there (gtm1 cut-out copies rely on it). Texture pack pictures: false.
      bool nearest = false;
+diff --git a/src/vfs/vfs.cpp b/src/vfs/vfs.cpp
+index 7dbee0b..6104ad8 100644
+--- a/src/vfs/vfs.cpp
++++ b/src/vfs/vfs.cpp
+@@ -7,6 +7,7 @@
+ #include "platform/ios_files.h"
+ 
+ #include <SDL3/SDL_filesystem.h>
++#include <SDL3/SDL_iostream.h>
+ 
+ #include <algorithm>
+ #include <cstring>
+@@ -59,6 +60,49 @@ void collect_files(const std::string& root, const std::string& rel, std::vector<
+     }
+ }
+ 
++std::vector<std::pair<std::string, std::string>> read_gt4tpk_index(const std::string& pack_path) {
++    std::vector<std::pair<std::string, std::string>> out;
++    SDL_IOStream* io = SDL_IOFromFile(pack_path.c_str(), "rb");
++    if (!io) return out;
++    u8 hdr[16]{};
++    if (SDL_ReadIO(io, hdr, 16) != 16 || std::memcmp(hdr, "GT4T", 4) != 0) {
++        SDL_CloseIO(io);
++        return out;
++    }
++    const u32 ver = rd32(hdr, 4);
++    const u32 count = rd32(hdr, 8);
++    const u32 idx_bytes = rd32(hdr, 12);
++    if (ver != 1 || count == 0 || idx_bytes == 0 || idx_bytes > (64u << 20)) {
++        SDL_CloseIO(io);
++        return out;
++    }
++    Bytes idx(idx_bytes);
++    size_t got = 0;
++    while (got < idx.size()) {
++        const size_t n = SDL_ReadIO(io, idx.data() + got, idx.size() - got);
++        if (n == 0) break;
++        got += n;
++    }
++    SDL_CloseIO(io);
++    if (got != idx.size()) return out;
++    out.reserve(count);
++    size_t pos = 0;
++    for (u32 i = 0; i < count; ++i) {
++        if (pos + 2 > idx.size()) break;
++        const u16 nlen = rd16(idx, pos);
++        pos += 2;
++        if (pos + nlen + 12 > idx.size()) break;
++        std::string name(reinterpret_cast<const char*>(idx.data() + pos), nlen);
++        pos += nlen;
++        const u64 off = rd64(idx, pos);
++        pos += 8;
++        const u32 sz = rd32(idx, pos);
++        pos += 4;
++        out.emplace_back(std::move(name), pack_path + "#" + std::to_string(off) + ":" + std::to_string(sz));
++    }
++    return out;
++}
++
+ } // namespace
+ 
+ bool mod_for_disc(const std::vector<std::string>& discs, std::string_view key, std::string_view serial) {
+@@ -75,10 +119,11 @@ bool mod_for_disc(const std::vector<std::string>& discs, std::string_view key, s
+     return !any_listed || listed;
+ }
+ 
+-void Vfs::scan_mods(const std::string& mods_dir, const IniDocument* config) {
+-    mods_.clear();
++void Vfs::scan_mods(const std::string& mods_dir, const IniDocument* config, bool append) {
++    if (!append) mods_.clear();
+     const std::string key = disc_key(), section = mods_section(), serial = base_ ? base_->serial() : std::string();
+     for (const std::string& id : list_host_dir(mods_dir)) {
++        if (append && std::any_of(mods_.begin(), mods_.end(), [&](const ModInfo& m) { return m.id == id; })) continue;
+         std::string root = mods_dir + "/" + id;
+         if (!host_is_directory(root)) continue;
+         ModInfo mod;
+@@ -131,7 +176,13 @@ void Vfs::scan_mods(const std::string& mods_dir, const IniDocument* config) {
+         for (const std::string& name : list_host_dir(root + "/wheels"))
+             if (name.size() > 4 && to_lower(name.substr(name.size() - 4)) == ".ini") mod.wheels.push_back(root + "/wheels/" + name);
+         mod.textures = texture_pack::pictures_in(root + "/textures");
+-        mod.pcsx2_pictures = texture_pack::pcsx2_pictures_in(mod.pcsx2_folder);
++        const std::string tpk = root + "/replacements.gt4tpk";
++        if (host_path_exists(tpk)) {
++            mod.pcsx2_pictures = read_gt4tpk_index(tpk);
++            mod.pcsx2_folder = tpk;
++        } else {
++            mod.pcsx2_pictures = texture_pack::pcsx2_pictures_in(mod.pcsx2_folder);
++        }
+         LOG_INFO("Mod '%s' (%s): %zu files, %zu cars, %zu events, %zu wheels, %zu textures, priority %d, %s",
+                  mod.name.c_str(), mod.id.c_str(), mod.files.size(), mod.cars.size(), mod.events.size(),
+                  mod.wheels.size(), mod.texture_count(), mod.priority,
+@@ -357,4 +408,47 @@ std::string course_file_path(const Vfs& vfs, std::string_view label) {
+     return {};
+ }
+ 
++std::vector<std::pair<std::string, std::string>> read_gt4tpk_index(const std::string& pack_path) {
++    std::vector<std::pair<std::string, std::string>> out;
++    SDL_IOStream* io = SDL_IOFromFile(pack_path.c_str(), "rb");
++    if (!io) return out;
++    u8 hdr[16]{};
++    if (SDL_ReadIO(io, hdr, 16) != 16 || std::memcmp(hdr, "GT4T", 4) != 0) {
++        SDL_CloseIO(io);
++        return out;
++    }
++    const u32 ver = rd32(hdr, 4);
++    const u32 count = rd32(hdr, 8);
++    const u32 idx_bytes = rd32(hdr, 12);
++    if (ver != 1 || count == 0 || idx_bytes == 0 || idx_bytes > (64u << 20)) {
++        SDL_CloseIO(io);
++        return out;
++    }
++    Bytes idx(idx_bytes);
++    size_t got = 0;
++    while (got < idx.size()) {
++        const size_t n = SDL_ReadIO(io, idx.data() + got, idx.size() - got);
++        if (n == 0) break;
++        got += n;
++    }
++    SDL_CloseIO(io);
++    if (got != idx.size()) return out;
++    out.reserve(count);
++    size_t pos = 0;
++    for (u32 i = 0; i < count; ++i) {
++        if (pos + 2 > idx.size()) break;
++        const u16 nlen = rd16(idx, pos);
++        pos += 2;
++        if (pos + nlen + 12 > idx.size()) break;
++        std::string name(reinterpret_cast<const char*>(idx.data() + pos), nlen);
++        pos += nlen;
++        const u64 off = rd64(idx, pos);
++        pos += 8;
++        const u32 sz = rd32(idx, pos);
++        pos += 4;
++        out.emplace_back(std::move(name), pack_path + "#" + std::to_string(off) + ":" + std::to_string(sz));
++    }
++    return out;
++}
++
+ } // namespace gt3r
+diff --git a/src/vfs/vfs.h b/src/vfs/vfs.h
+index 0bf2cad..c328d0f 100644
+--- a/src/vfs/vfs.h
++++ b/src/vfs/vfs.h
+@@ -73,8 +73,9 @@ public:
+     void set_wheel_dirs(WheelDirs dirs);
+ 
+     // Scans `mods_dir` for mods; the player's choices come from `config`: [mods.<disc key>] for
+-    // this disc, else [mods] (the choices before discs had their own).
+-    void scan_mods(const std::string& mods_dir, const IniDocument* config);
++    // this disc, else [mods] (the choices before discs had their own). When `append` is true,
++    // keeps previously scanned mods and skips duplicate ids (so SD overrides built-in RomFS).
++    void scan_mods(const std::string& mods_dir, const IniDocument* config, bool append = false);
+     const std::vector<ModInfo>& mods() const { return mods_; }
+     void set_mod_enabled(const std::string& id, bool enabled);
+ 

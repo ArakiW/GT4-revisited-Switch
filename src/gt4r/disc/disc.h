@@ -78,11 +78,16 @@ public:
     std::vector<gt3r::Iso9660*> file_systems() const;
     std::optional<std::pair<gt3r::Iso9660*, gt3r::Iso9660::Entry>> find_file(const std::string& path) const;
 
+    // Reads only the display description from a repacked `.gt4d` header, without opening the pool.
+    static std::optional<std::string> peek_packed_description(const std::string& path);
+
 private:
     Disc() = default;
     static std::unique_ptr<Disc> open_image(const std::string& path, std::string& problem);
+    static std::unique_ptr<Disc> open_packed_disc(gt3r::Reader& hdr_file, const std::string& path);
     std::unique_ptr<gt3r::Reader> file_;
     std::vector<std::unique_ptr<gt3r::Iso9660>> layers_;
+    Bytes packed_program_;
     std::unique_ptr<ArchiveImage> image_;
     std::unique_ptr<gt3r::Volume> volume_;
     std::vector<VolumeInfo> volumes_;

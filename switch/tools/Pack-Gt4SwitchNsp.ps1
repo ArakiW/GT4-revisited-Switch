@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Package GT4 Revisited (Nintendo Switch) as an installable 3-NCA CFW NSP.
 
@@ -17,8 +17,10 @@ param(
     [string]$Out = 'D:\gt4-disc\GT4-revisited-switch\gt4-switch\build\gt4r-switch\gt4r.nsp',
     [string]$ElfPath = 'D:\gt4-disc\GT4-revisited-switch\gt4-switch\build\gt4r-switch\gt4r',
     [string]$NspAssetDir = 'D:\gt4-disc\GT4-revisited-switch\gt4-switch\nsp',
+    [string]$RomfsDir = '',
+    [string]$StageRoot = 'D:\gt4-disc\GT4-revisited-switch\gt4-switch\build\nsp-stage',
     [string]$SdkRoot = 'E:\AI\Nintendo SDK 18.3(1).1\installed-sdk-18.3.1\NintendoSDK',
-    [string]$Packer = 'E:\AI\AC-SWITCH\analysis\nsp_sdk_20261012\implementer\cfw_packer_cnmt_digest_fork\source\hacbrewpack',
+    [string]$Packer = 'D:\gt4-disc\GT4-revisited-switch\gt4-switch\tools\hacbrewpack-win\hacbrewpack.exe',
     [string]$Keyset = '',
     [string]$WslDistro = ''
 )
@@ -40,7 +42,7 @@ if ($Keyset -eq '') {
 $iconPath = Join-Path $NspAssetDir 'icon.bmp'
 $nmetaSource = Join-Path $NspAssetDir 'gt4r.nmeta'
 $npdmJson = Join-Path $NspAssetDir 'gt4r-cfw-npdm.json'
-$romfsDir = Join-Path $NspAssetDir 'romfs'
+$romfsDir = if ($RomfsDir -ne '') { $RomfsDir } else { Join-Path $NspAssetDir 'romfs' }
 
 $toolCandidates = @(
     'E:\AI\GT4\dkp\opt\devkitpro\tools\bin',
@@ -68,7 +70,7 @@ if (-not (Test-Path -LiteralPath $romfsDir -PathType Container)) {
     throw ("RomFS directory missing: {0}" -f $romfsDir)
 }
 
-$stage = Join-Path ([System.IO.Path]::GetTempPath()) 'gt4r-nsp-stage'
+$stage = $StageRoot
 if (Test-Path -LiteralPath $stage) {
     Remove-Item -LiteralPath $stage -Recurse -Force
 }
@@ -221,63 +223,95 @@ function Convert-ToWslPath([string]$windowsPath) {
     return '/mnt/' + $full.Substring(0, 1).ToLower() + '/' + $full.Substring(3).Replace('\', '/')
 }
 
-$savedProxy = @{}
-foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy')) {
-    $savedProxy[$name] = [Environment]::GetEnvironmentVariable($name)
-    [Environment]::SetEnvironmentVariable($name, $null)
-}
-$stderrFile = Join-Path ([System.IO.Path]::GetTempPath()) ('gt4r-nsp-pack-{0}.err' -f [guid]::NewGuid().ToString('N'))
+$isNativeExe = $Packer.ToLowerInvariant().EndsWith('.exe')
 $packerExit = -1
-try {
+if ($isNativeExe) {
+    Write-Host ('Running native Windows 64-bit hacbrewpack on RomFS: {0}' -f $romfsDir)
     $prevPref2 = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $resolvedDistro = $WslDistro
-        if ($resolvedDistro -eq '') {
-            $candidates = [System.Collections.Generic.List[string]]::new()
-            $candidates.Add('Ubuntu')
-            $rawDistros = & wsl -l -q 2>$null
-            if ($LASTEXITCODE -eq 0 -and $rawDistros) {
-                foreach ($line in $rawDistros) {
-                    $clean = ($line -replace "`0", '').Trim()
-                    if ($clean -and -not $candidates.Contains($clean)) { $candidates.Add($clean) }
-                }
-            }
-            foreach ($cand in $candidates) {
-                & wsl -d $cand --exec /bin/true 1>$null 2>$stderrFile
-                if ($LASTEXITCODE -eq 0) { $resolvedDistro = $cand; break }
-            }
-            if ($resolvedDistro -eq '') { throw 'No runnable WSL distro found' }
-        }
-
-        $argv = @(
-            '-d', $resolvedDistro,
-            '--cd', (Convert-ToWslPath $cfw),
-            '--exec', (Convert-ToWslPath $Packer),
-            '--keyset', (Convert-ToWslPath $Keyset),
+        $nativeArgs = @(
+            '--keyset', $Keyset,
             '--keygeneration', '1',
-            '--tempdir', (Convert-ToWslPath (Join-Path $cfw 'temp')),
-            '--ncadir', (Convert-ToWslPath (Join-Path $cfw 'nca')),
-            '--nspdir', (Convert-ToWslPath (Join-Path $cfw 'nsp')),
-            '--backupdir', (Convert-ToWslPath (Join-Path $cfw 'backup')),
-            '--exefsdir', (Convert-ToWslPath (Join-Path $cfw 'exefs')),
-            '--romfsdir', (Convert-ToWslPath $romfsDir),
-            '--controldir', (Convert-ToWslPath (Join-Path $cfw 'control')),
+            '--tempdir', (Join-Path $cfw 'temp'),
+            '--ncadir', (Join-Path $cfw 'nca'),
+            '--nspdir', (Join-Path $cfw 'nsp'),
+            '--backupdir', (Join-Path $cfw 'backup'),
+            '--exefsdir', (Join-Path $cfw 'exefs'),
+            '--romfsdir', $romfsDir,
+            '--controldir', (Join-Path $cfw 'control'),
             '--nosignncasig2', '--nopatchnacplogo', '--nologo', '--keepncadir'
         )
-        & wsl @argv 1>$null 2>$stderrFile
-        $packerExit = $LASTEXITCODE
+        Push-Location $cfw
+        try {
+            & $Packer @nativeArgs
+            $packerExit = $LASTEXITCODE
+        }
+        finally {
+            Pop-Location
+        }
     }
     finally {
         $ErrorActionPreference = $prevPref2
     }
-}
-finally {
-    foreach ($name in $savedProxy.Keys) {
-        [Environment]::SetEnvironmentVariable($name, $savedProxy[$name])
+} else {
+    $savedProxy = @{}
+    foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy')) {
+        $savedProxy[$name] = [Environment]::GetEnvironmentVariable($name)
+        [Environment]::SetEnvironmentVariable($name, $null)
     }
-    if (Test-Path -LiteralPath $stderrFile) {
-        Remove-Item -LiteralPath $stderrFile -Force -ErrorAction SilentlyContinue
+    $stderrFile = Join-Path ([System.IO.Path]::GetTempPath()) ('gt4r-nsp-pack-{0}.err' -f [guid]::NewGuid().ToString('N'))
+    try {
+        $prevPref2 = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $resolvedDistro = $WslDistro
+            if ($resolvedDistro -eq '') {
+                $candidates = [System.Collections.Generic.List[string]]::new()
+                $candidates.Add('Ubuntu')
+                $rawDistros = & wsl -l -q 2>$null
+                if ($LASTEXITCODE -eq 0 -and $rawDistros) {
+                    foreach ($line in $rawDistros) {
+                        $clean = ($line -replace "`0", '').Trim()
+                        if ($clean -and -not $candidates.Contains($clean)) { $candidates.Add($clean) }
+                    }
+                }
+                foreach ($cand in $candidates) {
+                    & wsl -d $cand --exec /bin/true 1>$null 2>$stderrFile
+                    if ($LASTEXITCODE -eq 0) { $resolvedDistro = $cand; break }
+                }
+                if ($resolvedDistro -eq '') { throw 'No runnable WSL distro found' }
+            }
+
+            $argv = @(
+                '-d', $resolvedDistro,
+                '--cd', (Convert-ToWslPath $cfw),
+                '--exec', (Convert-ToWslPath $Packer),
+                '--keyset', (Convert-ToWslPath $Keyset),
+                '--keygeneration', '1',
+                '--tempdir', (Convert-ToWslPath (Join-Path $cfw 'temp')),
+                '--ncadir', (Convert-ToWslPath (Join-Path $cfw 'nca')),
+                '--nspdir', (Convert-ToWslPath (Join-Path $cfw 'nsp')),
+                '--backupdir', (Convert-ToWslPath (Join-Path $cfw 'backup')),
+                '--exefsdir', (Convert-ToWslPath (Join-Path $cfw 'exefs')),
+                '--romfsdir', (Convert-ToWslPath $romfsDir),
+                '--controldir', (Convert-ToWslPath (Join-Path $cfw 'control')),
+                '--nosignncasig2', '--nopatchnacplogo', '--nologo', '--keepncadir'
+            )
+            & wsl @argv 1>$null 2>$stderrFile
+            $packerExit = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $prevPref2
+        }
+    }
+    finally {
+        foreach ($name in $savedProxy.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $savedProxy[$name])
+        }
+        if (Test-Path -LiteralPath $stderrFile) {
+            Remove-Item -LiteralPath $stderrFile -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 if ($packerExit -ne 0) { throw ("hacbrewpack failed with exit {0}" -f $packerExit) }
@@ -285,23 +319,30 @@ if ($packerExit -ne 0) { throw ("hacbrewpack failed with exit {0}" -f $packerExi
 $built = Get-ChildItem -LiteralPath (Join-Path $cfw 'nsp') -Filter '*.nsp' | Select-Object -First 1
 if (-not $built) { throw 'hacbrewpack produced no NSP' }
 
-# Validate PFS0 container has 3 NCAs including 1 *.cnmt.nca
-$bytes = [System.IO.File]::ReadAllBytes($built.FullName)
-if ($bytes.Length -lt 0x40 -or [System.Text.Encoding]::ASCII.GetString($bytes, 0, 4) -ne 'PFS0') {
+# Validate PFS0 container header (streaming read — supports > 2 GiB / > 4 GiB NSPs cleanly!)
+$hdrBuf = New-Object byte[] 4096
+$fsIn = [System.IO.File]::OpenRead($built.FullName)
+try {
+    $hdrRead = $fsIn.Read($hdrBuf, 0, $hdrBuf.Length)
+}
+finally {
+    $fsIn.Dispose()
+}
+if ($hdrRead -lt 0x40 -or [System.Text.Encoding]::ASCII.GetString($hdrBuf, 0, 4) -ne 'PFS0') {
     throw 'Output is not a valid PFS0 container'
 }
-$count = [System.BitConverter]::ToUInt32($bytes, 4)
+$count = [System.BitConverter]::ToUInt32($hdrBuf, 4)
 $table = 0x10
 $stringBase = $table + ($count * 0x18)
 $names = @()
 $sizes = @()
 for ($i = 0; $i -lt $count; $i++) {
     $base = $table + ($i * 0x18)
-    $strOff = [System.BitConverter]::ToUInt32($bytes, $base + 0x10)
+    $strOff = [System.BitConverter]::ToUInt32($hdrBuf, $base + 0x10)
     $end = $stringBase + [int]$strOff
-    while ($end -lt $bytes.Length -and $bytes[$end] -ne 0) { $end++ }
-    $names += [System.Text.Encoding]::UTF8.GetString($bytes, $stringBase + [int]$strOff, $end - ($stringBase + [int]$strOff))
-    $sizes += [long][System.BitConverter]::ToUInt64($bytes, $base + 0x08)
+    while ($end -lt $hdrRead -and $hdrBuf[$end] -ne 0) { $end++ }
+    $names += [System.Text.Encoding]::UTF8.GetString($hdrBuf, $stringBase + [int]$strOff, $end - ($stringBase + [int]$strOff))
+    $sizes += [long][System.BitConverter]::ToUInt64($hdrBuf, $base + 0x08)
 }
 $metaNcas = @($names | Where-Object { $_ -like '*.cnmt.nca' })
 if ($count -ne 3 -or $metaNcas.Count -ne 1) {
@@ -310,7 +351,8 @@ if ($count -ne 3 -or $metaNcas.Count -ne 1) {
 
 $outParent = Split-Path -Parent $Out
 if (-not (Test-Path -LiteralPath $outParent)) { New-Item -ItemType Directory -Force -Path $outParent | Out-Null }
-Copy-Item -LiteralPath $built.FullName -Destination $Out -Force
+if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Force }
+Move-Item -LiteralPath $built.FullName -Destination $Out
 
 Write-Host ('SUCCESS: Built installable NSP -> {0} ({1:N0} bytes)' -f $Out, (Get-Item -LiteralPath $Out).Length)
 for ($i = 0; $i -lt $count; $i++) {

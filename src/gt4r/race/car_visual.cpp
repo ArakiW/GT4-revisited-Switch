@@ -118,7 +118,7 @@ ProgramWalk walk_program(ByteSpan b) {
                 pc = a + 17;
             } else if (op == 0x08) {
                 if (a >= b.size()) break;
-                pc = size_t(s64(a) + std::int8_t(b[a]));
+                pc = a + size_t(b[a]);
             } else if (op == 0x09) {
                 if (a + 2 > b.size()) break;
                 pc = rel(a);
@@ -1261,7 +1261,6 @@ size_t CarVisual::triangles(const CarState& s, int lod, int copies, float step) 
         else add(wheels_[w][turning && wheels_[w][1] ? 1 : 0].get(), std::min(lod, kWheelLevels - 1));
     }
     return n;
->>>>>>> v0.2.1
 }
 
 void CarVisual::add_items(std::vector<render::DrawItem>& items, const CarState& s, const render::Vec3& eye, float step, const LodView* view, bool wheels,

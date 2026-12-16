@@ -8,6 +8,7 @@
 
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace gt4r::settings {
@@ -100,6 +101,12 @@ Pcsx2Conversion convert_pcsx2_pack(const std::vector<std::string>& paths, const 
 
 bool squeezed_for_16_9(const std::vector<std::pair<std::string, std::string>>& pictures) {
     size_t sized = 0, squeezed = 0;
+    std::string open_pack;
+    SDL_IOStream* pack_io = nullptr;
+    auto close_pack = [&] {
+        if (pack_io) SDL_CloseIO(pack_io), pack_io = nullptr;
+        open_pack.clear();
+    };
     for (const auto& [name, path] : pictures) {
         // "<texels>[-<palette>]-r<w>x<h>-<format>": the disc's texture size.
         unsigned w = 0, h = 0;
@@ -107,10 +114,27 @@ bool squeezed_for_16_9(const std::vector<std::pair<std::string, std::string>>& p
             if (std::sscanf(name.c_str() + at, "-r%ux%u-", &w, &h) == 2) break;
         if (!w || !h) continue;
         u8 head[24];
-        SDL_IOStream* f = SDL_IOFromFile(path.c_str(), "rb");
-        if (!f) continue;
-        const bool read = SDL_ReadIO(f, head, sizeof head) == sizeof head;
-        SDL_CloseIO(f);
+        bool read = false;
+        if (const size_t sep = path.find(".gt4tpk#"); sep != std::string::npos) {
+            const size_t hash = sep + 7;
+            const size_t colon = path.find(':', hash + 1);
+            if (colon != std::string::npos) {
+                const std::string pfile = path.substr(0, hash);
+                const Sint64 off = static_cast<Sint64>(std::strtoull(path.c_str() + hash + 1, nullptr, 10));
+                if (pfile != open_pack) {
+                    close_pack();
+                    pack_io = SDL_IOFromFile(pfile.c_str(), "rb");
+                    if (pack_io) open_pack = pfile;
+                }
+                if (pack_io && SDL_SeekIO(pack_io, off, SDL_IO_SEEK_SET) >= 0)
+                    read = SDL_ReadIO(pack_io, head, sizeof head) == sizeof head;
+            }
+        } else {
+            SDL_IOStream* f = SDL_IOFromFile(path.c_str(), "rb");
+            if (!f) continue;
+            read = SDL_ReadIO(f, head, sizeof head) == sizeof head;
+            SDL_CloseIO(f);
+        }
         if (!read || std::memcmp(head + 12, "IHDR", 4) != 0) continue;
         const auto be = [&](int at) { return u32(head[at]) << 24 | u32(head[at + 1]) << 16 | u32(head[at + 2]) << 8 | u32(head[at + 3]); };
         const double pw = be(16), ph = be(20);
@@ -119,6 +143,7 @@ bool squeezed_for_16_9(const std::vector<std::pair<std::string, std::string>>& p
         const double r = (pw / w) / (ph / h);
         if (r > 1.2 && r < 1.45) ++squeezed;
     }
+    close_pack();
     return squeezed >= 20 && squeezed * 10 >= sized;
 }
 

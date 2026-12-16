@@ -249,7 +249,7 @@ private:
                 items_.push_back({tr("Event creator", "赛事编辑器", "賽事編輯器", "イベント作成"), "",
                                   tr("Make your own Gran Turismo mode events: courses, opponents, prizes and a picture for each.",
                                      "自定义创建 GT 生涯赛事：自由设定赛道、对手、奖金奖车与赛事封面。",
-                                     "自訂建立 GT 生涯賽事：自由設定賽道、對手、獎金獎車與賽事封面。",
+                                     "自訂建立 GT 生涯賽事：自由設定賽道、對手、賞金賞車與賽事封面。",
                                      "GTモードの独自イベントを作成します：コース、ライバル、賞金・賞品車、サムネイルを設定。"),
                                   30});
             if (net::online_disc(app.disc()->info()))

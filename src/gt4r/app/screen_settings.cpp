@@ -158,7 +158,7 @@ public:
 
     void render(App& app, Ui& ui) override {
         if (naming_ && keys_.is_open()) {
-            page_header(app, ui, tr("SETTINGS", "系统设置", "系統設定", "設定"), tr("The camera's name", "视角名称", "視角名稱", "カメラ名"));
+            page_header(app, ui, tr("SETTINGS", "系统设置", "系統設定", "設定"), tr("The camera's name", "视角名称", "視角名字", "カメラ名"));
             return keys_.draw(ui, typed_text_);
         }
         page_header(app, ui, tr("SETTINGS", "系统设置", "系統設定", "設定"), "GT4 Revisited " GT4R_VERSION);
@@ -179,7 +179,7 @@ public:
         if (page_ == kMods && mod_.empty() && app.vfs() && app.vfs()->mods().empty())
             ui.text(30, 150, tr("No mods are installed.", "尚未安装任何 Mod / 画质包。", "尚未安裝任何 Mod / 畫質包。", "Mod はインストールされていません。"), colors::kDim);
         rows_.render(ui, {20, 48, 600, 17 * 16 + 1}, !on_tabs_);
-        if (naming_) ui.text(24, 327, Ui::elide(std::string(tr("Type its name, then Enter: ", "输入名称后按回车：", "輸入名稱後按 Enter：", "名前を入力してEnter：")) + typed_text_ + "_", 590), colors::kAccent);
+        if (naming_) ui.text(24, 327, Ui::elide(std::string(tr("Type its name, then Enter: ", "输入名称后按回车：", "輸入名字後按 Enter：", "名前を入力してEnter：")) + typed_text_ + "_", 590), colors::kAccent);
         else if (!message_.empty()) ui.text(24, 327, Ui::elide(message_, 590), message_bad_ ? colors::kBad : colors::kGood);
         std::string hint = on_tabs_ ? std::string(tr("{Left/Right}: page", "{Left/Right}: 切换分页", "{Left/Right}: 切換分頁", "{Left/Right}: ページ切替")) : rows_.hint();
         hint += (hint.empty() ? "" : "  ") + std::string(on_tabs_ ? "" : tr("{L1} {R1}: page  ", "{L1} {R1}: 切换分页  ", "{L1} {R1}: 切換分頁  ", "{L1} {R1}: ページ切替  "))
@@ -397,7 +397,7 @@ private:
         });
         rows_.choice(tr("Sounds behind you", "后方声场", "後方聲場", "後方サウンド"),
                      {tr("Plain stereo", "普通立体声", "一般立體聲", "ステレオ"), tr("Surround decoder", "环绕声解码", "環繞聲解碼", "サラウンド")}, s.rear_cue, [set](size_t i) { set([&](auto& n) { n.rear_cue = i == 1; }); });
-        rows_.choice(tr("Sample interpolation", "音频采样插值", "音訊取樣插值", "サンプル補間"),
+        rows_.choice(tr("Sample interpolation", "音频采样插值", "音訊插值模式", "サンプル補間"),
                      {tr("PS2 (Gaussian)", "PS2 高斯插值", "PS2 高斯插值", "PS2（ガウシアン）"),
                       tr("Cubic", "三次插值", "三次插值", "キュービック"),
                       tr("Sinc (clearest, more CPU)", "Sinc（最清晰，耗CPU）", "Sinc（最清晰，耗CPU）", "Sinc（高音質・高負荷）")},
@@ -822,23 +822,39 @@ private:
             for (const std::string& line : Ui::wrap(app.last_error(), 560)) rows_.info(line, "");
         }
         if (!discs_.empty())
-            rows_.heading(tr("Available & recent discs (any .iso / .chd / FAT32 split in data folder)",
-                             "可用与最近打开的光盘（自动扫描目录内全部 .iso / .chd / 分卷，支持繁中序章等任意文件名）",
-                             "可用與最近開啟的光碟（自動掃描目錄內全部 .iso / .chd / 分卷，支援繁中序章等任意檔名）",
-                             "利用可能・最近開いたディスク（フォルダ内の全 .iso / .chd / 分割ISO を自動検出）"));
+            rows_.heading(tr("Available & recent discs (built-in NSP RomFS + SD folder .iso / .chd)",
+                             "内置与可用光盘（已内置于大 NSP，亦支持读取 SD 目录额外 .iso / .chd）",
+                             "內建與可用光碟（已內建於大 NSP，亦支援讀取 SD 目錄額外 .iso / .chd）",
+                             "内蔵・利用可能なディスク（NSP内蔵 + SDフォルダ内の .iso / .chd）"));
         for (const Known& k : discs_) {
             const bool open = !current.empty() && gt3r::platform::same_disc_path(k.path, current);
-            const std::string what = k.record
-                                         ? k.record->description + (k.record->modified ? tr(", modified", "（已修改）", "（已修改）", "（改変）") : "")
-                                         : std::string(tr("found in folder", "目录内发现（点击加载）", "目錄內發現（點擊載入）", "フォルダ内で検出"));
-            PageRow& r = rows_.action(gt3r::platform::disc_file_name(k.path),
+            const bool builtin = k.path.rfind("romfs:/", 0) == 0;
+            std::string label = gt3r::platform::disc_file_name(k.path);
+            std::string what;
+            if (label == "01_GT4_CN.gt4d") {
+                label = tr("GT4 (China, Simplified Chinese)", "跑车浪漫旅 4（简中原版）", "跑車浪漫旅 4（簡中原版）", "GT4（中国語・簡体字版）");
+                what = tr("Built-in NSP  SCCS-60002", "内置 · 原版完整内容", "內建 · 原版完整內容", "内蔵 · オリジナル本編");
+            } else if (label == "02_GT4_SpecII_PSP.gt4d") {
+                label = tr("GT4 Spec II (SC/TC + PSP Cars MOD)", "GT4 Spec II（繁简中文+PSP车辆MOD）", "GT4 Spec II（繁簡中文+PSP車輛MOD）", "GT4 Spec II（中文+PSP車種MOD）");
+                what = tr("Built-in NSP  SCUS-97436", "内置 · 繁中(US)/简中(FR)", "內建 · 繁中(US)/簡中(FR)", "内蔵 · Spec II + PSP車MOD");
+            } else if (label == "03_GT4_Prologue_CN.gt4d") {
+                label = tr("GT4 Prologue (CN Voice Tutorial)", "跑车浪漫旅 4 序章（中文配音教程）", "跑車浪漫旅 4 序章（中文配音教程）", "GT4 プロローグ（中国語音声）");
+                what = tr("Built-in NSP  SCAJ-20066", "内置 · 中文语音驾驶学院", "內建 · 中文語音駕駛學院", "内蔵 · 中国語ナレーション");
+            } else if (k.record) {
+                what = k.record->description + (k.record->modified ? tr(", modified", "（已修改）", "（已修改）", "（改変）") : "");
+            } else if (auto desc = Disc::peek_packed_description(k.path)) {
+                what = *desc;
+            } else {
+                what = tr("found in folder", "目录内发现（点击加载）", "目錄內發現（點擊載入）", "フォルダ内で検出");
+            }
+            PageRow& r = rows_.action(label,
                                       open ? tr("in use", "使用中", "使用中", "使用中") : !k.there ? tr("not found", "未找到文件", "找不到檔案", "見つかりません") : what,
                                       open || !k.there ? "" : tr("open", "打开切换", "開啟切換", "開く"),
                                       [a, open, k] {
                                           if (!open && k.there) a->request_disc(k.path);
                                       });
             r.bad = !k.there;
-            if (!k.from_folder)
+            if (!k.from_folder && !builtin)
                 r.other = [this, a, path = k.path] { a->forget_disc(path), discs_known_ = false; }, r.other_hint = tr("off the list", "移出列表", "移出列表", "一覧から削除");
         }
         save_rows(app);
@@ -1053,7 +1069,8 @@ private:
                     r.enabled = true;
                     if (!m.for_disc) r.change = nullptr;
                     r.press = [this, id = m.id] { mod_ = id, message_.clear(), list_row_ = rows_.selected, list_first_ = rows_.scroll.first, rows_.selected = 0, rows_.scroll.first = 0; }, r.press_hint = "open";
-                    r.other = [this, a, id = m.id] { ask_remove(*a, id); }, r.other_hint = "remove";
+                    if (m.root.rfind("romfs:/", 0) != 0)
+                        r.other = [this, a, id = m.id] { ask_remove(*a, id); }, r.other_hint = "remove";
                 }
     }
 
@@ -1087,14 +1104,18 @@ private:
             for (const std::string& d : m->discs) discs += (discs.empty() ? "" : ", ") + d;
             rows_.info("For the discs", discs);
         }
+        const bool builtin = m->root.rfind("romfs:/", 0) == 0;
         const std::vector<settings::ModPlace> all = places(app);
         size_t at = 0;
         for (size_t i = 0; i < all.size(); ++i)
             if (all[i].id == id) at = i;
-        if (at > 0) rows_.action("Move up", "over " + name_of(app, all[at - 1].id), "move", [this, a, all, at] { reorder(*a, all, at, -1); });
-        if (at + 1 < all.size()) rows_.action("Move down", "under " + name_of(app, all[at + 1].id), "move", [this, a, all, at] { reorder(*a, all, at, 1); });
-        rows_.action("Its folder", m->root, "open it", [this, a, root = m->root] { show(*a, root); });
-        rows_.action("Remove", "", "remove it", [this, a, id] { ask_remove(*a, id); });
+        if (!builtin && at > 0) rows_.action("Move up", "over " + name_of(app, all[at - 1].id), "move", [this, a, all, at] { reorder(*a, all, at, -1); });
+        if (!builtin && at + 1 < all.size()) rows_.action("Move down", "under " + name_of(app, all[at + 1].id), "move", [this, a, all, at] { reorder(*a, all, at, 1); });
+        if (builtin) rows_.info(tr("Location", "位置", "位置", "場所"), tr("Built into NSP RomFS", "内置于大 NSP RomFS", "內建於大 NSP RomFS", "NSP RomFS 内蔵"));
+        else {
+            rows_.action("Its folder", m->root, "open it", [this, a, root = m->root] { show(*a, root); });
+            rows_.action("Remove", "", "remove it", [this, a, id] { ask_remove(*a, id); });
+        }
         rows_.info("Holds", contents(*m));
         if (!m->author.empty()) rows_.info("By", m->author);
         for (const std::string& line : Ui::wrap(m->description, 560)) rows_.info(line, "");

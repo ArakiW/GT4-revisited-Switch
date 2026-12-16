@@ -520,19 +520,19 @@ bool App::init(int argc, char** argv) {
     if (recorder_) apply_sound(); // (no music in a recording)
     if (disc_path.empty()) disc_path = config_.get("game", "disc").value_or("");
 #if defined(SDL_PLATFORM_SWITCH)
-    if (disc_path.empty()) {
-        // Switch has no native OS file picker dialog: if config.ini is absent (for example a fresh
-        // HOME Menu NSP install), auto-discover gt4.iso / prologue.iso (single or FAT32 split) or any
-        // other .iso/.chd in sdmc:/switch/gt4r/ so the game boots straight in without manual editing.
-        for (const char* def : {"sdmc:/switch/gt4r/gt4.iso", "sdmc:/switch/gt4r/prologue.iso"}) {
-            if (gt3r::disc_image_exists(def)) {
-                disc_path = def;
-                break;
+    // Prefer built-in unpacked RomFS discs (romfs:/discs/*.gt4d) if no disc is configured yet OR if
+    // a previously saved SD-card ISO path is gone (e.g. after upgrading to the all-in-one big NSP).
+    if (disc_path.empty() || !gt3r::disc_image_exists(disc_path)) {
+        const std::vector<std::string> found = folder_discs();
+        if (!found.empty()) {
+            disc_path = found.front();
+        } else {
+            for (const char* def : {"sdmc:/switch/gt4r/gt4.iso", "sdmc:/switch/gt4r/prologue.iso"}) {
+                if (gt3r::disc_image_exists(def)) {
+                    disc_path = def;
+                    break;
+                }
             }
-        }
-        if (disc_path.empty()) {
-            const std::vector<std::string> found = folder_discs();
-            if (!found.empty()) disc_path = found.front();
         }
     }
 #endif
@@ -625,7 +625,12 @@ std::string App::open_disc(const std::string& path) {
     disc_->prepare_program(); // (on a thread: the menus and the races read its tables)
     vfs_ = std::make_unique<gt3r::Vfs>(&disc_->volume());
     vfs_->set_wheel_dirs({"wheel/lod/", "wheel/menu/"}); // (mod wheels' rims served where the disc keeps its: formats/db/mod_wheels.h)
-    vfs_->scan_mods(mods_dir(), &config_);
+    vfs_->scan_mods(mods_dir(), &config_, false);
+#if defined(SDL_PLATFORM_SWITCH)
+    vfs_->scan_mods("romfs:/mods", &config_, true);
+#endif
+    if (const char* extra_mods = SDL_getenv("GT4R_EXTRA_MODS_DIR"); extra_mods && *extra_mods)
+        vfs_->scan_mods(extra_mods, &config_, true);
     gt3r::ui_font::set_borrowed_font(disc_letters(*vfs_, disc_->info().language));
     use_texture_packs();
     // Remembered as an absolute path, so a launch from another folder finds it. A path with
@@ -717,6 +722,8 @@ std::vector<std::string> App::folder_discs() const {
                                 add_unique(sub_full);
                         } else if (sub_lower.size() > 7 && (sub_lower.ends_with(".iso.00") || sub_lower.ends_with(".chd.00"))) {
                             add_unique(full + "/" + sub.name.substr(0, sub.name.size() - 3));
+                        } else if (sub_lower.size() > 5 && sub_lower.ends_with(".gt4d")) {
+                            add_unique(sub_full);
                         } else if (sub_lower.size() > 4 && (sub_lower.ends_with(".iso") || sub_lower.ends_with(".chd"))) {
                             add_unique(sub_full);
                         }
@@ -726,11 +733,16 @@ std::vector<std::string> App::folder_discs() const {
             }
             if (lower.size() > 7 && (lower.ends_with(".iso.00") || lower.ends_with(".chd.00"))) {
                 add_unique(base + e.name.substr(0, e.name.size() - 3));
+            } else if (lower.size() > 5 && lower.ends_with(".gt4d")) {
+                add_unique(full);
             } else if (lower.size() > 4 && (lower.ends_with(".iso") || lower.ends_with(".chd"))) {
                 add_unique(full);
             }
         }
     };
+#if defined(SDL_PLATFORM_SWITCH)
+    scan_dir("romfs:/discs/", false);
+#endif
     scan_dir(data_dir_, true);
     return out;
 }

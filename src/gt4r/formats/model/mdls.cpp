@@ -149,7 +149,7 @@ void patch_program(Bytes& b, size_t start, ConvertStats& st, const Scene& scene,
                     size_t lo = SIZE_MAX, hi = 0;
                     for (u32 k = 0; k < n; ++k) lo = std::min(lo, size_t(s64(tab + 2 * k) + s16_at(d, tab + 2 * k)));
                     need(after, 1);
-                    if (b[after] == 0x08) need(after + 1, 1), hi = size_t(s64(after + 1) + std::int8_t(b[after + 1]));
+                    if (b[after] == 0x08) need(after + 1, 1), hi = after + 1 + size_t(b[after + 1]);
                     else if (b[after] == 0x09) need(after + 1, 2), hi = size_t(s64(after + 1) + s16_at(d, after + 1));
                     if (hi > lo) inside.emplace_back(lo, hi);
                 }
@@ -189,7 +189,7 @@ void patch_program(Bytes& b, size_t start, ConvertStats& st, const Scene& scene,
             }
             if (op == 0x08) {
                 need(a, 1);
-                pc = size_t(s64(a) + std::int8_t(b[a]));
+                pc = a + size_t(b[a]);
                 continue;
             }
             if (op == 0x09) {
@@ -314,7 +314,7 @@ u32 relink_program(Bytes& b, size_t start) {
             } else if (op == kJump8) {
                 need(a, 1);
                 n = 2, ends = true;
-                work.push_back(size_t(s64(a) + std::int8_t(b[a])));
+                work.push_back(a + size_t(b[a]));
             } else if (op == kJump16) {
                 need(a, 2);
                 n = 3, ends = true;
@@ -369,7 +369,7 @@ u32 relink_program(Bytes& b, size_t start) {
             c.push_back(kSetC1), f32(op == kPlainFactors ? -0.0f : 0.0f);
         } else if (op == kJump8 || op == kJump16) {
             c.push_back(kJump16);
-            rel16(c.size(), op == kJump8 ? size_t(s64(a) + std::int8_t(b[a])) : size_t(s64(a) + s16_at(d, a)));
+            rel16(c.size(), op == kJump8 ? a + size_t(b[a]) : size_t(s64(a) + s16_at(d, a)));
         } else if (op == 0x06 || op == 0x4D || op == 0x07) {
             const size_t head = op == 0x07 ? 17 : 3, count = op == 0x07 ? b[a + 16] : b[a + 2];
             c.insert(c.end(), b.begin() + ptrdiff_t(pc), b.begin() + ptrdiff_t(a + head));
@@ -410,7 +410,7 @@ bool sets_factors(ByteSpan d, size_t start) {
                 pc = a + 17;
             } else if (op == kJump8) {
                 if (a >= d.size()) break;
-                pc = size_t(s64(a) + std::int8_t(d[a]));
+                pc = a + size_t(d[a]);
             } else if (op == kJump16) {
                 if (a + 2 > d.size()) break;
                 pc = size_t(s64(a) + s16_at(d, a));
@@ -934,7 +934,7 @@ RegisterReads register_reads(ByteSpan set, u32 model, bool car_turns) {
             }
             if (op == 0x08) {
                 need(a, 1);
-                pc = size_t(s64(a) + std::int8_t(d[a]));
+                pc = a + size_t(d[a]);
                 continue;
             }
             if (op == 0x09) {
@@ -1012,7 +1012,7 @@ std::vector<u16> one_case_switches(ByteSpan set, u32 model) {
                 pc = a + 17;
             } else if (op == kJump8) {
                 if (a >= d.size()) break;
-                pc = size_t(s64(a) + std::int8_t(d[a]));
+                pc = a + size_t(d[a]);
             } else if (op == kJump16) {
                 if (a + 2 > d.size()) break;
                 pc = size_t(s64(a) + s16_at(d, a));
