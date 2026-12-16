@@ -317,8 +317,8 @@ one-view race (0x33EF6C ..) the rectangle is w = 260 W / 640, h = 58 H / 448 cen
 (`CameraManager::vf2` with no blend, `CameraOnBoard::vf13`) times Scale(k r, k, 1), r = (the rectangle's height / width) / (the
 display's: 448 / 640), so its pixels are as square as the view's; the view matrix is the same eye turned round by Scale(1, 1, -1).
 The far plane is 120 m (60 m in a split half, which also takes the course's half list, + 0x1C) and the size factor K (0x456918) is
-recomputed for it (121.38 in that state = 721.2 x 1.3 x 58 / 448): the mirror's cars take their level of detail by it (ours
-the same: `RaceWorld::render_mirror`'s `lines`, 58 or the split half's mirror height), cut at its far plane as the race view's. Then its fog (Env0 + 0xA90), its sky (slot 24, depth 1000), slot 1
+recomputed for it (121.38 in that state = 721.2 x 1.3 x 58 / 448; `RaceWorld::render_mirror`'s `lines`, 58 or the split half's
+mirror height). The mirror's cars are all at level 2, whatever their size ([model.md](model.md)), cut at its far plane as the race view's. Then its fog (Env0 + 0xA90), its sky (slot 24, depth 1000), slot 1
 by its list with Env0 + 0xF38, the multiply by + 0x3C, the cars, and a one-pixel outline round the rectangle.
 So the program's lens is the in-car lens zoomed 1.3 (half-height tangent 0.4437 / 1.3 = 0.341), the same factor as the shared engine's.
 The screen's own matrix in that state is diag(1.7320508, 2.2537780, 1, 1) (the in-car view: tan 0.5774 across the frame's x, 0.4437 up).
@@ -613,7 +613,9 @@ up vector (unit length); the field of view in radians (Tsukuba 0.722 = 41 degree
   whole 7 s clip, B1, A1, and the camera ends 1 s before the start signal (the driver's view
   takes the last second). An 8 s hold shows only the first 5 s of the long clip.
 - **Where**: the race's long clip at the course's **start place 0** (0x3FCA08: its place and
-  heading, the height from the road under it); its other clips, and every clip of the replay's
+  heading, the height from the road under it; on a race that runs on a road section, a license test away from the line,
+  the section's own place 0: 0x3952C0 / 0x395228 read the section record's +0x18 when the course object has a section,
+  +0xB0 >= 0); its other clips, and every clip of the replay's
   (the long one too: vf10 0x37D714 takes start place 0 only outside a replay), at the **followed
   car's place and heading when the camera began**, mirrored left to right for a car with entry
   flag +0x3444 bit 0 (0x37D874, ❓ that flag). A replay's opening card therefore shows over the

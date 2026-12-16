@@ -78,7 +78,7 @@ public:
         if (items_.empty() || disc_ != app.disc() || built_lang_ != app.language()) build(app);
         sel_ = std::clamp(sel_ + m.vertical(), 0, int(items_.size()) - 1);
         // Allow Left/Right on the Language row directly from the Hub screen!
-        if (!items_.empty() && items_[size_t(sel_)].action == 30) {
+        if (!items_.empty() && items_[size_t(sel_)].action == 32) {
             if (const int h = m.horizontal()) {
                 const int n = int(UiLang::Count);
                 const int next = (int(app.language()) + h + n) % n;
@@ -97,11 +97,18 @@ public:
                 case 1: app.push(make_courses_screen(app)); break;
                 case 2: app.push(make_browser_screen()); break;
                 case 29: app.push(make_wheel_choice_screen()); break;
+                case 31: { // Resolution beside the frame rate: on / off
+                    settings::Video v = app.video();
+                    v.fps_resolution = !v.fps_resolution;
+                    app.set_video(v);
+                    break;
+                }
                 case 3: app.show_open_dialog(); break;
                 case 5: app.push(make_menu_viewer(app)); break;
                 case 6: app.push(make_race_screen(app)); break;
                 case 7: app.push(make_game_screen(app)); break;
                 case 26: app.push(make_quick_race_screen(app)); break;
+                case 30: app.push(make_event_creator_screen(app)); break;
                 case 28: app.push(make_online_game_screen(app)); break;
                 case 8: app.push(make_controls_screen(app)); break;
                 case 9: app.push(make_saves_screen(app)); break;
@@ -111,7 +118,7 @@ public:
                 case 21: app.push(make_settings_screen(app, kModsPage)); break;
                 case 23: app.push(make_hub_screen(true)); break;
                 case 25: app.push(make_settings_screen(app, kDiscPage)); break;
-                case 30: {
+                case 32: {
                     const int n = int(UiLang::Count);
                     app.set_language(static_cast<UiLang>((int(app.language()) + 1) % n));
                     break;
@@ -145,8 +152,8 @@ public:
             const bool on = int(i) == sel_;
             ui.fill_round(20, y - 4, 300, row - 3, 4, on ? colors::kHighlight : colors::kPanel);
             ui.text(30, y + 1, items_[i].label, on ? colors::kText : colors::kDim);
-            const std::string note = (items_[i].action == 30 && on) ? "< " + items_[i].note + " >" : items_[i].note;
-            ui.text_right(312, y + 1, Ui::elide(note, 190), (items_[i].action == 30 && on) ? colors::kAccent : colors::kDim);
+            const std::string note = (items_[i].action == 32 && on) ? "< " + items_[i].note + " >" : items_[i].note;
+            ui.text_right(312, y + 1, Ui::elide(note, 190), (items_[i].action == 32 && on) ? colors::kAccent : colors::kDim);
         }
         mouse_.rows(0, 0, int(items_.size()), 20, y0 - 4, 300, row);
         float y = 76;
@@ -169,10 +176,10 @@ public:
                          "游戏中点击标题或 GT 生涯地图旁的 GT4R menu 即可返回此处。",
                          "遊戲中點擊標題或 GT 生涯地圖旁的 GT4R menu 即可返回此處。",
                          "ゲーム中、タイトルや GT モードのマップ横の GT4R menu をタップするとここに戻ります。")
-                    : tr("In the game, press {Select} on the title, or click GT4R menu beside it or beside Gran Turismo mode's map, to come back here.",
-                         "在标题画面按 {Select}，或点击标题 / GT 生涯地图旁的 GT4R menu 即可返回此处。",
-                         "在標題畫面按 {Select}，或點擊標題 / GT 生涯地圖旁的 GT4R menu 即可返回此處。",
-                         "タイトル画面で {Select} を押すか、タイトル／GT モード地図横の GT4R menu を選ぶとここに戻ります。"));
+                    : tr("In the game, press {Select} on the title or Gran Turismo mode's map, or click GT4R menu beside them, to come back here.",
+                         "在标题画面或 GT 生涯地图按 {Select}，或点击旁的 GT4R menu 即可返回此处。",
+                         "在標題畫面或 GT 生涯地圖按 {Select}，或點擊旁的 GT4R menu 即可返回此處。",
+                         "タイトル画面や GT モード地図で {Select} を押すか、横の GT4R menu を選ぶとここに戻ります。"));
             for (const std::string& line : Ui::wrap(back_tip, 280))
                 ui.text(340, y, line, colors::kDim), y += 12;
         }
@@ -192,7 +199,7 @@ public:
         }
         const std::string error = error_.empty() ? app.last_error() : error_; // (or the disc image that could not be opened)
         for (const std::string& line : Ui::wrap(error, 280)) ui.text(340, y + 8, line, colors::kBad), y += 12;
-        const bool on_lang = !items_.empty() && items_[size_t(std::clamp(sel_, 0, int(items_.size()) - 1))].action == 30;
+        const bool on_lang = !items_.empty() && items_[size_t(std::clamp(sel_, 0, int(items_.size()) - 1))].action == 32;
         ui.footer(developer_ ? tr("{Up/Down}: select  {Cross}: open  {Triangle}: back",
                                   "{Up/Down}: 选择  {Cross}: 打开  {Triangle}: 返回",
                                   "{Up/Down}: 選擇  {Cross}: 開啟  {Triangle}: 返回",
@@ -238,6 +245,13 @@ private:
                                             "使用任意車輛體驗 GT 生涯賽事、駕照考試、任務挑戰與街機單人賽（不解鎖進度且不寫入存檔）。",
                                             "任意の車種でGTモードのレース、ライセンス、ミッション、アーケードを体験できます（セーブされません）。"),
                               26});
+            if (!prologue)
+                items_.push_back({tr("Event creator", "赛事编辑器", "賽事編輯器", "イベント作成"), "",
+                                  tr("Make your own Gran Turismo mode events: courses, opponents, prizes and a picture for each.",
+                                     "自定义创建 GT 生涯赛事：自由设定赛道、对手、奖金奖车与赛事封面。",
+                                     "自訂建立 GT 生涯賽事：自由設定賽道、對手、獎金獎車與賽事封面。",
+                                     "GTモードの独自イベントを作成します：コース、ライバル、賞金・賞品車、サムネイルを設定。"),
+                                  30});
             if (net::online_disc(app.disc()->info()))
                 items_.push_back({tr("Online battle", "联机对战", "連線對戰", "オンライン対戦"), "",
                                   tr("Race other players over the local network or the internet: open a lobby, join one by its code, or find one on the local network.",
@@ -295,7 +309,7 @@ private:
                                  "切换 GT4R 额外菜单界面语言：English / 简体中文 / 繁體中文 / 日本語（即时生效并自动保存）。",
                                  "切換 GT4R 額外選單介面語言：English / 简体中文 / 繁體中文 / 日本語（即時生效並自動儲存）。",
                                  "GT4R追加メニューの表示言語を切り替えます：English / 简体中文 / 繁體中文 / 日本語。"),
-                              30});
+                              32});
             items_.push_back({tr("Developer tools", "开发者工具", "開發者工具", "開発者ツール"), "",
                               tr("Viewers for the disc's cars, courses, menu pages and files, and a race set up by hand.",
                                  "3D 车模/赛道查看器、菜单页调试、光盘资源浏览器与自定义快速发车。",
@@ -339,6 +353,13 @@ private:
                                  "レース中にショールーム用ホイールテクスチャを保持する車種を設定します。"),
                               29});
         }
+        items_.push_back({tr("Resolution beside the frame rate", "帧率旁显示分辨率", "幀率旁顯示解析度", "FPS横に解像度を表示"),
+                          app.video().fps_resolution ? tr("On", "开启", "開啟", "オン") : tr("Off", "关闭", "關閉", "オフ"),
+                          tr("The frame rate counter (Settings > Display) shows the 3D resolution too: the dynamic resolution's now, or the 3D resolution's.",
+                             "在帧率显示旁同时显示当前 3D 渲染分辨率（或实时动态分辨率）。",
+                             "在幀率顯示旁同時顯示目前 3D 渲染解析度（或即時動態解析度）。",
+                             "FPSカウンターの横に現在の3D解像度（動的解像度含む）を表示します。"),
+                          31});
         items_.push_back({tr("Back", "返回", "返回", "戻る"), "", tr("Back to the home screen.", "返回 GT4R 主界面。", "返回 GT4R 主介面。", "ホーム画面に戻ります。"), 24});
     }
     bool developer_ = false;

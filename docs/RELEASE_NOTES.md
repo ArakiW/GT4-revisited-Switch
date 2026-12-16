@@ -1,3 +1,131 @@
+# GT4 Revisited 0.2.1
+
+Your own Gran Turismo mode events and championships, an Event creator, sparks and fallen leaves, the cars drawn and reflected as GT4 draws them, join links, much lighter detailed mod cars and many fixes, on GT3 Revisited 0.9.6's engine. How to start: [PLAYING.md](PLAYING.md).
+
+0.2.1 races online with 0.2.0.
+
+### New
+
+- Mod events: Gran Turismo mode events and championships from a mod's `events/*.ini`, in the Beginner, Professional and Extreme halls, with their own banner and ticket, entry rules (license, drivetrain, aspiration, class, a list of allowed cars), opponents, prizes, points and a prize car; wins and results are kept beside the save, and the Mods page lists each mod's events (thanks @MrGarapablo)
+- Event creator (home screen): make those events in the app, each change saved as you go, and export one as a mod .zip
+- Mod cars: `[dealer] list = new | legendary | both` puts a car on the Legendary Cars page too, and a maker with no dealer list gets one (a mod Plymouth can now be bought) (thanks @MrGarapablo)
+- Mod cars: lighting and reflection per material (`[material.<name>]`), and a body made in a 3D program (a plain glTF) is lit like Gran Turismo 4's own cars, in the colors it was made with
+- Mod cars: a `.glb` body's own `LOD 0` / `LOD 1` / `LOD 2` levels, or simpler levels made as it loads (Settings > Display > Generate LODs for mod cars, off by default); detailed mod cars load faster with far less memory (thanks @keylimesoda)
+- Texture compression (Settings > Display, off by default): large mod textures in a quarter of the memory (thanks @keylimesoda)
+- Join links: `gt4r://join/<code>` opens Online battle and joins that session, on computers and Android; a game already running takes the link (thanks @sxdot)
+- Races: sparks from a car's floor on a paved road, fallen leaves thrown up at Autumn Ring, tire smoke lit by the road's light and thinned by the course's fog; films keep the sparks and leaves (thanks @gtpdz)
+- Car detail in races (Settings > Display): Original (each game's own rule by the car's size on screen; the default), High (more cars at full detail while the game holds 60 fps) or Full; Prologue's cars now have all three levels (thanks @gtpdz)
+- Draw distance in races (Settings > Display): Unlimited shows the whole course without pop-in; Original by default (thanks @keylimesoda)
+- Sound (Settings > Audio): sample interpolation (PS2 Gaussian, Cubic or Sinc) and up to 256 voices (thanks @sxdot)
+- Race display: the Prius's own hybrid panel and energy monitor (thanks @gtpdz)
+- Wet roads: the cars' lamp streaks in the road's reflection, on the 13 courses that have them (thanks @gtpdz)
+- Photo Travel: touch and mouse on the photo page (round buttons, finder, map, a pinch to zoom the map), rumble with the focus and the shutter; menu sliders follow a drag (thanks @gtpdz)
+- Touch: a REAR button looks back, and looking around with a finger no longer accelerates or brakes
+- The GT4R menu button is drawn as the game's own button, and Select opens it on Gran Turismo mode's map (thanks @gtpdz)
+- Android: Settings > Disc & saves > Save folder picks any folder the system offers (for a sync app), and the save editor opens folders there too
+- Developer tools: the 3D resolution beside the frame rate (thanks @gtpdz)
+
+### Fixes
+
+- Cars are drawn far to near, each in its model's order, as GT4 draws them: the Ford GT's plate sits under its stripes, and a car's glass no longer hides the cars or the ghost behind it (thanks @gtpdz)
+- Car reflections are weighed per pixel as on the PS2: no more broken reflection polygons (Skyline GT-R R33, Altezza Gita, Alto Works, Legacy wagon and others), matte paint and dark glass reflect less, and the showroom's glass shows the cabin; not on OpenGL ES (thanks @gtpdz)
+- Buildings fade in and out of the cars' reflections instead of popping
+- Scenery that swaps a far model for a near one no longer flickers (Tsukuba's filling station) (thanks @gtpdz)
+- No dark square in the cars' reflections on Laguna Seca, Yosemite, Paris, Route 5, Las Vegas and other courses (thanks @gtpdz)
+- Route 5's street lamp flares show (thanks @keylimesoda); George V Paris has no white bands on the pavement (thanks @gtpdz)
+- Brake discs glow orange at full strength, behind the caliper (thanks @keylimesoda); the right side's brake parts show on the Prowler, AC 427 and Shelby Cobra (thanks @gtpdz)
+- Three-wheelers (Benz Patent Motor Wagen, Daihatsu Midget) draw all three wheels (thanks @keylimesoda)
+- Showroom wheels in races: no colored patches on the rims, and the pit crew handles the showroom wheels (thanks @gtpdz)
+- Photo modes: the wheels are drawn still, so only the shutter blurs them (thanks @gtpdz)
+- Drivers: open-top cars' driver wears the original's orange suit, and a closed car's driver shows from behind (thanks @gtpdz)
+- Japan's disc in other languages: the Lister Storm's and Gillet Vertigo's rev counters have their scale
+- Stretch images to 16:9: menu icons no longer jump between sizes, boxes keep their outlines, a pack's picture widens by its art (the credits icon, the tickets' labels), and the race's menus keep their shapes (thanks @keylimesoda)
+- Championships: a resumed championship races its next race's course, with the field it left; one left before its first race no longer shows as "nil" or crashes, and stays to continue or withdraw as in GT4; a retired race's points show in the standings (thanks @sxdot, @keylimesoda)
+- One-make events read their whole car list (the NR-A Roadster Cup, Silvia, Skyline GT-R, Civic and other events let any car in or turned eligible cars away) (thanks @gtpdz)
+- Dealers and Arcade: a car's color goes back to its first when you move to another car (thanks @keylimesoda)
+- License tests: the section's own start camera and opening display; the coffee breaks show the bronze line with dashes; sector and finish gaps against your best run, the Lap Guide Runs included (thanks @keylimesoda)
+- Free practice and qualifying: splits and laps against the session's best (thanks @keylimesoda); a gap with no car picture sits centered (thanks @keylimesoda)
+- Options changed from the pre-race page reach the race and its replay (the Race and Replay music volumes) (thanks @gtpdz)
+- Menus: a press during a page's fade no longer reaches the next page, and its music changes as it comes in; pages without music stop it (buying a car) (thanks @keylimesoda)
+- Replay Theater demos play as replays: no PIT STOP menu, the replay's opening shots, the song caption, and the Replay volumes (no song with Race music at 0) (thanks @gtpdz)
+- Replays: the finish jingle at the player's finish
+- Sound: B-spec's place-change chime and command sounds, and the Doppler in replays and B-spec (thanks @keylimesoda); at 46 sounds a new one cuts another, as on the console
+- Controllers: a USB controller that glitches comes back, to the same player
+- A crash when the default sound output changed (Linux, PipeWire)
+
+### From GT3 Revisited's engine (0.9.6)
+
+The engine changes that reach GT4 Revisited:
+
+- Automatic car detail (Original, High, Full) by the lens, handing slow frames to the dynamic resolution. By @gtpdz ([GT3 Revisited #679](https://github.com/matt-pulsipher/GT3-revisited/pull/679), [#680](https://github.com/matt-pulsipher/GT3-revisited/pull/680), [#709](https://github.com/matt-pulsipher/GT3-revisited/pull/709))
+- Dynamic resolution steps down on devices whose slow frames never wait in present (an Adreno 650 tablet now holds 60 fps). By @gtpdz ([GT3 Revisited #690](https://github.com/matt-pulsipher/GT3-revisited/pull/690))
+- Particles: each game's own spark constants and a smoke fade. By @gtpdz ([GT3 Revisited #682](https://github.com/matt-pulsipher/GT3-revisited/pull/682))
+- Models drawn in model order with a depth pre-pass; car reflections on the frame alpha; a leaving scenery node fades on the other dither pixels; a mirrored draw's triangles turned. By @gtpdz ([GT3 Revisited #688](https://github.com/matt-pulsipher/GT3-revisited/pull/688), [#700](https://github.com/matt-pulsipher/GT3-revisited/pull/700), [#704](https://github.com/matt-pulsipher/GT3-revisited/pull/704), [#710](https://github.com/matt-pulsipher/GT3-revisited/pull/710))
+- Course pieces without a texture are alpha tested. By @gtpdz ([GT3 Revisited #676](https://github.com/matt-pulsipher/GT3-revisited/pull/676))
+- Billboards blend their failing fragments (Route 5's flares). By @keylimesoda ([GT3 Revisited #703](https://github.com/matt-pulsipher/GT3-revisited/pull/703))
+- High-poly mod cars: uploads in pieces, `.glb` LODs, block-compressed textures. By @keylimesoda ([GT3 Revisited #693](https://github.com/matt-pulsipher/GT3-revisited/pull/693), [#695](https://github.com/matt-pulsipher/GT3-revisited/pull/695), [#696](https://github.com/matt-pulsipher/GT3-revisited/pull/696))
+- Mod cars: ring lamps and tail lamps that glow in `[lamps]`. By @sxdot ([GT3 Revisited #705](https://github.com/matt-pulsipher/GT3-revisited/pull/705))
+- Mod cars: lighting and reflection per material. By @deepforestfish ([GT3 Revisited #708](https://github.com/matt-pulsipher/GT3-revisited/pull/708))
+- Car exports load back as the same car, and a plain glTF body's colors read as linear. By Matthew Pulsipher ([GT3 Revisited #712](https://github.com/matt-pulsipher/GT3-revisited/pull/712), [#714](https://github.com/matt-pulsipher/GT3-revisited/pull/714))
+- Sound: sinc interpolation and a raisable voice limit. By @sxdot ([GT3 Revisited #694](https://github.com/matt-pulsipher/GT3-revisited/pull/694))
+- Join links. By @sxdot ([GT3 Revisited #691](https://github.com/matt-pulsipher/GT3-revisited/pull/691))
+- Touch: a look back button. By Matthew Pulsipher ([GT3 Revisited #715](https://github.com/matt-pulsipher/GT3-revisited/pull/715))
+- Controllers: a USB pad that glitches is opened again. By Matthew Pulsipher ([GT3 Revisited #699](https://github.com/matt-pulsipher/GT3-revisited/pull/699))
+- SDL 3.4.22: no crash when the default sound output changes. By Matthew Pulsipher ([GT3 Revisited #672](https://github.com/matt-pulsipher/GT3-revisited/pull/672))
+- Android: the log names the sound device's setup. By @JeffVc06 ([GT3 Revisited #677](https://github.com/matt-pulsipher/GT3-revisited/pull/677))
+
+# GT4 Revisited 0.2.0
+
+Online races by region, a Discord Join button, your own race cameras, the Chinese releases and Prologue's Replay Theater, on GT3 Revisited 0.9.5's engine. How to start: [PLAYING.md](PLAYING.md).
+
+**Online races need 0.2.0 on every machine.** Copies of 0.1.x cannot create or join a lobby and are told to update.
+
+- Online: a lobby takes only discs of one region. The US (v1.01 and v2.00) and Korean releases race each other; the European, Japanese, Simplified Chinese and Traditional Chinese releases each race only their own, since their cars handle differently (a mixed lobby refused almost every car as "different on this disc"). A player turned away is told both discs' releases
+- Online: Discord shows a Join button and invites for online battles, with an option to show the join code (Settings > Discord); `--host` and `--join <code>` start the game in an online session
+- Online: messages over a race are up 2.5 s, and the same warning from several players joins one line
+- Your own race cameras: the camera editor (anchor, place, rotation, tilt, body roll, field of view, the HUD layout and mirror), Settings > Views > Your cameras to rename, reorder, import and export them, and in races and split-screen races after the built-in views
+- Race cameras: the places outside the wheels look in at the car (they faced away from it), and the replays' third ride-on camera is its own high chase view (it fell back to the in-car view)
+- The Chinese releases: Gran Turismo 4 Simplified Chinese (SCCS-60002) and Traditional Chinese (SCAJ-30007), and Prologue Traditional Chinese (SCAJ-20066) (thanks @gtpdz)
+- The app's pages (save editor, car picker, Quick race, online lobby) show Japanese, Chinese and Korean names in the disc's own letters (thanks @gtpdz)
+- Prologue: the Replay Theater opens; Square in a replay goes through its own displays; its own race cameras and opening shots; showroom wheels in races; the arcade's car page skips locked cars, Grand Canyon races the chosen car, and up and down move on the settings page; School Mode's guide films are heard; its cars' mud flaps and rising spoilers move (thanks @gtpdz)
+- Cars' moving parts: wipers, rising spoilers and air brakes, steering wheels and gear levers
+- The driving line on the road in the B and A license tests and Prologue's lessons, shown and hidden with R3; on touch screens, a racing line button and a ghost button while a run has either (thanks @gtpdz)
+- Ghosts and best laps: best lap replays and loaded time trial ghosts keep to their lap (they left the road); the ghost is drawn solid in half of each pixel's samples with its own shadow, and no longer jitters; best laps carry their run's picture, and a license test's has the license stripe; each game's Replay Theater lists its own replays (thanks @gtpdz)
+- Japan: the time trial's and free run's Demonstration is the chosen car driven by the computer, shown as a replay, with the disc's spoken car narrations
+- Race display: the tire diagram in the in-car views of a race that wears its tires, the driver's dials in the roof view, a mission's gap to the leader at its checkpoints and lap line
+- Replays: a standing start's jingle and count, the free run's BGM ON plate, the followed car's name when Up or Down changes it, the dials on the in-car place, no song caption over the display, no gap car picture with the display off; Square through Dive leaves the car's cameras; leaving a replay goes back to the Replay Theater
+- Replay Theater: no slowdown with large replays saved
+- License tests: the replay ends as the run did, faded out with its jingle; licenses transferred from a Gran Turismo 3 save open the events that ask for them
+- B-spec: the sound is heard from the car the camera follows
+- Results: the winner's gap no longer covers the first row, and the fade to the replay and the Race Monitor's background cover a wide screen
+- Menus: page transitions no longer show the next page twice; menu cars fade in evenly, with sharp reflections and their shadows on the floor; in a showroom, Down from the colors no longer goes back to the car row; the tick in Arcade's car list marks the favorites (the first one at once); the pause menu's words sit on their plates (thanks @gtpdz)
+- Options: Screen asks, then opens Settings > Display; the controller tiles become one Settings tile that opens Controller Settings; on the race's menus too (thanks @gtpdz)
+- Controls: Look left / right and Look ahead / behind rows for the right stick, so its look can be cleared or bound elsewhere
+- Faster: open cars and single-seaters in the hood and chase views (B-8's Miata, B-13's Barchetta) cost about what closed cars do; the first frame after start, the first race's load and its music reads; menus keep only the last few showroom models, built two at a time (thanks @takamorita)
+- Cars: the Mazda 787B's headlamp covers shine over the lamps (lamp glass on many cars); the Impreza's grille draws dark; the Celica ST185 rally car's rear window is whole; showroom wheels blur behind cut-out body panels (the Audi R8 Race Car, the Bentley Speed 8) (thanks @gtpdz)
+- Mod cars: their `[model] wheel` default wheels in menus and races, and `[lamps]` places a body of its own's lamp glows (thanks @sxdot)
+- Car Database and the save editor show the car's icon
+- Photo mode: a tappable button on touch screens; Photo Travel shows the driven garage car with its fitted wheel
+- Wide screens: the title's logo keeps its shape; the replay's small logo sits at the screen's right side; Stretch images to 16:9 widens each narrow picture of a texture pack, not the page
+- Texture packs: font pictures over 4096 pixels are scaled down, not dropped (sharper race lettering with the HD HUD & UI pack)
+- Courses: the flags and the people move through the countdown (thanks @gtpdz)
+- Controllers: triggers on gas and brake respond from the first 2 % of travel, not 12 %
+- Touch: the race display no longer hangs when a moved control sits against its corner groups
+- The log names the display settings, for performance reports
+
+### From GT3 Revisited's engine (0.9.5)
+
+The engine changes that reach GT4 Revisited:
+
+- Discord Join button and invites, and `--host` / `--join <code>`. By Matthew Pulsipher ([GT3 Revisited #665](https://github.com/matt-pulsipher/GT3-revisited/pull/665), [#667](https://github.com/matt-pulsipher/GT3-revisited/pull/667))
+- Camera creator: a Roof anchor seated by each car's own shape. By Matthew Pulsipher ([GT3 Revisited #664](https://github.com/matt-pulsipher/GT3-revisited/pull/664))
+- UI text: letters the embedded font lacks come from the app's own font. By @gtpdz ([GT3 Revisited #662](https://github.com/matt-pulsipher/GT3-revisited/pull/662))
+- Touch controls: a ghost button and a racing line button. By @gtpdz ([GT3 Revisited #661](https://github.com/matt-pulsipher/GT3-revisited/pull/661))
+- Car reflections: a glass cover's clear texels weigh by what lies behind it, a cut-out's holes keep one surface's alpha, and a blended cut-out's clear texels write no depth. By Matthew Pulsipher and @gtpdz ([GT3 Revisited #655](https://github.com/matt-pulsipher/GT3-revisited/pull/655), [#656](https://github.com/matt-pulsipher/GT3-revisited/pull/656), [#663](https://github.com/matt-pulsipher/GT3-revisited/pull/663))
+- Mod cars: `[lamps]` places a body of its own's lamp glows. By @sxdot and Matthew Pulsipher ([GT3 Revisited #650](https://github.com/matt-pulsipher/GT3-revisited/pull/650))
+- Triggers on gas and brake press from their first 2 %. By Matthew Pulsipher ([GT3 Revisited #647](https://github.com/matt-pulsipher/GT3-revisited/pull/647))
+- Touch race display: corner blocks stop moving at a rounding hair. By Matthew Pulsipher ([GT3 Revisited #644](https://github.com/matt-pulsipher/GT3-revisited/pull/644))
+
 # GT4 Revisited 0.1.5
 
 Replays rebuilt, a free photo mode, faster race loads and fixes from testers' reports, on GT3 Revisited 0.9.4's engine. How to start: [PLAYING.md](PLAYING.md).

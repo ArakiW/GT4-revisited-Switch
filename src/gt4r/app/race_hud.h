@@ -38,6 +38,7 @@ struct HudState {
     std::vector<Dot> cars;            // every car's place on the course; the first is the player's
     std::vector<int> letters;         // a network race: each car's letter (0 "A" .. 5 "F", its entry), in place of the dots
     double time = 0;                  // seconds since the race began, for the pulsing marker
+    double run_time = 0;              // seconds of the physics' steps (the countdown's too): the hybrid panel's animations
     std::string message;              // the big middle message ("3", "START", "FINISH"); UTF-8
     float message_opacity = 0;
     std::string event;                // the line under the times ("L1/3   1'23.456")
@@ -81,6 +82,13 @@ struct HudState {
     // pressure (F +0x508: 1 at full throttle without boost, 1 + the boost under it).
     bool turbo = false;
     float boost = 0;
+    // A hybrid's panel (RacePriusPanel, panel layout 4) in place of the meters: a car with the hybrid one-speed box (gearbox kind 3)
+    // outside replays. Its box's flags (sim::rules::HybridState) and store 0 .. 1, the mileage (km per liter), the fuel burnt
+    // (liters), the stability lamp (0 off, 1 at half, 3 blinking) and the handbrake past 0.25.
+    bool hybrid = false;
+    u8 hybrid_flags = 0, hybrid_lamp = 0;
+    float hybrid_store = 0, hybrid_mileage = 0, hybrid_fuel = 0;
+    bool hybrid_brake = false;
     // The tire diagram, drawn only in a race that wears its tires (RaceTireWearDisplay's flag):
     // each wheel's color by its wear level (front left, front right, rear left, rear right), and
     // B-spec's pit command waiting ("P" lit, the box saying "Pit Stop").
@@ -105,6 +113,7 @@ struct HudState {
     // of the last lap (ms; <= 0 none).
     bool license = false;
     s64 targets[3] = {-1, -1, -1};
+    float targets_opacity = 1; // the target times' own fader: they show through a standing start's opening and the display's fade out
     int cones = 0, cones_total = 0; // a test that counts cones: those knocked down, of how many (0: it counts none)
     // A two-player half (0 the whole picture's display): 1 one above the other, 2 side by side; which of the two.
     int split = 0, half = 0;

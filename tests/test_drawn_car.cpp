@@ -73,6 +73,39 @@ TEST(drawn_car_rides_its_suspension) {
     }
 }
 
+// Three-wheelers (layout kind 2: physics wheels 0 = front center, 1 = rear left, 2 = rear right) map into the
+// body's four wheel slots via RaceCarParamSponsor::vf2 (0x3D6C18: {0, 0, 1, 2}), so visual slots 0, 2 and 3
+// sit at front center, rear left and rear right respectively.
+TEST(drawn_car_three_wheeler_wheel_slots) {
+    Disc* disc = nullptr;
+    for (Disc* d : test::reference_discs())
+        if (d->info().game == Game::GT4 && sim::Program::load(*d).known()) disc = d;
+    if (!disc) SKIP("needs the Gran Turismo 4 disc (GT4R_DISC)");
+    for (const char* label : {"patent_motor_wagen_886", "midget_mp5_63"}) {
+        const std::string car = label;
+        const auto s = sim::Session::open(*disc, "tsukuba", std::span<const std::string>(&car, 1));
+        CHECK(s->wheel_layout(0).kind == 2 && s->wheel_layout(0).count == 3);
+        race::CarInput in{};
+        in.throttle = 1.0f;
+        for (int i = 0; i < 60; ++i) s->step_once(std::span<const race::CarInput>(&in, 1));
+        const race::CarState& c = s->cars()[0];
+        const gt3r::render::Vec3 right{c.right.x, c.right.y, c.right.z};
+        const gt3r::render::Vec3 fwd{c.forward.x, c.forward.y, c.forward.z};
+        auto lateral = [&](int slot) {
+            return gt3r::render::dot({c.wheels[slot].center.x - c.position.x, c.wheels[slot].center.y - c.position.y, c.wheels[slot].center.z - c.position.z}, right);
+        };
+        auto longitudinal = [&](int slot) {
+            return gt3r::render::dot({c.wheels[slot].center.x - c.position.x, c.wheels[slot].center.y - c.position.y, c.wheels[slot].center.z - c.position.z}, fwd);
+        };
+        // Slot 0: front center; slot 2: rear left (negative lateral); slot 3: rear right (positive lateral).
+        CHECK(std::fabs(lateral(0)) < 0.05f && longitudinal(0) > 0.3f);
+        CHECK(lateral(2) < -0.3f && longitudinal(2) < -0.3f);
+        CHECK(lateral(3) > 0.3f && longitudinal(3) < -0.3f);
+        CHECK(std::fabs(lateral(2) + lateral(3)) < 0.05f);
+        CHECK(std::fabs(c.wheels[0].spin - c.wheels[1].spin) < 1e-5f);
+    }
+}
+
 // The ground the shadows lie on is the road under the wheels, a car in the air too: the simulation's ground heights where
 // the state gives them, else the highest surface at or below each wheel's center, else the tire's lowest point
 // (race::wheel_ground; docs/formats/model.md "A car in a race").
@@ -153,6 +186,44 @@ TEST(drawn_car_rim_hidden_behind_its_body) {
     CHECK(!race::rim_hidden(whole, empty, rim, behind));   // no rim measured
 }
 
+// What of a body may hide a rim (race::body_cover): not the panels whose picture is cut out over the wheel (the Audi R8's rear,
+// the Bentley Speed 8's four), nor glass; a cut-out picture's solid part does.
+TEST(drawn_car_rim_seen_through_a_cut_out_panel) {
+    gt3r::race::RimDisc disc;
+    disc.radius = 0.3f, disc.min_x = -0.1f, disc.max_x = 0.1f;
+    const gt3r::render::Mat4 rim = gt3r::render::translate({0.8f, 0.3f, 0});
+    // A panel beside the wheel at x = 1.2, y -1 .. 2, z -2 .. 2, over the left (`u0` 0) or the right (0.5) half of a picture whose
+    // left half is see-through.
+    auto hidden = [&](u32 flags, float u0) {
+        gt3r::scene::Model m;
+        gt3r::scene::Texture& t = m.textures.emplace_back();
+        t.width = t.height = 16;
+        std::vector<u32> px(256, 0xFF808080u);
+        for (size_t i = 0; i < px.size(); ++i)
+            if (i % 16 < 8) px[i] = 0x00808080u;
+        t.rgba = px;
+        gt3r::scene::Mesh& mesh = m.meshes.emplace_back();
+        for (const auto& [a, b] : {std::pair{0.0f, 0.0f}, std::pair{1.0f, 0.0f}, std::pair{1.0f, 1.0f}, std::pair{0.0f, 1.0f}}) {
+            gt3r::scene::Vertex v{};
+            v.pos[0] = 1.2f, v.pos[1] = -1 + 3 * b, v.pos[2] = -2 + 4 * a;
+            v.uv[0] = u0 + 0.05f + 0.4f * a, v.uv[1] = 0.1f + 0.8f * b;
+            mesh.vertices.push_back(v);
+        }
+        mesh.indices = {0, 1, 2, 0, 2, 3};
+        gt3r::scene::Primitive pr;
+        pr.index_count = 6, pr.texture = 0, pr.flags = flags;
+        mesh.primitives.push_back(pr);
+        gt3r::race::Occluder o;
+        o.add(race::body_cover(m));
+        o.build();
+        return race::rim_hidden(o, disc, rim, {5, 0.3f, 0});
+    };
+    CHECK(!hidden(gt3r::scene::kAlphaTest, 0));   // the cut-out
+    CHECK(hidden(gt3r::scene::kAlphaTest, 0.5f)); // the picture's solid half
+    CHECK(hidden(0, 0));                          // drawn without the test: solid
+    CHECK(!hidden(gt3r::scene::kAlphaBlend, 0.5f)); // glass
+}
+
 // A wheel is drawn no higher than its tire's top allows: the car file's tire tops (info +0x58 / +0x5C) less R, in the body's
 // frame (race::drawn_hub; docs/formats/model.md "Wheels as the game places them"). The AC Cobra's rear squats under power
 // until its tires would rise past their arches.
@@ -196,4 +267,29 @@ TEST(drawn_car_keeps_its_tires_under_the_arches) {
                 tops.top[0], tops.top[1], over, worst_given, worst_drawn);
     CHECK(over > 0);
     CHECK(worst_drawn < 1e-4);
+}
+
+// Brake parts and rotor glow draw in one in-order run: the opaque rotor and caliper back write
+// depth first, then the additive rotor glow draws before the blended caliper face (which writes
+// no depth and must cover the glowing rotor rather than have the glow added over it).
+TEST(drawn_car_brake_caliper_over_glow) {
+    const auto* brake = reinterpret_cast<const gt3r::render::GpuModel*>(uintptr_t(0x1000));
+    const auto* glow = reinterpret_cast<const gt3r::render::GpuModel*>(uintptr_t(0x2000));
+    const gt3r::render::Mat4 frame{};
+
+    // Hot rotor: glow precedes brake parts, joined into a single in-order run so View3D draws
+    // brake opaque -> glow additive -> brake blended (caliper).
+    std::vector<gt3r::render::DrawItem> items;
+    race::add_brake_items(items, brake, glow, 0.75f, frame, 0);
+    CHECK(items.size() == 2);
+    if (items.size() == 2) {
+        CHECK(items[0].model == glow && items[0].in_order && !items[0].in_order_join && std::fabs(items[0].alpha * float(items[0].pre_fix) / 128.0f - 0.75f) < 1e-6f);
+        CHECK(items[1].model == brake && items[1].in_order && items[1].in_order_join && items[1].alpha == 1.0f);
+    }
+
+    // Cold rotor: only the brake parts are emitted, in-order before the wheel's blended spokes.
+    items.clear();
+    race::add_brake_items(items, brake, glow, 0.0f, frame, 1);
+    CHECK(items.size() == 1);
+    if (items.size() == 1) CHECK(items[0].model == brake && items[0].in_order && !items[0].in_order_join && items[0].lod == 1);
 }
