@@ -72,7 +72,16 @@ std::string CarSoundFiles::variant_name(int index) {
 CarSoundFiles car_sound_files(gt3r::Vfs& vfs, const std::string& car) {
     try {
         db::SpecDb db([&vfs](const std::string& path) { return vfs.read(path); }, [&vfs](const std::string& dir) { return vfs.list_dir(dir); });
-        return car_sound_files(db, car);
+        CarSoundFiles f = car_sound_files(db, car);
+        auto resolve = [&](std::string& p) {
+            if (!p.empty() && !vfs.exists(p) && p.rfind("sound/", 0) == 0) {
+                std::string alt = "carsound/" + p.substr(6);
+                if (vfs.exists(alt)) p = std::move(alt);
+            }
+        };
+        resolve(f.engine);
+        resolve(f.exhaust);
+        return f;
     } catch (const std::exception&) {
         return {};
     }
@@ -81,7 +90,16 @@ CarSoundFiles car_sound_files(gt3r::Vfs& vfs, const std::string& car) {
 CarSoundFiles car_sound_files(gt3r::Vfs& vfs, const sim::Equipment& equipment) {
     try {
         db::SpecDb db([&vfs](const std::string& path) { return vfs.read(path); }, [&vfs](const std::string& dir) { return vfs.list_dir(dir); });
-        return car_sound_files(db, equipment);
+        CarSoundFiles f = car_sound_files(db, equipment);
+        auto resolve = [&](std::string& p) {
+            if (!p.empty() && !vfs.exists(p) && p.rfind("sound/", 0) == 0) {
+                std::string alt = "carsound/" + p.substr(6);
+                if (vfs.exists(alt)) p = std::move(alt);
+            }
+        };
+        resolve(f.engine);
+        resolve(f.exhaust);
+        return f;
     } catch (const std::exception&) {
         return {};
     }
@@ -275,8 +293,9 @@ bool CarSound::load(int sound_id, int variant) {
     files_.variant = CarSoundFiles::variant_name(variant);
     char name[16];
     std::snprintf(name, sizeof name, "%05d", sound_id);
-    files_.engine = std::string("sound/engine/") + name;
-    files_.exhaust = "sound/" + files_.variant + "/" + name;
+    const char* car_dir = (!vfs_.exists(std::string("sound/engine/") + name) && vfs_.exists(std::string("carsound/engine/") + name)) ? "carsound/" : "sound/";
+    files_.engine = std::string(car_dir) + "engine/" + name;
+    files_.exhaust = std::string(car_dir) + files_.variant + "/" + name;
     const auto bank = [&](const std::string& path) -> std::shared_ptr<const gt3r::sound::EngineBank> {
         if (banks_)
             if (const auto it = banks_->find(path); it != banks_->end()) return it->second;
@@ -294,7 +313,9 @@ bool CarSound::load(int sound_id, int variant) {
     engine_level_ = exhaust_level_ = 0;
     if (!wind_tried_) {
         wind_tried_ = true;
-        if (const auto w = bank(kWindBank)) wind_.set_bank(w);
+        auto w = bank(kWindBank);
+        if (!w) w = bank("sound_gt/sound/roadnoiz.es");
+        if (w) wind_.set_bank(w);
     }
     return loaded();
 }

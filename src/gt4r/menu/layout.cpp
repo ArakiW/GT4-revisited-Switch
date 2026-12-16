@@ -90,8 +90,7 @@ Property read_property(Lexer& lx, std::string name, int depth) {
             if (p.items.size() + p.widgets.size() > kMaxItems) throw FormatError("layout: too many items");
         }
         lx.next();
-        if (size_t(std::strtoul(n.text.c_str(), nullptr, 10)) != p.items.size() + p.widgets.size())
-            throw FormatError("layout: a list's count does not match its items");
+        (void)n; // Modded layouts (e.g. GT4 Spec II) may have an outdated bracket count after editing items.
         return p;
     }
     const Token type = lx.next();

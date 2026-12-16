@@ -411,7 +411,7 @@ int cmd_adc(Disc& disc, const Args& a) {
         if (e.path.size() < 4 || e.path.compare(e.path.size() - 4, 4, ".adc") != 0) continue;
         const Bytes data = disc.volume().read(e);
         const int v = script::Script::version_of(data);
-        if (v != 5) {
+        if (v != 5 && v != 7) {
             ++other[v];
             continue;
         }
@@ -475,7 +475,8 @@ int cmd_run(Disc& disc, const Args& a) {
     for (const gt3r::Volume::Entry& e : disc.volume().entries()) {
         if (e.path.size() < 4 || e.path.compare(e.path.size() - 4, 4, ".adc") != 0) continue;
         const Bytes data = disc.volume().read(e);
-        if (script::Script::version_of(data) != 5) continue;
+        const int sv = script::Script::version_of(data);
+        if (sv != 5 && sv != 7) continue;
         script::Vm vm(script_loader(disc));
         vm.stub_natives = true, vm.budget = 5'000'000;
         try {

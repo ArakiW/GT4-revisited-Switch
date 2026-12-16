@@ -99,9 +99,13 @@ const KanjiFace* KanjiFont::face_for_height(int height) const {
 
 std::vector<std::string> kanji_font_paths(std::string_view language) {
     if (language == "JP") return {"font/jp_menu.kf", "font/unicode.kf"};
-    if (language == "TW") return {"font/tw_menu.kf", "font/big5.kf"};
+    if (language == "TW") return {"font/tw_menu.kf", "font/big5.kf", "font/unicode.kf"};
     if (language == "KR") return {"font/kr_menu.kf"};
-    if (language == "CN") return {"font/cn_menu.kf"};
+    if (language == "CN") return {"font/cn_menu.kf", "font/unicode.kf"};
+    // Chinese-translated GT4 Spec II (SCUS-97436) puts Simplified Chinese in FR and Traditional Chinese in US;
+    // KanjiFont only renders codepoints >= 0x300, so Latin text in retail US/FR discs is unaffected.
+    if (language == "FR") return {"font/cn_menu.kf", "font/tw_menu.kf"};
+    if (language == "US") return {"font/tw_menu.kf", "font/cn_menu.kf"};
     return {};
 }
 

@@ -241,6 +241,14 @@ std::shared_ptr<Reference> Module::member(Vm& vm, const Value&, const std::strin
     return nullptr;
 }
 
+std::shared_ptr<Reference> Module::element(Vm& vm, const Value&, const std::string& n) {
+    if (std::shared_ptr<Variable> cell = find(n)) return cell;
+    if (std::shared_ptr<Reference> r = vm.builtin_member(Value::of(Kind::Module, shared_from_this()), n)) return r;
+    if (stubbed && !vm.probing()) return define(n, vm.make_stub((this == vm.root().get() ? std::string() : path() + "::") + n));
+    // Dynamic lookup mod[key] on a script-defined module yields nil when key is absent (e.g. Spec II DiscountData).
+    return std::make_shared<Variable>(Value{});
+}
+
 Value Module::call(Vm& vm, Args args) {
     if (!is_class) throw ScriptError("not a class: " + path());
     for (const Module* m = this; m; m = m->base.get())
@@ -1010,14 +1018,22 @@ Vm::Step Vm::execute(Task& t, Frame& f) {
             case Op::NilConst:
                 st.emplace_back();
                 break;
-            case Op::VariablePush: {
+            case Op::VariablePush: case Op::VariableEval: {
                 if (in.value >= f.slots.size()) f.slots.resize(in.value + 1);
                 std::shared_ptr<Reference>& slot = f.slots[in.value];
                 // One name: a variable of this block. A path: a name in reach, found once.
                 if (!slot) slot = in.symbols.size() < 2 ? std::make_shared<Variable>() : resolve(f, in.symbols);
                 st.push_back(reference(slot));
+                if (in.op == Op::VariableEval) {
+                    f.evaluated = slot, f.evaluated_at = pc;
+                    const auto cell = std::dynamic_pointer_cast<Variable>(slot);
+                    if (cell && cell->value.kind == Kind::Reference && dynamic_cast<Pointer*>(cell->value.p.get())) st.back() = cell->value;
+                    else st.back() = deref(*this, std::move(st.back()));
+                }
                 break;
             }
+            case Op::SourceFile:
+                break;
             case Op::Eval:
                 if (st.empty()) fail(f, pc, "the value stack is empty");
                 if (st.back().kind == Kind::Reference) {
@@ -1029,7 +1045,7 @@ Vm::Step Vm::execute(Task& t, Frame& f) {
                     else st.back() = deref(*this, std::move(st.back()));
                 }
                 break;
-            case Op::AttributePush: {
+            case Op::AttributePush: case Op::AttributeEval: {
                 // `x.value` of a number or a string is the variable it was just read from
                 // (`count.value = 3` assigns `count`: in the program a number is an object and
                 // `value` what it holds).
@@ -1037,6 +1053,12 @@ Vm::Step Vm::execute(Task& t, Frame& f) {
                     const Kind k = st.back().kind;
                     if (k == Kind::Nil || k == Kind::Int || k == Kind::Float || k == Kind::String) {
                         st.back() = reference(f.evaluated);
+                        if (in.op == Op::AttributeEval) {
+                            f.evaluated_at = pc;
+                            const auto cell = std::dynamic_pointer_cast<Variable>(f.evaluated);
+                            if (cell && cell->value.kind == Kind::Reference && dynamic_cast<Pointer*>(cell->value.p.get())) st.back() = cell->value;
+                            else st.back() = deref(*this, std::move(st.back()));
+                        }
                         break;
                     }
                 }
@@ -1044,7 +1066,13 @@ Vm::Step Vm::execute(Task& t, Frame& f) {
                 std::shared_ptr<Reference> r = of.p ? of.p->dotted(*this, of, in.text) : nullptr;
                 if (!r) r = member(of, in.text);
                 if (!r) fail(f, pc, "no \"" + in.text + "\" in " + of.to_string());
-                st.push_back(reference(std::move(r)));
+                st.push_back(reference(r));
+                if (in.op == Op::AttributeEval) {
+                    f.evaluated = r, f.evaluated_at = pc;
+                    const auto cell = std::dynamic_pointer_cast<Variable>(r);
+                    if (cell && cell->value.kind == Kind::Reference && dynamic_cast<Pointer*>(cell->value.p.get())) st.back() = cell->value;
+                    else st.back() = deref(*this, std::move(st.back()));
+                }
                 break;
             }
             case Op::Assign: {
@@ -1319,6 +1347,7 @@ Value Vm::binary(const std::string& op, const Value& a, const Value& b) {
         }
         if (a.p && b.kind == Kind::String) // a member by name: page["open"], Root["Grid1"]
             if (std::shared_ptr<Reference> r = a.kind == Kind::Module ? a.p->element(*this, a, b.as_string()) : member(a, b.as_string())) return reference(std::move(r));
+        if (a.kind == Kind::Module && b.kind == Kind::Nil) return Value{};
         if (is_stub(a)) return reference(a.p->member(*this, a, "[]"));
         throw ScriptError("no [" + b.to_string() + "] in " + a.to_string());
     }

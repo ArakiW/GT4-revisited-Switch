@@ -102,6 +102,7 @@ private:
     std::string bank_file_;
     MusicBank bank_;
     std::optional<sound::MusicIndex> streams_;
+    std::string stream_dir_;
     std::optional<sound::MusicIndex> narrations_;
 };
 

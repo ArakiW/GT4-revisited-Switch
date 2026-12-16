@@ -34,6 +34,7 @@ constexpr KnownDisc kKnownDiscs[] = {
     {"SCKA_300.01", "1.00", Game::GT4, "Gran Turismo 4 (Korea)", "e399cfcfafd7431d"},
     {"SCCS_600.02", "1.00", Game::GT4, "Gran Turismo 4 (China, Simplified Chinese)", "facdb710614fab34"},
     {"SCAJ_300.07", "1.01", Game::GT4, "Gran Turismo 4 (Asia, Traditional Chinese)", "75a1eb8db010e435"},
+    {"SCUS_974.36", "1.00", Game::GT4, "Gran Turismo 4 Spec II / Online (NTSC-U/C)", ""},
 };
 
 } // namespace
@@ -104,7 +105,12 @@ std::unique_ptr<Disc> Disc::open_image(const std::string& path, std::string& pro
     }
 
     // The volumes: every *.VOL in the layers' roots with the volume magic, in layer order.
-    const auto core = disc->find_file("CORE.GT4");
+    // Retail GT4 packs the game program in CORE.GT4; GT4 Online Public Beta / Spec II (SCUS_974.36)
+    // ships it directly as the uncompressed BOOT2 ELF.
+    auto core = disc->find_file("CORE.GT4");
+    if (!core && !info.serial.empty()) {
+        if (auto boot_elf = disc->find_file(info.serial); boot_elf && boot_elf->second.size >= 0x100000) core = boot_elf;
+    }
     gt3r::Sha256 hash;
     if (core) hash.update(core->first->read(core->second));
     std::vector<ImageFile> files;
@@ -196,7 +202,8 @@ const ImageFile* Disc::file(const std::string& path) const {
 }
 
 Bytes Disc::read_program() {
-    const auto core = find_file("CORE.GT4");
+    auto core = find_file("CORE.GT4");
+    if (!core && !info_.serial.empty()) core = find_file(info_.serial);
     if (!core) throw FormatError("CORE.GT4 missing");
     return core->first->read(core->second);
 }

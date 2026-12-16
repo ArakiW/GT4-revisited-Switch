@@ -152,6 +152,7 @@ struct Module : Heap {
     std::shared_ptr<Variable> define(const std::string& name, Value v = {});
     std::string path() const; // "BootProject::MovieRoot"
     std::shared_ptr<Reference> member(Vm&, const Value& self, const std::string& name) override;
+    std::shared_ptr<Reference> element(Vm&, const Value& self, const std::string& name) override;
     bool callable() const override { return is_class; }
     Value call(Vm&, Args) override;
     bool native_class() const; // its objects are the program's (it or a base has `construct`)

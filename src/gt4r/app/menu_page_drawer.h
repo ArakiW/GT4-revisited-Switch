@@ -631,12 +631,17 @@ private:
         const std::string lang = project_ ? project_->language() : std::string("US");
         return lang != "JP" && lang != "KR" && lang != "TW" && lang != "CN";
     }
+    static bool has_cjk(const std::string& s) {
+        for (size_t i = 0; i + 2 < s.size(); ++i)
+            if (u8(s[i]) >= 0xE2 && u8(s[i]) <= 0xEF) return true;
+        return false;
+    }
     // A text of several lines, broken as its face's text style has it: `equalized` by the word
     // wrapper; else a face whose text is `aligned` (the default) only at its line ends; one whose
     // text is not, at the character that would pass its right edge.
     std::string wrapped(const std::string& s, const menu::TextStyle& st, float width, const Widget& face, bool drawn = true) const {
         const bool box = face.type == "TextBoxFace";
-        if (drawn && face.number("equalized") != 0 && word_wrapper()) return wrapped_words(s, st, width);
+        if (drawn && face.number("equalized") != 0 && word_wrapper() && !has_cjk(s)) return wrapped_words(s, st, width);
         if (!box) return face.has("aligned") && face.number("aligned") == 0 ? broken_characters(s, st, width) : s;
         // ❓ A text box's own break (mTextBoxFace) is not read: at a space where the next word would
         // pass the width. Prologue's carry their line ends (its card dialog's first line passes

@@ -379,10 +379,14 @@ RaceHud::RaceHud(App& app, ByteSpan gtcm) : impl_(std::make_unique<Impl>()) {
             m.fonts = menu::read_fonts(*file);
             m.spacing = menu::read_font_spacing(*file);
         }
-        if (const std::string path = menu::race_kanji_font_path(region); !path.empty())
+        std::vector<std::string> race_kf;
+        if (const std::string path = menu::race_kanji_font_path(region); !path.empty()) race_kf.push_back(path);
+        else race_kf = {"font/tw_race.kf", "font/cn_race.kf"};
+        for (const std::string& path : race_kf)
             if (const std::optional<Bytes> file = app.vfs()->read(path); file && menu::KanjiFont::is_font(*file)) {
                 m.kanji = menu::KanjiFont::parse(*file);
                 m.kanji_cells = std::make_unique<KanjiCells>(m.r);
+                break;
             }
         for (const gt3r::text::LatinFont& f : m.fonts.fonts) m.font_by_name.emplace(f.name, &f);
         if (const std::optional<Bytes> file = app.vfs()->read("font/menu.fnt")) {
@@ -447,6 +451,13 @@ void RaceHud::set_language(App& app, const std::string& language) {
     m.pack.emplace(menu::ImagePack::parse(m.pack_file));
     m.language = language;
     if (const std::optional<Bytes> t = app.vfs()->read("rtext/race" + language + ".rt2"); t && menu::TextTable::is_table(*t)) m.words.emplace(menu::TextTable::parse(*t));
+    // Switch race Kanji font if language switches between TC (US) and SC (FR) on Chinese Spec II.
+    const char* lang_kf = language == "FR" ? "font/cn_race.kf" : language == "US" ? "font/tw_race.kf" : nullptr;
+    if (lang_kf)
+        if (const std::optional<Bytes> kf = app.vfs()->read(lang_kf); kf && menu::KanjiFont::is_font(*kf)) {
+            m.kanji = menu::KanjiFont::parse(*kf);
+            m.kanji_cells = std::make_unique<KanjiCells>(m.r);
+        }
 }
 
 RaceHud::~RaceHud() {
