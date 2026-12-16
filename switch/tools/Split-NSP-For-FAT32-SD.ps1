@@ -61,7 +61,7 @@ try {
         $outStream = [System.IO.File]::Create($partPath)
         try {
             while ($partRemaining -gt 0) {
-                $toRead = [int][Math]::Min($bufSize, $partRemaining)
+                $toRead = [int][Math]::Min([int64]$bufSize, $partRemaining)
                 $got = $inStream.Read($buf, 0, $toRead)
                 if ($got -le 0) {
                     throw "Unexpected EOF while reading source NSP."
