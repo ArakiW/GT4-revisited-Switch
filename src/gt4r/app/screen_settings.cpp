@@ -605,6 +605,9 @@ private:
         if (camera_page_ && gt3r::race::find_custom_camera(cams, camera_page_)) return camera_page(app, cams);
         camera_page_ = 0;
         rows_.heading(tr("Races", "比赛视角", "比賽視角", "レース"));
+        config_row(app, tr("Race HUD style", "赛中仪表盘", "賽中儀表盤", "レースHUD表示"), "video", "race_hud",
+                   {{"classic", tr("Full gauges", "完整表盘", "完整錶盤", "通常メーター")},
+                    {"minimal", tr("Minimal bar", "极简底栏", "極簡底欄", "シンプル表示")}}, "classic");
         config_row(app, tr("Views", "可选视角", "可選視角", "カメラ視点"), "cameras", "race_views",
                    {{"original", tr("The game's three", "原版三种视角", "原版三種視角", "オリジナルの3種")}, {"all", tr("All", "全部视角", "全部視角", "すべて")}}, "original");
         config_row(app, tr("In-car camera", "车内视角抖动", "車內視角晃動", "車内カメラの揺れ"), "cameras", "in_car_shake",

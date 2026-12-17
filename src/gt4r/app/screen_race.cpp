@@ -4873,8 +4873,9 @@ public:
         // virtual 36: its fader +0xBC), its words on their own times. (Nor is it drawn under the Race Monitor.)
         const bool monitor_up = monitor_ && race_->watched() && !race_->replaying();
         const bool license_fading = is_license(sequence_) && !prologue_hud_ && results_shown();
+        const bool minimal_hud = gt3r::to_lower(app.config().get("video", "race_hud").value_or("classic")) == "minimal";
         if (setup_.hud && !monitor_up && (!results_shown() || !is_license(sequence_) || (prologue_hud_ && license_page()) || license_fading)) {
-            if (hud_ && hud_->ready()) {
+            if (hud_ && hud_->ready() && !minimal_hud) {
                 race_->fill(hud_state_, *hud_);
                 clear_line_under_rows();
                 // At the player's finish the display stays full 1 s, then fades out over 0.25 s (RaceDisplay::vf41 0x3A1568,
@@ -4918,7 +4919,7 @@ public:
                     icon.gap = true;
                     race_->draw_icons(ui, RaceHud::canvas(), std::span<const RaceWorld::Icon>(&icon, 1));
                 }
-            } else if (prologue_hud_ && hud_) {
+            } else if (prologue_hud_ && hud_ && !minimal_hud) {
                 race_->fill(hud_state_, *hud_);
                 clear_line_under_rows();
                 hud_state_.replay_display = race_->viewing() && race_->view().display();

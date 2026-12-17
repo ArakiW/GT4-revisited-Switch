@@ -35,9 +35,16 @@
   3. Discs: Open "Discs..." (or Settings -> Disc & saves) to hot-switch any
      built-in disc (extra .iso/.chd files in sdmc:/switch/gt4r/ also work).
   4. HD Track Pack: Toggle anytime under Settings -> Mods.
+  5. Race HUD Style: Switch anytime under Settings -> Views & Replays -> Race
+     HUD style between "Full gauges" (classic GT4 analog dials, now working on
+     Spec II!) and "Minimal bar" (clean 1-line readout, applies live mid-race).
 
 ----------------------------------------------------------------
-[Highlights in v0.2.1-switch-r2]
+[Highlights in v0.2.1-switch-r3]
+  - Spec II Full Classic Gauges + Live Race HUD Style Toggle: mapped all 9 HUD
+    & dial tables for SCUS_974.36 (restoring analog speedo/tach/map/mirror on
+    Spec II) and added a 4-language "Full gauges / Minimal bar" switch under
+    Settings -> Views & Replays (applies live even from the pause menu).
   - Native Switch 3D Stereo HD Rumble: independent Left/Right dual-band LRA
     waveforms for kerbs, per-wheel bumps, off-road gravel/grass, tire scrub,
     13.5 Hz ABS pulse, wheelspin, gear-shift kick, rev-limiter & directional hits.
@@ -47,8 +54,8 @@
     (Note: Sony DualSense adaptive trigger resistance is PC-only due to Horizon OS).
   - Fixed Spec II NAME ENTRY softlock on Switch and unified 2,836-glyph SC+TC
     race HUD font (zero missing Chinese glyphs in GT4 CN & Spec II B-Spec).
-  * Upgrading from r1: only reinstall 01_GT4R_v0.2.1_Base.nsp — DLC1 & DLC2
-    are 100% unchanged!
+  * Upgrading from r1 / r2: only reinstall 01_GT4R_v0.2.1_Base.nsp — DLC1 &
+    DLC2 are 100% unchanged!
 
 ----------------------------------------------------------------
 [Default Switch Controls]

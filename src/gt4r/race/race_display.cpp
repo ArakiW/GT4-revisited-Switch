@@ -64,6 +64,20 @@ constexpr DisplaySites kDisplaySites[] = {
     {kSpeedFacesMph, {{{0x9949648d5737e39cull, 16, 4}}}},
 };
 
+// GT4 Online Public Beta / Spec II (SCUS-97436): its RaceDisplay object shifts members by -0x40 relative to
+// retail SCUS-97328 v1.01, and places the 6 layout tables at 0x6EC818..0x6ECFE0, rev faces at 0x6EEDE0
+// (naming "rev_4000".."rev_18000"), and speed faces at 0x6F1B80 / 0x6F1BB8.
+bool is_online_beta_display(ByteSpan program, u32 load_address) {
+    constexpr u32 kOnlineCommon = 0x6EC988, kOnlineRev = 0x6EEDE0;
+    if (kOnlineCommon < load_address || kOnlineRev < load_address) return false;
+    const size_t co = kOnlineCommon - load_address, ro = kOnlineRev - load_address;
+    if (co + kRow > program.size() || ro + 16 > program.size()) return false;
+    // Row 0 of Common: kPosition (0x1358 + 1), x=56, y=86, w=42, h=45; Row 0 of RevFaces: 4000.0f.
+    return rd32(program, co) == 0x1359u && s32(rd32(program, co + 8)) == 56 && s32(rd32(program, co + 12)) == 86 &&
+           s32(rd32(program, co + 16)) == 42 && s32(rd32(program, co + 20)) == 45 &&
+           rd32(program, ro) == 0x457A0000u && rd32(program, ro + 4) == 0x457A0000u;
+}
+
 // v1.01's and Europe's programs have the tables at v1.01's places; any other build's are looked for once per program.
 u32 table_at(ByteSpan program, u32 load_address, u32 address) {
     const std::optional<sim::Release> release = sim::release_of(program, load_address);
@@ -88,6 +102,17 @@ u32 table_at(ByteSpan program, u32 load_address, u32 address) {
                 if (places.size() == 1) a = code.address_in(places[0], site.index, 0);
             }
         }
+        if (found.at[kTableCommon] == 0 && is_online_beta_display(program, load_address)) {
+            found.at[kTableTimes] = 0x6EC818;
+            found.at[kTableTotal] = 0x6EC8D0;
+            found.at[kTableCommon] = 0x6EC988;
+            found.at[kTableMode1] = 0x6ECBA8;
+            found.at[kTableStacked] = 0x6ECDE8;
+            found.at[kTableSide] = 0x6ECFE0;
+            found.at[kRevFaces] = 0x6EEDE0;
+            found.at[kSpeedFacesMph] = 0x6F1B80;
+            found.at[kSpeedFacesKmh] = 0x6F1BB8;
+        }
     }
     const auto it = found.at.find(address);
     return it == found.at.end() ? address : it->second;
@@ -95,8 +120,10 @@ u32 table_at(ByteSpan program, u32 load_address, u32 address) {
 
 // Reads a table's rows (ending at a zero first word); false when what is there is not a table.
 bool read_table(ByteSpan program, u32 load_address, u32 address, std::vector<DisplayPlace>& out) {
-    // (Japan's display object has its members 4 bytes before v1.01's: its rows name them so, 0x1395 for v1.01's 0x1399)
-    const u32 member_shift = sim::release_of(program, load_address) == sim::Release::Japan ? 4 : 0;
+    // Japan shifts RaceDisplay members by -4 (0x1395 for 0x1399); Online Beta / Spec II shifts them by -0x40 (0x1359 for 0x1399).
+    const u32 member_shift = sim::release_of(program, load_address) == sim::Release::Japan ? 4u
+                             : is_online_beta_display(program, load_address)               ? 0x40u
+                                                                                           : 0u;
     address = table_at(program, load_address, address);
     if (address < load_address) return false;
     size_t at = address - load_address;
@@ -332,8 +359,9 @@ std::vector<DialFace> read_faces(ByteSpan program, u32 load_address, u32 address
         // its picture's name ("8000": rev_8000).
         f.picture = name_at(program, load_address, rd32(program, at + row - 4));
         if (f.picture.empty() || !(f.max > f.min) || f.max > 1e6f) return {};
-        if (with_min) f.picture = prefix + f.picture;
-        else if (f.picture.rfind(prefix, 0) != 0) return {};
+        if (with_min) {
+            if (f.picture.rfind(prefix, 0) != 0) f.picture = prefix + f.picture;
+        } else if (f.picture.rfind(prefix, 0) != 0) return {};
         out.push_back(std::move(f));
         if (last) return out;
     }
