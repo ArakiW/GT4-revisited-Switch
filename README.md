@@ -4,61 +4,65 @@
 
 **简体中文** | [English](README_EN.md) | [Upstream README](README_UPSTREAM.md)
 
-将《跑车浪漫旅 4》（Gran Turismo 4）C++ 原生重制引擎 **GT4 Revisited `v0.2.1`**（底层共享引擎 `gt3r v0.9.6`）移植并深度优化至 **Nintendo Switch**，支持全程稳定 **60 FPS**、**《GT4》国行简体中文正式版**、**《GT4 Spec II》繁简中文 + PSP 车辆 MOD 原生支持**、**《GT4 序章》官方中文配音教学盘热切**、**多盘去重解包重组一体化大 NSP 架构（`GT4D` + `GT4T`）**、**FAT32 完美安装**以及 **4 语种额外菜单**。
+将《跑车浪漫旅 4》（Gran Turismo 4）C++ 原生重制引擎 **GT4 Revisited `v0.2.1`**（底层共享引擎 `gt3r v0.9.6`）移植并深度优化至 **Nintendo Switch**，支持全程稳定 **60 FPS**、**《GT4》国行简体中文正式版**、**《GT4 Spec II》繁简中文 + PSP 车辆 MOD 原生支持**、**《GT4 序章》官方中文配音教学盘热切**、**FAT32 免电脑直装原生三包架构（1 本体 + 2 标准 AddOnContent DLC，全部严格 `< 4 GiB`）**以及 **4 语种额外菜单**。
 
-> **免责声明**：本仓库**仅包含开源引擎移植层、Switch 60 FPS 优化代码、多盘重组工具（`gt4tool repack-discs` / `pack-texmod`）与打包脚本**，**不包含任何 PlayStation 2 游戏光盘镜像（`.iso` / `.chd` / `.gt4d`）、高清贴图包、版权资产、主机密钥或官方 SDK 文件**。游戏数据须由玩家自行提取自合法拥有的原版光盘。上游原项目文档见 [README_UPSTREAM.md](README_UPSTREAM.md)。
+> **免责声明**：本仓库及 GitHub Releases **仅包含开源引擎移植层、Switch 60 FPS 优化代码、多盘去重重组工具（`gt4tool repack-discs` / `pack-texmod`）、原生 DLC 打包脚本与不含游戏数据的纯程序本体（`gt4r.nsp` / `gt4r.nro`）**，**不包含任何 PlayStation 2 游戏光盘镜像（`.iso` / `.chd` / `.gt4d`）、高清贴图包、版权资产、主机密钥或官方 SDK 文件**。游戏数据须由玩家自行提取自合法拥有的原版光盘。上游原项目文档见 [README_UPSTREAM.md](README_UPSTREAM.md)。
 
 ![Platform](https://img.shields.io/badge/platform-Nintendo%20Switch-red)
 ![Version](https://img.shields.io/badge/upstream-v0.2.1%20(gt3r%200.9.6)-blue)
 ![FPS](https://img.shields.io/badge/performance-Locked%2060%20FPS-brightgreen)
+![FAT32](https://img.shields.io/badge/FAT32-Native%203xNSP%20%3C4GiB-blueviolet)
 ![Graphics](https://img.shields.io/badge/graphics-SDL3%20%2F%20OpenGL%20ES%203.2%20Mesa-orange)
 ![Repo](https://img.shields.io/badge/repo-source%20only-brightgreen)
 
 ---
 
-## v0.2.1-switch-r1 核心特性一览
+## v0.2.1-switch-r1 五大核心特性一览
 
 | 功能特性 | 状态与说明 |
 |---|---|
-| **同步上游 `v0.2.1` + `gt3r v0.9.6`** | ✅ 完整合入上游最新赛事编辑器（Event Creator）、视角与物理修复、画质设置项（车辆精细度、绘制距离、LOD 生成、音讯插值与同屏声道数、分辨率显示、联机房间码开关等），并在 Switch 端保留全部 60 FPS 最佳默认调校 |
-| **Wave 16 全程 60 FPS 深度优化** | ✅ 完整保留 16 轮 Switch Tegra X1 / Mesa GLES 渲染优化（Early-Z `no_discard`、GPU 顶点变形、2D 纹理数组合批、材质调色板 UBO、动态 CLUT 桶、`prepare_encode()` 批处理及 GLES 深度预通道 `tex_array` 步长修复），**5 号高速夜赛（SSR5）6 车满编 + 高清贴图包实测单帧仅 ~6.1 ms（稳锁 60 FPS）** |
-| **多光盘去重解包重组（`GT4D` + `GT4T`）** | ✅ 新增 `gt4tool repack-discs` 与 `gt4tool pack-texmod`：可将多张 PS2 ISO 彻底解包、按 SHA-256 跨盘去重（3 张完整光盘 11.46 GB 可无损压缩至 7.23 GB，且全部自动切分为 < 1.9 GB 的 `pool.00..03` 分片），并将 15,763 张高清贴图打包为单个索引文件 `replacements.gt4tpk`（开机仅需 **33 ms** 瞬时索引！），整合成**单个一体化桌面大 NSP**，装完即玩，SD 卡无需再放任何 ISO！ |
-| **《GT4 Spec II》（繁简中文 + PSP 车辆 MOD）支持** | ✅ 原生支持 `SCUS_974.36`（Spec II）的 `ADCH007` 音频容器、直读主程序 ELF、`.mproject` 放宽校验、脚本 `Module::element`/`Module[nil]`、`sound_gt/` + `carsound/` 音效路径、中文字体回退以及 **MDLS/GTM1 无符号 `0x08` 跳转修复**（彻底修复 PSP 移植车如 Corvette ZR1 C6 等模型加载报错）。进游戏选 **US = 繁体中文**，**FR = 简体中文**（注：仅依赖 PS2 MIPS ELF 汇编钩子的 Spec II 扩展逻辑不会运行，其余全部车辆、赛道、数据与脚本均原生运行） |
-| **三盘内置一键热切 + 四语种额外菜单** | ✅ 主界面按 **`-`（Select）** 进入 **GT4R 额外菜单**，实时切换 **简体中文 / 繁體中文 / English / 日本語**（内嵌 SIL OFL 思源黑体字库），并在「光盘与存档」中一键免重启热切 **《GT4》简中原版 / 《GT4 Spec II》+ PSP 车辆 MOD / 《GT4 序章》官方中文配音教学盘**，同时兼容继续读取 `sdmc:/switch/gt4r/` 内的额外自定义 `.iso` / `.chd` |
-| **原生 Switch 主菜单 NSP（FAT32 完美安装 + 硬件级加固）** | ✅ 标准 3-NCA 64 位结构（48 位 CNMT 大小 + 完整 32 字节尾摘要 + 全量 IVFC SHA-256 校验），关闭录像缓冲（`VideoCapture=0`）、主线程栈 **4 MiB**、全部后台工作线程栈 **1 MiB**，直享完整 3.28 GB 应用内存，彻底杜绝相册模式 `2168-0001` 报错与大文件截断 |
-| **1080p 超采样启动封面内置绑定** | ✅ 4K 超采样渲染的 1920×1080《由 ArakiW 敬献》启动封面编译进程序本体（`kSplashPng[]`） |
+| **① FAT32 免电脑直装原生三包（`Base + DLC1 + DLC2`）** | ✅ 彻底告别旧版散落 ISO、零碎散图与电脑切分 `+A` 归档位！新增 `gt4tool repack-discs`、`gt4tool pack-texmod` 与 `Pack-Gt4SwitchDlc.ps1`：将三张完整光盘跨盘 SHA-256 去重重组，并拆分为 **3 个独立标准 `< 4 GiB` `.nsp`（1 个本体 + 2 个官方 `AllOnLaunch` AddOnContent DLC）**。纯 Switch 端直接下载后用 DBI / Tinfoil / Awoo / Goldleaf **不限顺序直接安装**，桌面仅显示 **1 个图标**；漏装 DLC1 时自动弹出四语防呆提醒不闪退！ |
+| **② 《GT4 Spec II》（繁简中文 + PSP 车辆 MOD）原生支持** | ✅ 完整支持 `SCUS_974.36`（Spec II）的 `ADCH007` 音频容器、直读主程序 ELF、`.mproject` 放宽校验、脚本 `Module::element`/`Module[nil]`、`sound_gt/` + `carsound/` 音效路径、中文字体回退以及 **MDLS/GTM1 无符号 `0x08` 跳转 Bug 根治**（全库 **836 / 836 台车全部校验通过**，彻底修复法拉利恩佐 / 布加迪威龙 / 马自达风籁 Furai / 科尔维特 ZR1 C6 等 PSP 移植车型）。进游戏选 **US = 繁体中文**，**FR = 简体中文**（注：仅依赖 PS2 MIPS ELF 汇编钩子的扩展逻辑不运行，其余全部车辆、赛道、数据与脚本均原生运行） |
+| **③ 同步上游 `v0.2.1`（引擎 `gt3r v0.9.6`）+ Wave 16 稳锁 60 FPS** | ✅ 完整合入上游赛事编辑器（Event Creator）、视角与物理修复、画质/音频/联机设置项，并保留 16 轮 Switch Tegra X1 / Mesa GLES 深度优化（Early-Z `no_discard`、GPU 顶点变形、2D 纹理数组合批、材质调色板 UBO、动态 CLUT 桶、`prepare_encode()` 批处理及 GLES 深度预通道 `tex_array` 步长修复），**5 号高速夜赛（SSR5）6 车满编 + 高清贴图包实测稳锁 60 FPS** |
+| **④ 额外菜单四语实时切换 + 三盘免重启一键热切** | ✅ 标题页或世界地图按 **`-`（减号键 / Select）** 进入 **GT4R 额外菜单**，实时切换 **简体中文 / 繁體中文 / 日本語 / English**（内嵌 SIL OFL 思源黑体字库，即切即生效），并在「光盘与存档」中一键免重启热切内置三盘（**《GT4》简中原版 / 《GT4 Spec II》+ PSP 车辆 MOD / 《GT4 序章》官方 46 关中文配音驾驶学院**），同时继续向下兼容读取 `sdmc:/switch/gt4r/` 内的自定义 `.iso` / `.chd` / FAT32 分卷 ISO |
+| **⑤ 高清贴图单文件秒加载 + 桌面端 NSP 防崩溃专项加固** | ✅ 15,763 张高清赛道贴图打包为单一索引文件 `replacements.gt4tpk`（开机仅 **33 ms** 瞬时加载）并独立拆为可选 **DLC2**（空间紧张可不装，想开高清随时补装，Mod 页一键开关）；桌面 NSP 关闭录像缓冲（`VideoCapture = 0`）、主线程栈扩至 **4 MiB**、后台工作线程栈 **1 MiB**、独占完整 **3.28 GB** 内存，彻底根治相册模式与选模式 `2168-0001` 偶发崩溃；4K 超采样 1080p《由 ArakiW 敬献》启动封面内置绑定 |
 
 ---
 
-## FAT32 Switch 内存卡安装指南（一体化大 NSP 通用）
+## 安装指南（两种使用方式任选）
 
-Nintendo Switch 的 **Horizon 系统原生支持在 FAT32 SD 卡上安装任意大于 4 GB 的大型 NSP 游戏**（系统会在安装时自动将大于 4 GiB 的 NCA 拆分为 `00`/`01`/`02` 子块存入 `Nintendo/Contents/registered/`，与《王国之泪》等 16 GB 正版大作原理完全一致）。
+### 方式一：原生 FAT32 三包直装架构（自制三合一包 / 零散落 ISO / 免电脑拆分）
 
-### 方式一：DBI USB / MTP 直装（强烈推荐，无需拆分，直接支持 FAT32！）
-1. 在 Switch 上打开 **DBI**，选择 **`Run MTP responder`**，用数据线连接电脑。
-2. 电脑上打开新出现的 **`Switch`** 设备 → 进入 **`5: MicroSD Install`**。
-3. 直接把单个 `.nsp` 文件拖进 **`5: MicroSD Install`** 窗口即可自动流式安装到 FAT32 内存卡（无需先拷到 SD 卡，也不受 4 GB 单文件限制！）。
-4. 同样支持 **Tinfoil (USB/NUT)**、**Awoo / TinWoo (USB)** 直装。
+通过官方 Horizon OS **AddOnContent（`AllOnLaunch`）** 机制，整套三盘 + 高清包拆分为 3 个严格 `< 4 GiB` 的标准 `.nsp`（总计仅约 **8.38 GiB**，无需电脑切分、无需 `+A` 归档位、无需放任何 ISO 到 SD 卡）：
 
-### 方式二：无数据线 / 纯读卡器离线安装 FAT32 SD 卡
-如果只能拔出 FAT32 内存卡插电脑读卡器拷贝，使用仓库自带的 **[`switch/tools/Split-NSP-For-FAT32-SD.bat`](switch/tools/Split-NSP-For-FAT32-SD.bat)**（或 `.ps1`）：
-1. 直接把大 `.nsp` 文件拖拽到 **`Split-NSP-For-FAT32-SD.bat`** 上。
-2. 脚本会自动将其拆分为 Switch 标准分卷目录 `xxx.nsp\`（内含 `00`、`01`、`02`，每块 `4 GiB - 64 KiB`，并自动为文件夹打上 Horizon/DBI 所需的 **`+A` 归档属性**）。
-3. 将整个 `xxx.nsp` 文件夹复制到 FAT32 内存卡根目录，插回 Switch 用 **DBI / Tinfoil / Awoo / TinWoo** 选中该文件夹安装即可。
+| 序号 | 包名（示例） | Title ID | 约占体积 | 类型 | 说明 |
+|---|---|---|---|---|---|
+| 01 | `01_GT4R_v0.2.1_Base.nsp` | `0100673400048000` | ~3.38 GiB | **必装本体** | 主程序 + 高清图标/封面 + 三盘 `.gt4d` 索引 + 去重数据池前半（`pool.00`、`pool.01`） |
+| 02 | `02_GT4R_v0.2.1_DataPack_DLC1.nsp` | `0100673400049001` | ~3.40 GiB | **必装数据 DLC1** | 去重数据池后半（`pool.02`、`pool.03`），装完即完整解锁全部 3 张光盘 |
+| 03 | `03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp` | `0100673400049002` | ~1.60 GiB | **可选高清 DLC2** | 15,763 张赛道高清贴图合一包（`replacements.gt4tpk`），空间紧张可不装，随时补装 |
 
-> ⚠️ **固件与签名提示**：安装自制未签名 `.nsp` 需在 **Atmosphère + 对应版本 `sys-patch` / sigpatches** 环境下运行。所有存档、`config.ini` 与日志均保存在 `sdmc:/switch/gt4r/`，覆盖更新 NSP 不会丢失任何存档！
+- **安装步骤**：无论 **FAT32** 还是 **exFAT**，直接把 2 个必装包（或全部 3 个包）拷入 SD 卡或直接在 Switch 端下载，使用 **DBI / Tinfoil / Awoo / Goldleaf** **不限安装顺序**依次安装即可，Switch 主界面仅显示 **1 个图标**！
+- **存档继承**：所有存档、`config.ini` 与日志均保存在 `sdmc:/switch/gt4r/`，老版本升级覆盖安装直接继承存档，SD 卡中旧的散落 ISO 与散图目录可直接清空！
+
+### 方式二：GitHub Release 纯开源程序版（自备光盘 ISO / CHD）
+
+如果你是从本仓库 **[Releases](https://github.com/ArakiW/GT4-revisited-Switch/releases)** 下载的不含游戏数据的纯程序版（`gt4r.nsp` / `gt4r.nro`）：
+1. 安装 `gt4r.nsp` 到 Switch 主界面（推荐，独占完整 3.28 GB 内存），或将 `gt4r.nro` 放到 `sdmc:/switch/gt4r/gt4r.nro` 并通过**按住 R 键进游戏**（Title Override）启动。
+2. 将你自己合法提取的 PS2 光盘镜像（`.iso`、`.chd` 或 FAT32 分卷文件夹 `gt4.iso/00, 01`）与 `config.ini` 放入 **`sdmc:/switch/gt4r/`**，启动后程序会自动扫描目录并可随时在「光盘与存档」中切换。
+
+> ⚠️ **固件与签名提示**：在 Switch 主界面启动自制未签名 `.nsp` 需在 **Atmosphère + 对应固件版本的 `sys-patch` / sigpatches** 环境下运行。
 
 ---
 
-## 游戏内切换三张内置光盘 & 画质包
+## 游戏内切换语言、三张光盘与高清画质包
 
-1. **回到 GT4R 额外菜单**：在游戏标题页或 GT 生涯世界地图画面，按手柄上的 **减号键（`-` / Select）**（掌机模式也可直接点击角落的 **`GT4R menu`**）。
-2. **切换界面语言**：进入 **`Language`**（或在 **`设置 → 光盘与存档`** 顶部）随时切换 **简体中文 / 繁體中文 / English / 日本語**。
-3. **热切三张内置光盘**：在 **`设置 → 光盘与存档`**（或主菜单 **`光盘切换...`**）中直接选中任意内置光盘按 **A** 即可免重启切换：
-   - **跑车浪漫旅 4（简中原版）**：完整国行简体中文正式版（`SCCS-60002`）
-   - **GT4 Spec II（繁简中文+PSP车辆MOD）**：选 **US = 繁体中文**，**FR = 简体中文**，含大量 PSP 移植新车型与 Spec II 赛事内容
-   - **跑车浪漫旅 4 序章（中文配音教程）**：官方 46 关全程中文语音驾驶学院（`SCAJ-20066`）
-4. **开关内置高清赛道贴图包**：进入 **`设置 → 画质包/Mod`**，可直接开启/关闭内置的 `GT4 Retexture v3.0.4 (Switch 60FPS Tracks)`（15,763 张赛道高清贴图，已打包为单文件 `.gt4tpk` 零卡顿加载）。
+1. **打开 GT4R 额外菜单**：在游戏标题页或 GT 生涯世界地图画面，按手柄上的 **减号键（`-` / Select）**（掌机模式也可直接触摸左下角 **`GT4R menu`**）。
+2. **四语实时切换**：在 **`设置 → 光盘与存档`** 顶部 **`菜单语言 / Language`** 随时切换 **简体中文 / 繁體中文 / 日本語 / English**（即时生效并自动保存）。
+3. **三盘免重启热切**：在 **`光盘与存档`** 中选中任意光盘按 **A** 即可直接热切：
+   - **跑车浪漫旅 4（简中原版）**：完整国行官方简体中文正式版（`SCCS-60002`）
+   - **GT4 Spec II（繁简中文+PSP车辆MOD）**：进游戏后选 **US = 繁体中文**，**FR = 简体中文**，内置 836 台车与大批 PSP 经典超跑
+   - **跑车浪漫旅 4 序章（中文配音教程）**：官方 46 关全程普通话教练语音驾驶学院（`SCAJ-20066`）
+4. **开关高清赛道贴图包**：安装 DLC2（或将贴图包放在 `sdmc:/switch/gt4r/mods/`）后，在 **`设置 → 画质包/Mod`** 一键启用或关闭 `GT4 Retexture v3.0.4 (Switch 60FPS Tracks)`。
 
 ---
 
@@ -66,27 +70,25 @@ Nintendo Switch 的 **Horizon 系统原生支持在 FAT32 SD 卡上安装任意�
 
 | 操作 | 按键 |
 |---|---|
-| 转向 | 左摇杆 左右 |
+| 转向 | 左摇杆 左右 / 十字键 |
 | 油门 / 刹车 | 右摇杆 上推 / 下拉（线性），或 **ZR** / **ZL** |
 | 升档 / 降档 | **A** / **X** |
 | 手刹 / 切换视角 | **B** / **Y** |
 | 倒车 / 氮气加速（NOS） | **L** / **R** |
 | 向后看 | 按下右摇杆（R3） |
-| 暂停 | **+**（加号键） |
-| 返回 GT4R 额外菜单（切盘 / 改钱 / Mod / 语言） | **-**（减号键 / Select，标题页或地图页） |
+| 暂停 / 跳过过场与解说 | **+**（加号键） |
+| 返回 GT4R 额外菜单（切盘 / 语言 / Mod / 改钱） | **-**（减号键 / Select，标题页或地图页） |
 
 ---
 
-## 从源码构建与自行打包一体化大 NSP
-
-本仓库提供完整的开源构建链路与多盘去重重组工具：
+## 从源码构建与自行打包 FAT32 原生三包（Base + DLC1 + DLC2）
 
 ```bash
 # 1. 克隆仓库并拉取 engine/gt3r 子模块 (v0.9.6)
 git clone --recursive https://github.com/ArakiW/GT4-revisited-Switch.git
 cd GT4-revisited-Switch
 
-# 2. 应用 Switch Wave 16 60 FPS + GT4T + Spec II 引擎补丁到 engine/gt3r
+# 2. 应用 Switch Wave 16 60 FPS + GT4D/GT4T + DLC1/DLC2 + Spec II 引擎补丁到 engine/gt3r
 git -C engine/gt3r apply ../../switch/patches/gt3r-switch-60fps.patch
 
 # 3. 交叉编译 Switch 版 gt4r (ELF + NRO)
@@ -99,22 +101,37 @@ cmake -S . -B build-switch -G Ninja \
 cmake --build build-switch --parallel
 ```
 
-如需用自己合法提取的多张 PS2 光盘制作一体化大 NSP：
+如需用自己合法提取的多张 PS2 光盘打包 **FAT32 原生三包（全部 `< 4 GiB`）**（需本地自备 `prod.keys`）：
+
 ```powershell
-# 1. 编译 PC 版 gt4tool 后，解包并跨盘 SHA-256 去重多张 ISO 到 RomFS 目录
-gt4tool repack-discs ./romfs/discs `
+# 1. 编译 PC 版 gt4tool 后，将多张 ISO 解包并按 SHA-256 跨盘去重（自动生成 .gt4d 与 <1.9 GiB 的 pool.00..03）
+gt4tool repack-discs ./staging/discs `
   01_GT4_CN.gt4d="GT4 CN"=gt4.iso `
   02_GT4_SpecII_PSP.gt4d="GT4 Spec II"=spec2.iso `
   03_GT4_Prologue_CN.gt4d="GT4 Prologue"=prologue.iso
 
-# 2. （可选）将高清贴图包打包为单个索引文件 replacements.gt4tpk
-gt4tool pack-texmod ./mods/gt4_retexture ./romfs/mods/gt4_retexture
+# 2. （可选）将高清赛道贴图包打包为单文件 replacements.gt4tpk
+gt4tool pack-texmod ./mods/gt4_retexture ./staging/dlc2_romfs/mods/gt4_retexture
 
-# 3. 使用 64 位 hacbrewpack 打包为标准 3-NCA 一体化大 NSP（需本地自备 prod.keys）
+# 3. 按 < 4 GiB 切分 RomFS 目录：
+#    - base_romfs/discs/: 放入全部 *.gt4d + pool.00 + pool.01
+#    - dlc1_romfs/discs/: 放入 pool.02 + pool.03
+#    - dlc2_romfs/mods/:  放入打包好的 replacements.gt4tpk 贴图包目录
+
+# 4. 打包 01 本体 Base NSP（AddOnContentBaseId=0x0100673400049000, AllOnLaunch）
 powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchNsp.ps1 `
-  -Out GT4-Revisited-Switch-v0.2.1-AllInOne.nsp `
-  -RomfsDir ./romfs
+  -Out 01_GT4R_v0.2.1_Base.nsp -RomfsDir ./staging/base_romfs
+
+# 5. 打包 02 核心数据包 DLC1（TitleId=0100673400049001）
+powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchDlc.ps1 `
+  -RomfsDir ./staging/dlc1_romfs -Out 02_GT4R_v0.2.1_DataPack_DLC1.nsp -TitleId 0100673400049001
+
+# 6. （可选）打包 03 高清赛道贴图包 DLC2（TitleId=0100673400049002）
+powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchDlc.ps1 `
+  -RomfsDir ./staging/dlc2_romfs -Out 03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp -TitleId 0100673400049002
 ```
+
+> 仅需打包不含游戏数据的纯程序桌面 NSP 时，省略 `-RomfsDir` 参数直接运行 `Pack-Gt4SwitchNsp.ps1` 即可。
 
 ---
 
@@ -122,7 +139,7 @@ powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchNsp.ps1 `
 
 - 上游原项目：[matt-pulsipher/GT4-revisited](https://github.com/matt-pulsipher/GT4-revisited) & [matt-pulsipher/GT3-revisited](https://github.com/matt-pulsipher/GT3-revisited)
 - 工具链与底层库：[devkitPro](https://devkitpro.org/) / [libnx](https://github.com/switchbrew/libnx) / [SDL3](https://libsdl.org/) / [Mesa](https://mesa3d.org/)
-- Switch 移植、Wave 16 60 FPS 优化、Spec II 兼容、多盘去重重组与 NSP 打包维护：**[ArakiW](https://github.com/ArakiW)**
+- Switch 移植、Wave 16 60 FPS 优化、Spec II 兼容、多盘去重重组与 FAT32 原生三包 DLC 打包维护：**[ArakiW](https://github.com/ArakiW)**
 
 > Gran Turismo 4 及其所有商标、车辆、赛道与音频资产著作权均归 Sony Interactive Entertainment 及 Polyphony Digital 所有。本项目为纯开源引擎重制移植研究，免费分享，禁止任何形式的商业倒卖。
 
