@@ -3,7 +3,9 @@
 #include "gt4r/formats/model/mdls.h"
 
 #include "base/ee_float.h"
+#include "formats/ps2/vif.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -65,13 +67,85 @@ std::vector<Symbol> read_symbols(ByteSpan d) {
 SkinBlock read_skin_block(ByteSpan d, size_t at, bool packed) {
     SkinBlock b;
     if (packed) {
-        // f32 scale, u8 vertices, u8 the normals' place; groups: u8 count (| 0x80: another
+        // Retail GT4 layout: f32 scale, u8 vertices, u8 the normals' place; groups: u8 count (| 0x80: another
         // follows), u8 4, u8 bone[4], then per vertex s16 position[3] x scale, (s8 normal[3] / 127
         // when they have a place), s8 weight[4] / 127.
+        // GT4 Online Public Beta / Spec II (SCUS-97436) replaces that with a 16-byte-aligned VIF0 DMA END
+        // chain (marker 0xFD = -3 at +7, chunks of <= 32 verts: V3-16 pos, V3-8 s8 normal, V4-5 RGB5A1
+        // weights where VIF shifts 5-bit values << 3 so 16 -> 128 -> /128.0f, V3-8 unsigned bone*4 or 0xFF).
         need(d, at, 6);
         const float scale = f32_at(d, at);
         const u32 n = d[at + 4];
         b.dest = d[at + 5];
+        if (n == 0) {
+            b.end = at + 6;
+            return b;
+        }
+        need(d, at, 8);
+        if (d[at + 7] >= 0xFC) {
+            const size_t dma_at = (at + 6 + 15) & ~size_t(15);
+            need(d, dma_at, 16);
+            const u32 qwc = rd16(d, dma_at);
+            const size_t dma_bytes = 16 + size_t(qwc) * 16;
+            need(d, dma_at, dma_bytes);
+            b.vertices.assign(n, SkinVertex{});
+            size_t chunk_base = 0, pos_total = 0;
+            for (const gt3r::ps2::VifCommand& cmd : gt3r::ps2::parse_vif(d.subspan(dma_at + 8, dma_bytes - 8))) {
+                if (!cmd.is_unpack()) continue;
+                const gt3r::ps2::VifUnpack u = cmd.unpack();
+                if (u.addr == 0x80 && u.vn == 2 && u.vl == 1) {
+                    chunk_base = pos_total;
+                    pos_total += u.count;
+                    if (pos_total > n) throw FormatError("MDLS skin (VU0): positions past vertex count");
+                    const auto words = gt3r::ps2::unpack_words(u);
+                    for (u32 i = 0; i < u.count; ++i) {
+                        SkinVertex& v = b.vertices[chunk_base + i];
+                        v.packed = false; // weights are /128 (V4-5 << 3 = /16), not /127; use float path in blend()/BoundSkin
+                        v.scale = scale;
+                        for (int k = 0; k < 3; ++k) {
+                            v.ipos[k] = s32(words[i][size_t(k)]);
+                            v.pos[k] = float(v.ipos[k]) * scale;
+                        }
+                    }
+                } else if (!u.usn && u.vn == 2 && u.vl == 2) {
+                    if (chunk_base + u.count > n) throw FormatError("MDLS skin (VU0): normals past vertex count");
+                    const auto words = gt3r::ps2::unpack_words(u);
+                    for (u32 i = 0; i < u.count; ++i) {
+                        SkinVertex& v = b.vertices[chunk_base + i];
+                        for (int k = 0; k < 3; ++k) {
+                            v.inormal[k] = s32(words[i][size_t(k)]);
+                            v.normal[k] = float(v.inormal[k]) / 127.0f;
+                        }
+                    }
+                } else if (u.is_v4_5()) {
+                    if (chunk_base + u.count > n) throw FormatError("MDLS skin (VU0): weights past vertex count");
+                    const auto words = gt3r::ps2::unpack_words(u);
+                    for (u32 i = 0; i < u.count; ++i) {
+                        SkinVertex& v = b.vertices[chunk_base + i];
+                        for (int k = 0; k < 4; ++k) v.weights[size_t(k)] = float(words[i][size_t(k)]) / 128.0f;
+                    }
+                } else if (u.usn && u.vl == 2) {
+                    if (chunk_base + u.count > n) throw FormatError("MDLS skin (VU0): bones past vertex count");
+                    const auto words = gt3r::ps2::unpack_words(u);
+                    const u32 comps = std::min<u32>(u.components(), 4);
+                    for (u32 i = 0; i < u.count; ++i) {
+                        SkinVertex& v = b.vertices[chunk_base + i];
+                        for (u32 k = 0; k < 4; ++k) {
+                            const u32 raw = k < comps ? words[i][k] : 0xFFu;
+                            if (raw == 0xFFu) {
+                                v.bones[k] = 0;
+                                v.weights[k] = 0.0f;
+                            } else {
+                                v.bones[k] = u8(raw >> 2);
+                            }
+                        }
+                    }
+                }
+            }
+            if (pos_total != n) throw FormatError("MDLS skin (VU0): fewer vertices than counted");
+            b.end = dma_at + dma_bytes;
+            return b;
+        }
         const size_t stride = b.dest ? 13 : 10;
         size_t p = at + 6;
         for (bool more = true; more && b.vertices.size() < n;) {

@@ -40,7 +40,10 @@
      Spec II!) and "Minimal bar" (clean 1-line readout, applies live mid-race).
 
 ----------------------------------------------------------------
-[Highlights in v0.2.1-switch-r3]
+[Highlights in v0.2.1-switch-r4]
+  - Fixed Spec II Open-Cockpit / F1 Driver & Pit-Crew Exploding Geometry:
+    implemented SCUS_974.36's VU0-DMA (0xFD) packed skinning decoder (fixing
+    Ferrari F2007, Formula GT, convertibles, classic racers & pit/GT Auto crews).
   - Spec II Full Classic Gauges + Live Race HUD Style Toggle: mapped all 9 HUD
     & dial tables for SCUS_974.36 (restoring analog speedo/tach/map/mirror on
     Spec II) and added a 4-language "Full gauges / Minimal bar" switch under
@@ -54,8 +57,8 @@
     (Note: Sony DualSense adaptive trigger resistance is PC-only due to Horizon OS).
   - Fixed Spec II NAME ENTRY softlock on Switch and unified 2,836-glyph SC+TC
     race HUD font (zero missing Chinese glyphs in GT4 CN & Spec II B-Spec).
-  * Upgrading from r1 / r2: only reinstall 01_GT4R_v0.2.1_Base.nsp — DLC1 &
-    DLC2 are 100% unchanged!
+  * Upgrading from r1 / r2 / r3: only reinstall 01_GT4R_v0.2.1_Base.nsp — DLC1
+    & DLC2 are 100% unchanged!
 
 ----------------------------------------------------------------
 [Default Switch Controls]
