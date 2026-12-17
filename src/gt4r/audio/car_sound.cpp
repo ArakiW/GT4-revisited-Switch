@@ -69,18 +69,36 @@ std::string CarSoundFiles::variant_name(int index) {
     return (index < 4 ? "normal" : "turbo") + std::to_string(index & 3);
 }
 
+static void resolve_sound_paths(gt3r::Vfs& vfs, CarSoundFiles& f) {
+    auto resolve = [&](std::string& p) {
+        if (!p.empty() && !vfs.exists(p) && p.rfind("sound/", 0) == 0) {
+            std::string alt = "carsound/" + p.substr(6);
+            if (vfs.exists(alt)) p = std::move(alt);
+        }
+    };
+    resolve(f.engine);
+    // Spec II overhauled exhaust banks (0x68A524: normal0..3 and turbo0..3 all redirect to exh0..3).
+    if (!f.exhaust.empty()) {
+        char name[16];
+        std::snprintf(name, sizeof name, "%05d", f.id);
+        const std::string exh_sub = "exh" + std::to_string(f.muffler & 3) + "/" + name;
+        if (vfs.exists("carsound/" + exh_sub)) {
+            f.exhaust = "carsound/" + exh_sub;
+            return;
+        }
+        if (vfs.exists("sound/" + exh_sub)) {
+            f.exhaust = "sound/" + exh_sub;
+            return;
+        }
+    }
+    resolve(f.exhaust);
+}
+
 CarSoundFiles car_sound_files(gt3r::Vfs& vfs, const std::string& car) {
     try {
         db::SpecDb db([&vfs](const std::string& path) { return vfs.read(path); }, [&vfs](const std::string& dir) { return vfs.list_dir(dir); });
         CarSoundFiles f = car_sound_files(db, car);
-        auto resolve = [&](std::string& p) {
-            if (!p.empty() && !vfs.exists(p) && p.rfind("sound/", 0) == 0) {
-                std::string alt = "carsound/" + p.substr(6);
-                if (vfs.exists(alt)) p = std::move(alt);
-            }
-        };
-        resolve(f.engine);
-        resolve(f.exhaust);
+        resolve_sound_paths(vfs, f);
         return f;
     } catch (const std::exception&) {
         return {};
@@ -91,14 +109,7 @@ CarSoundFiles car_sound_files(gt3r::Vfs& vfs, const sim::Equipment& equipment) {
     try {
         db::SpecDb db([&vfs](const std::string& path) { return vfs.read(path); }, [&vfs](const std::string& dir) { return vfs.list_dir(dir); });
         CarSoundFiles f = car_sound_files(db, equipment);
-        auto resolve = [&](std::string& p) {
-            if (!p.empty() && !vfs.exists(p) && p.rfind("sound/", 0) == 0) {
-                std::string alt = "carsound/" + p.substr(6);
-                if (vfs.exists(alt)) p = std::move(alt);
-            }
-        };
-        resolve(f.engine);
-        resolve(f.exhaust);
+        resolve_sound_paths(vfs, f);
         return f;
     } catch (const std::exception&) {
         return {};
@@ -295,7 +306,10 @@ bool CarSound::load(int sound_id, int variant) {
     std::snprintf(name, sizeof name, "%05d", sound_id);
     const char* car_dir = (!vfs_.exists(std::string("sound/engine/") + name) && vfs_.exists(std::string("carsound/engine/") + name)) ? "carsound/" : "sound/";
     files_.engine = std::string(car_dir) + "engine/" + name;
-    files_.exhaust = std::string(car_dir) + files_.variant + "/" + name;
+    const std::string exh_sub = "exh" + std::to_string(files_.muffler & 3) + "/" + name;
+    if (vfs_.exists(std::string("carsound/") + exh_sub)) files_.exhaust = std::string("carsound/") + exh_sub;
+    else if (vfs_.exists(std::string("sound/") + exh_sub)) files_.exhaust = std::string("sound/") + exh_sub;
+    else files_.exhaust = std::string(car_dir) + files_.variant + "/" + name;
     const auto bank = [&](const std::string& path) -> std::shared_ptr<const gt3r::sound::EngineBank> {
         if (banks_)
             if (const auto it = banks_->find(path); it != banks_->end()) return it->second;
@@ -486,7 +500,15 @@ void CarSound::update(const CarSoundState& car, const SoundListener& listener, b
             level = k.whine_gain_lo + (k.whine_gain_hi - k.whine_gain_lo) * x;
             pitch = k.whine_pitch_lo + k.whine_pitch_rate * std::fabs(car.shaft_speed);
         }
-        report_.whine = g_engine * gain(SoundChannel::GearWhine) * level;
+        float whine_gain = gain(SoundChannel::GearWhine);
+        if (mix.transmission_volume >= 0) {
+            const size_t vi = size_t(view);
+            if (mix.transmission_volume == 0) whine_gain = 0.0f;
+            else if (mix.transmission_volume == 1) whine_gain = t.gain[vi][19]; // Spec II Low (0x13)
+            else if (mix.transmission_volume == 2) whine_gain = t.gain[vi][11]; // Spec II Med (0x0B)
+            else whine_gain = vi + 1 < size_t(RaceSoundTables::kViews) ? t.gain[vi + 1][1] : t.gain[vi][11] * 1.35f; // Spec II High (0x19)
+        }
+        report_.whine = g_engine * whine_gain * level;
         send(whine_, whine_fx_, report_.whine, at_engine, doppler * pitch);
     }
 

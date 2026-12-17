@@ -428,6 +428,7 @@ void GameNatives::commit_option(const Value& from) {
     if (!o || !o->copy) return; // (the game's own: nothing to copy)
     GameState& g = state();
     g.options = o->copy->options, g.bgm_playlist = o->copy->bgm_playlist, g.slide_playlist = o->copy->slide_playlist;
+    if (const std::string addr = g.option_text("entrance_addr"); !addr.empty()) parse_spec2_entrance_addr(addr, g.spec2);
     apply_monitor(*this);
     rt.save_options();
     rt.options_changed();
@@ -438,12 +439,21 @@ std::shared_ptr<Object> GameNatives::build_option(GameState& held, std::shared_p
     option->copy = copy;
     // (Every accessor holds a copy's options: a member read from `getOption().name` outlives the object.)
     const std::shared_ptr<GameState> s = copy ? copy : std::shared_ptr<GameState>(std::shared_ptr<void>(), &held);
+    Runtime* r = &rt;
+    GameNatives* np = this;
+    const bool copied = copy != nullptr;
     for (const auto& [name, value] : s->options) {
         const std::string n = name;
-        option->property(n, [s, n] { return option_value(s->options[n]); }, [s, n](const Value& v) {
+        option->property(n, [s, n] { return option_value(s->options[n]); }, [s, n, r, copied](const Value& v) {
             if (v.kind == Kind::String) s->options[n] = v.as_string();
             else if (v.kind == Kind::Float) s->options[n] = v.f;
             else s->options[n] = v.kind == Kind::Int ? v.i : s32(v.truthy());
+            // Spec II stores all settings in MOption::entrance_addr without calling option.save().
+            if (!copied && n == "entrance_addr") {
+                parse_spec2_entrance_addr(s->option_text("entrance_addr"), s->spec2);
+                r->save_options();
+                r->options_changed();
+            }
         });
     }
     // The volumes as the scripts pass them on: the raw option / 128 (menu_bgm_volume's 0x180AA8 and its six likes 0x180DA0,
@@ -474,12 +484,9 @@ std::shared_ptr<Object> GameNatives::build_option(GameState& held, std::shared_p
         option->property("language_for_unit", [s] { return text(s->option_text("language_for_unit")); }, [s](const Value& v) {
             if (language_number(v.to_string()) >= 0) s->options["language_for_unit"] = v.to_string();
         });
-    Runtime* r = &rt;
     // apply(), save(): the settings take effect (Runtime::on_options) and are kept (under the
     // data folder). A copy's take effect as the copy has them (the option pages' preview) and
     // are not kept: the game's options stay as they were.
-    GameNatives* np = this;
-    const bool copied = copy != nullptr;
     auto take_effect = [r, np, s, copied] {
         // (Japan's apply 0x42F0E8: the units by language_for_unit, 0x46A868)
         if (!s->unit_language.empty()) s->units_by_language(s->option_text("language_for_unit"));
@@ -990,7 +997,59 @@ g.method("menuRef", [s](Vm&, const Value&, Args a) {
     field(g, "username", &s->username), field(g, "password", &s->password), field(g, "last_entry_name", &s->last_entry_name);
     g.property("withdrawn", [s] { return number(s->withdrawn); }, [s](const Value& v) { s->withdrawn = v.truthy(); });
     g.property("withdrawnGT4p", [s] { return number(s->withdrawn_gt4p); }, [s](const Value& v) { s->withdrawn_gt4p = v.truthy(); });
+    g.property("withdrawnGT4", [s] { return number(s->withdrawn_gt4); }, [s](const Value& v) { s->withdrawn_gt4 = v.truthy(); });
     field(g, "met_type", &s->met_type);
+    // Spec II MGame hooks (SCUS-97436 seg3 0x68B978 .. 0x68C440).
+    g.method("toggleBonnetCam", [s](Vm&, const Value&, Args a) {
+        s->spec2.active = true;
+        s->spec2.cam_bonnet = !a.empty() && a[0].truthy();
+        return Value{};
+    });
+    g.method("toggleRoofCam", [s](Vm&, const Value&, Args a) {
+        s->spec2.active = true;
+        s->spec2.cam_roof = !a.empty() && a[0].truthy();
+        return Value{};
+    });
+    g.method("toggleInteriorCam", [s](Vm&, const Value&, Args a) {
+        s->spec2.active = true;
+        s->spec2.cam_interior = !a.empty() && a[0].truthy();
+        return Value{};
+    });
+    g.method("toggleRaisedCam", [s](Vm&, const Value&, Args a) {
+        s->spec2.active = true;
+        s->spec2.cam_raised = !a.empty() && a[0].truthy();
+        return Value{};
+    });
+    g.method("toggleGT3Cam", [s](Vm&, const Value&, Args a) {
+        s->spec2.active = true;
+        s->spec2.gt3_cam = !a.empty() && a[0].truthy();
+        return Value{};
+    });
+    g.method("toggleTriggerSensitivity", [s](Vm&, const Value&, Args a) {
+        s->spec2.trigger_sensitivity = !a.empty() && arg_int(a, 0) > 0;
+        return Value{};
+    });
+    g.method("toggleGaugeMode", [s](Vm&, const Value&, Args a) {
+        s->spec2.active = true;
+        s->spec2.gauge_mode = arg_int(a, 0, -1);
+        return Value{};
+    });
+    g.method("setTransmissionVolume", [s](Vm&, const Value&, Args a) {
+        s->spec2.active = true;
+        s->spec2.transmission_volume = std::clamp(arg_int(a, 0, 2), 0, 3);
+        return Value{};
+    });
+    g.method("overrideLaps", [s](Vm&, const Value&, Args a) {
+        if (!a.empty()) {
+            s->spec2.lap_override = arg_int(a, 0, -1);
+            return Value{};
+        }
+        return number(s->spec2.lap_override);
+    });
+    g.method("toggleMultiCategoryAI", [s](Vm&, const Value&, Args a) {
+        if (!a.empty()) s->spec2.multi_category_ai = arg_int(a, 0) != 0;
+        return Value{};
+    });
     // A championship left in the middle.
     g.method("isSuspended", [s, self = this](Vm&, const Value&, Args) {
         if (s->suspended != 0 && self->database) {
@@ -1209,6 +1268,7 @@ save::Result GameNatives::load_game() {
     const save::Result r = card().load(s);
     if (r == save::Result::Ok) {
         restore_saved_page(s);
+        parse_spec2_entrance_addr(s.option_text("entrance_addr"), s.spec2);
         s.card.has_game_data = true, s.valid_game_data = true, saved_print = 0, prologue_from_state(*this), rt.options_changed();
         language_from_game(rt, s);
     } else unreadable = true;
@@ -1291,6 +1351,7 @@ Value GameNatives::make_card_manager(Args a) {
         const save::Result r = self->card().load(*s);
         if (r == save::Result::Ok) {
             restore_saved_page(*s);
+            parse_spec2_entrance_addr(s->option_text("entrance_addr"), s->spec2);
             s->card.has_game_data = true, self->saved_print = 0, prologue_from_state(*self), self->rt.options_changed();
             language_from_game(self->rt, *s);
         } else if (!console) self->unreadable = true;
@@ -1714,6 +1775,11 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
     };
     // The network (game_network.h).
     make_class(menu, "MNetwork")->construct = [r](Vm&, Args) { return make_network(*r); };
+    // Spec II hook version module (0x68CFF8).
+    {
+        auto cls = make_class(menu, "MMyModule");
+        static_fn(*cls, "GetHookSTDCVersion", [](Vm&, const Value&, Args) { return number(101); });
+    }
 
     // ---- MGamePort: a controller port's device by name (mGamePort; the programs' device tables): "USB port1" a wheel's
     // ("COUGAR", "JAGUAR", "CHEETAH") or "DISCONNECT". ❓ No wheel is told here.
@@ -2083,6 +2149,7 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
             in.range = a.size() > 3 ? opponents::F(arg_number(a, 3)) : opponents::F::raw(0x3B03126E); // 0.002
             in.count = a.size() > 4 ? arg_int(a, 4) : 5;
             in.dirt = a.size() > 5 && arg_int(a, 5) != 0;
+            in.multi_category = np->state().spec2.multi_category_ai;
             in.category = [d](const std::string& label, int& c) {
                 const ByteSpan r = d->car_row(label);
                 if (r.size() <= 0x11) return false;

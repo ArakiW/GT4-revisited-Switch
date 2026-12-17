@@ -184,6 +184,7 @@ struct RaceMix {
     RaceSoundTables tables = RaceSoundTables::flat();
     OutputMode mode = OutputMode::Stereo;
     float master = 1.0f; // the race's effects level: the option x the mix table's x any fade
+    int transmission_volume = -1; // Spec II transmission whine level (-1: retail default, 0: Off, 1: Low, 2: Med, 3: High)
 };
 
 SoundView sound_view(SoundListener::Kind kind, bool target);

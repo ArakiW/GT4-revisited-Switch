@@ -45,13 +45,25 @@
      自由切换，比赛中按 + 暂停进设置也能即时生效！
 
 ----------------------------------------------------------------
-【版本技术亮点 (v0.2.1-switch-r4)】
-  - 彻底修复 GT4 Spec II 敞篷车/F1 车手（如 Ferrari F2007、Formula GT、AC Cobra
-    及维修站/GT Auto 技师）模型炸裂三角面问题：原生补齐 SCUS_974.36 独有的
-    PS2 VU0-DMA (0xFD) 压缩骨骼蒙皮解码器，全库 836 台车 + 全部角色模型 100% 正常。
-  - 新增 GT4 Spec II 完整经典表盘支持 + 赛中仪表盘风格开关：补齐 SCUS_974.36
-    全部 9 张 HUD 与转速/时速指针表，默认恢复完整 GT4 经典双圆形表盘与小地图，
-    同时可在「设置 → 视角与回放 → 赛中仪表盘」一键切回清爽「极简底栏」。
+【版本技术亮点 (v0.2.1-switch-r5)】
+  - 重磅：GT4 Spec II 全部特性与 SCUS_974.36 结构差异 100% 原生 C++ 实现！
+    彻底打破此前 PS2 MIPS 汇编钩子无法执行的限制，完整实现：
+    · 全部 Spec II 视角：引擎盖(Bonnet 6)、Spec II 车顶(Roof 7)、驾驶舱/车内
+      (Interior 18)、抬高追尾(Raised 20)、GT3 宽松追尾镜头及镜头防点头补丁；
+    · Spec II 设置页（Options → Spec II Settings）全部生效并持久化：原生支持
+      表盘模式（Default / Always Analog / Always Digital）、视角开关、随机化器、
+      全局 ASM/TCS 等，同步保存至 gt4r-options.txt 与 PS2 存档 0x39C6C（与 PCSX2 互通）；
+    · Spec II 重制排气音效（carsound/exh0..3）+ 4 档变速箱直齿啸叫音量
+      （Off / Low / Med / High）+ SCUS_974.36 完整增益/回火/64 字节参数表；
+    · 赛事圈数覆盖（overrideLaps）、跨组别 AI（toggleMultiCategoryAI）、线性扳机
+      灵敏度（toggleTriggerSensitivity）、性能分（getPerformanceIndex）、SCUS_974.36
+      物理表（去弯道油门锁死）与 Spec II Dive Replay 电影级动感回放镜头；
+    · 全库模型 0 异常体检：Spec II 全库 4,867 文件 / 914 台车 / 911 车手（含
+      350Z Roadster、F2007 等敞篷与 F1）+ GT4 国行 4,477 文件全量校验 0 异常。
+  - 彻底修复 GT4 Spec II 敞篷车/F1 车手及维修站/GT Auto 技师炸模问题：原生补齐
+    SCUS_974.36 独有的 PS2 VU0-DMA (0xFD) 压缩骨骼蒙皮解码器。
+  - Spec II 完整经典表盘支持 + 赛中仪表盘风格开关：可在「设置 → 视角与回放 →
+    赛中仪表盘」自由切换「完整表盘」与「极简底栏」，比赛中暂停也能即时生效。
   - 新增 Switch 原生 3D 立体声双马达 HD 震动：左右独立路肩搓板、单侧减震颠簸、
     砂石/草地纹理、轮胎侧滑、ABS 脉冲、换挡顿挫、红线断油与方向性碰撞冲击。
   - 优化无线/第三方手柄支持：兼容 Pro 手柄、第三方蓝牙手柄、GameCube 及通过
@@ -62,11 +74,9 @@
     GT4 国行 / Spec II 简体中文 B-Spec 与赛中 HUD 缺字问题（2,836 字全量简繁合一字库）。
   - 同步上游 GT4 Revisited v0.2.1（引擎 gt3r v0.9.6），完整保留 Wave 16
     Switch 60 FPS 深度优化（5 号高速夜赛 6 车 + 高清赛道贴图稳锁 60 FPS）。
-  - 修复上游 Spec II PSP 车辆 GTM1/MDLS 跳转溢出及 OpenGL ES 深度预通道渲染
-    问题，Spec II 全部 836 台车 + GT4 国行 727 台车 100% 校验通过。
   - 原生 Horizon OS AddOnContent (DLC) 挂载机制，标准加密免票据，VideoCapture=0，
     主线程栈 4 MiB，直享完整 3.28 GB 应用内存。
-  ※ 已装过 v0.2.1-switch-r1 / r2 / r3 的玩家只需覆盖更新 01_GT4R_v0.2.1_Base.nsp 即可，
+  ※ 已装过 v0.2.1-switch-r1 / r2 / r3 / r4 的玩家只需覆盖更新 01_GT4R_v0.2.1_Base.nsp 即可，
     02 DLC1 与 03 DLC2 数据完全不变，无需重下重装！
 
 ----------------------------------------------------------------

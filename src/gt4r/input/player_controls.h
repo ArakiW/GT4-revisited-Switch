@@ -74,7 +74,7 @@ std::optional<std::array<float, 2>> take_touch_look(const gt3r::TouchControls& c
 bool console_layout(const gt3r::InputManager& input, int player);
 
 // The controller's answer for a player this frame.
-RaceInput read_player(const gt3r::InputManager& input, int player, const WheelSettings& wheel, Mode mode = Mode::Drive);
+RaceInput read_player(const gt3r::InputManager& input, int player, const WheelSettings& wheel, Mode mode = Mode::Drive, bool trigger_sensitivity = false);
 
 // Its parts, on the engine's pads: `menu` the console's buttons, `race` the race layout's (gt3r::race_action_name).
 GamePort pad_port(const gt3r::PadState& menu, const gt3r::PadState& race);

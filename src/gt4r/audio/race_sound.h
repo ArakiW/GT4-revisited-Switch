@@ -49,6 +49,7 @@ struct RaceSoundOptions {
     bool replay_effects_on = true, replay_music_on = true;
     int replay_effects = 115, replay_music = 115; // a replay's
     OutputMode mode = OutputMode::Stereo;
+    int transmission_volume = -1; // Spec II transmission whine (-1: retail default, 0..3: Off/Low/Med/High)
 };
 
 // The options of the game's record (menu::GameState::options: race_se, race_se_volume_raw, ...,

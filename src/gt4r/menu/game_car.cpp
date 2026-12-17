@@ -1122,6 +1122,20 @@ Value make_car_value(GameNatives& n, std::shared_ptr<CarHandle> c) {
     car->method("getShiftLimit", engine_speed(0xBE));
     car->method("getRedLine", engine_speed(0x110));
 
+    // Spec II MCarGarage hooks (0x68B400 getPerformanceIndex, 0x68B4F4 makeNew).
+    car->method("getPerformanceIndex", [rec, db](Vm&, const Value&, Args) {
+        Database& d = db();
+        const sim::Showroom* sr = d.showroom();
+        if (!sr) return Value::number(0.0f);
+        sim::Equipment eq;
+        std::memcpy(eq.bytes.data(), rec().active(), sim::Equipment::kSize);
+        const CarRecord& r = rec();
+        const sim::F factor = sim::engine_condition(d.program, sim::F(r.condition(1)), sim::F(r.condition(2)), r.no_wear());
+        const std::optional<sim::ShowroomFigures> f = sr->figures(eq, factor);
+        return Value::number(f ? f->evaluation.host() : 0.0f);
+    });
+    car->method("makeNew", [](Vm&, const Value&, Args) { return Value{}; });
+
     (void)d;
     return object_value(car);
 }

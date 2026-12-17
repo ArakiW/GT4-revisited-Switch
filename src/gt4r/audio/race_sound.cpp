@@ -38,6 +38,18 @@ RaceSoundOptions race_sound_options(const std::map<std::string, std::variant<s32
     if (const auto it = options.find("sound_type"); it != options.end())
         if (const std::string* t = std::get_if<std::string>(&it->second))
             o.mode = *t == "MONOPHONIC" ? OutputMode::Mono : *t == "PROLOGIC2" ? OutputMode::Surround : OutputMode::Stereo;
+    if (const auto it = options.find("entrance_addr"); it != options.end())
+        if (const std::string* addr = std::get_if<std::string>(&it->second)) {
+            size_t pos = 0;
+            while (pos < addr->size()) {
+                const size_t sep = addr->find(';', pos);
+                const size_t end = sep == std::string::npos ? addr->size() : sep;
+                if (end - pos > 3 && addr->compare(pos, 3, "tm=") == 0)
+                    o.transmission_volume = std::clamp(std::atoi(addr->c_str() + pos + 3), 0, 3);
+                if (sep == std::string::npos) break;
+                pos = sep + 1;
+            }
+        }
     return o;
 }
 
@@ -157,6 +169,7 @@ void RaceSound::set_course(ByteSpan crss, std::shared_ptr<const course::Runway> 
 void RaceSound::set_options(const RaceSoundOptions& o) {
     options_ = o;
     mix_->mode = o.mode;
+    mix_->transmission_volume = o.transmission_volume;
 }
 
 void RaceSound::fade(float target, float seconds) {

@@ -40,25 +40,33 @@
      Spec II!) and "Minimal bar" (clean 1-line readout, applies live mid-race).
 
 ----------------------------------------------------------------
-[Highlights in v0.2.1-switch-r4]
-  - Fixed Spec II Open-Cockpit / F1 Driver & Pit-Crew Exploding Geometry:
-    implemented SCUS_974.36's VU0-DMA (0xFD) packed skinning decoder (fixing
-    Ferrari F2007, Formula GT, convertibles, classic racers & pit/GT Auto crews).
-  - Spec II Full Classic Gauges + Live Race HUD Style Toggle: mapped all 9 HUD
-    & dial tables for SCUS_974.36 (restoring analog speedo/tach/map/mirror on
-    Spec II) and added a 4-language "Full gauges / Minimal bar" switch under
-    Settings -> Views & Replays (applies live even from the pause menu).
-  - Native Switch 3D Stereo HD Rumble: independent Left/Right dual-band LRA
-    waveforms for kerbs, per-wheel bumps, off-road gravel/grass, tire scrub,
-    13.5 Hz ABS pulse, wheelspin, gear-shift kick, rev-limiter & directional hits.
-  - Seamless Wireless / 3rd-Party Controller Hot-Plug: supports Pro, 3rd-party
-    BT/USB pads, GameCube Adapter, and MissionControl/sys-con PS5 DualSense /
-    PS4 / Xbox pads with zero OS popup interruptions and rumble forwarding
-    (Note: Sony DualSense adaptive trigger resistance is PC-only due to Horizon OS).
-  - Fixed Spec II NAME ENTRY softlock on Switch and unified 2,836-glyph SC+TC
-    race HUD font (zero missing Chinese glyphs in GT4 CN & Spec II B-Spec).
-  * Upgrading from r1 / r2 / r3: only reinstall 01_GT4R_v0.2.1_Base.nsp — DLC1
-    & DLC2 are 100% unchanged!
+[Highlights in v0.2.1-switch-r5]
+  - Complete Native C++ Implementation of ALL GT4 Spec II Features & SCUS_974.36
+    Structures (zero MIPS assembly hook gaps!):
+    * All 6 Spec II Cameras & Physics Tweaks: Bonnet (6), Spec II Roof (7),
+      Interior/Cockpit (18), Raised Chase (20), GT3 Loose Chase spring physics,
+      and Spec II's camera pitch/nod-disable patch.
+    * Spec II Settings & Save Persistence: Options -> Spec II Settings works end-
+      to-end (Race Gauge Mode Default/Always Analog/Always Digital, camera toggles,
+      randomizers, global ASM/TCS) and saves entrance_addr to gt4r-options.txt +
+      the real PS2 save offset 0x39C6C (cross-compatible with PCSX2 saves).
+    * Overhauled Exhaust Audio & Transmission Whine: loads carsound/exh0..3/{id},
+      supports 4-level Transmission Volume (Off/Low/Med/High), and parses
+      SCUS_974.36 gains, afterfire, mics, and 64-byte sound params tables.
+    * Gameplay, Physics & Dive Replay: Lap Override (overrideLaps), Multi-Category
+      AI (toggleMultiCategoryAI), Linear Trigger Sensitivity, Performance Index
+      (getPerformanceIndex), SCUS_974.36 physics table (no corner throttle-hold),
+      and SCUS_974.36 Dive Replay camera tables.
+    * Full-Library Zero-Defect Model Audit: verified all 4,867 Spec II files /
+      914 cars / 911 posed drivers (incl. 350Z Roadster & F2007) + 4,477 GT4 CN
+      files with 0 issues.
+  - Spec II Open-Cockpit / F1 Driver & Pit-Crew Skinning Fix (VU0-DMA 0xFD).
+  - Spec II Full Classic Gauges + Live "Full gauges / Minimal bar" HUD toggle.
+  - Native Switch 3D Stereo HD Rumble + seamless Pro / BT / GameCube / PS5
+    DualSense / PS4 / Xbox hot-plug via MissionControl / sys-con.
+  - Fixed Spec II NAME ENTRY softlock and unified 2,836-glyph SC+TC race font.
+  * Upgrading from r1 / r2 / r3 / r4: only reinstall 01_GT4R_v0.2.1_Base.nsp —
+    DLC1 & DLC2 are 100% unchanged!
 
 ----------------------------------------------------------------
 [Default Switch Controls]

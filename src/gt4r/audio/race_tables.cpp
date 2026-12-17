@@ -18,23 +18,36 @@ float f32_at(ByteSpan d, size_t o) {
 }
 s16 s16_at(ByteSpan d, size_t o) { return s16(rd16(d, o)); }
 
-// The views' gains: five rows of 24 words in hundredths. The last seven columns have no sound
-// and hold 100 in every row, which is what the table is known by.
+// The views' gains: five rows of 24 words in hundredths. Retail GT4 leaves the last seven
+// columns at 100 in every row; Online Public Beta / Spec II (SCUS-97436) populates columns
+// 17..21 and leaves only the last two columns at 100.
 constexpr size_t kGainRow = 2 * RaceSoundTables::kChannels, kSpare = 7;
 
-bool find_gains(ByteSpan d, RaceSoundTables& t, size_t* where = nullptr) {
+bool find_afterfire(ByteSpan d, size_t gains, RaceSoundTables& t);
+
+bool find_gains_with_spare(ByteSpan d, RaceSoundTables& t, size_t spare, bool require_afterfire, size_t* where = nullptr) {
     u8 tail[2 * kSpare];
-    for (size_t i = 0; i < kSpare; ++i) tail[2 * i] = 100, tail[2 * i + 1] = 0;
-    const size_t size = kGainRow * RaceSoundTables::kViews, lead = kGainRow - sizeof tail;
+    const size_t tail_bytes = 2 * spare;
+    for (size_t i = 0; i < spare; ++i) tail[2 * i] = 100, tail[2 * i + 1] = 0;
+    const size_t size = kGainRow * RaceSoundTables::kViews, lead = kGainRow - tail_bytes;
     const u8* const begin = d.data();
     const u8* const end = begin + d.size();
     for (const u8* p = begin;;) {
-        p = std::search(p, end, tail, tail + sizeof tail);
+        p = std::search(p, end, tail, tail + tail_bytes);
         if (p == end) return false;
         const size_t at = size_t(p - begin);
         bool ok = at >= lead && (at - lead) % 2 == 0 && at - lead + size <= d.size();
-        for (int v = 1; ok && v < RaceSoundTables::kViews; ++v) ok = std::memcmp(p + kGainRow * size_t(v), tail, sizeof tail) == 0;
-        for (size_t k = 0; ok && k < size; k += 2) ok = s16_at(d, at - lead + k) >= 0;
+        for (int v = 1; ok && v < RaceSoundTables::kViews; ++v) ok = std::memcmp(p + kGainRow * size_t(v), tail, tail_bytes) == 0;
+        for (size_t k = 0; ok && k < size; k += 2) {
+            const s16 val = s16_at(d, at - lead + k);
+            ok = val >= 0 && (!require_afterfire || val <= 10000);
+        }
+        if (ok && require_afterfire) {
+            const size_t base = at - lead;
+            RaceSoundTables probe;
+            ok = find_afterfire(d, base, probe) && s16_at(d, base) > 100 && s16_at(d, base + 2) > 100 && s16_at(d, base + kGainRow + 4) == 0 &&
+                 s16_at(d, base + 3 * kGainRow + 4) == 0;
+        }
         if (ok) {
             for (int v = 0; v < RaceSoundTables::kViews; ++v)
                 for (int c = 0; c < RaceSoundTables::kChannels; ++c)
@@ -44,6 +57,10 @@ bool find_gains(ByteSpan d, RaceSoundTables& t, size_t* where = nullptr) {
         }
         ++p;
     }
+}
+
+bool find_gains(ByteSpan d, RaceSoundTables& t, size_t* where = nullptr) {
+    return find_gains_with_spare(d, t, kSpare, false, where) || find_gains_with_spare(d, t, 2, true, where);
 }
 
 // Prologue's views' gains (its 0x3B3978 reads them): five rows of sixteen floats, one per
@@ -119,33 +136,60 @@ bool find_params(ByteSpan d, RaceSoundTables& t) {
         const size_t b = at + kRecord * n;
         if (b + kBlock > d.size()) continue;
         const u8* p = d.data() + b;
-        // (the wind's and the cabin's speeds and revs rise; the whine's torque is not 0)
-        if (p[0x02] == 0 || p[0x10] >= p[0x11] || p[0x12] > p[0x13] || p[0x17] >= p[0x18] || p[0x09] >= p[0x0A]) continue;
-        RaceSoundTables::Params& o = t.params;
         const float kmh10 = 10.0f / 3.6f; // a byte counts 10 km/h
-        const float drag = float(p[0x0E]) / 10.0f;
         const auto square = [](float v) { return v * v; };
-        o.wind_gain = drag * square(float(p[0x0F]) / 10.0f / 100.0f);
-        o.wind_speed_lo = float(p[0x10]) * kmh10, o.wind_speed_hi = float(p[0x11]) * kmh10;
-        o.wind_rpm_lo = float(p[0x12]) * 100.0f, o.wind_rpm_hi = float(p[0x13]) * 100.0f;
-        o.wind_max = float(p[0x14]) / 10.0f;
-        o.incar_gain = drag * square(float(p[0x16]) / 10.0f / 100.0f);
-        o.incar_speed_lo = float(p[0x17]) * kmh10, o.incar_speed_hi = float(p[0x18]) * kmh10;
-        o.incar_pitch_lo = float(p[0x19]) / 100.0f, o.incar_pitch_hi = float(p[0x1A]) / 100.0f;
-        o.incar_max = float(p[0x1B]) / 10.0f;
-        o.roar_narrow = float(p[0x06]) / 100.0f, o.roar_wide = float(p[0x07]) / 100.0f;
-        o.roar_gain = float(p[0x08]) / 100.0f;
-        o.roar_speed_lo = float(p[0x09]) * kmh10, o.roar_speed_hi = float(p[0x0A]) * kmh10;
-        o.roar_pitch_lo = float(p[0x0B]) / 100.0f, o.roar_pitch_hi = float(p[0x0C]) / 100.0f;
-        o.roar_max = float(p[0x0D]) / 10.0f;
-        o.whine_gain_lo = float(p[0x00]) / 100.0f, o.whine_gain_hi = float(p[0x01]) / 100.0f;
-        o.whine_torque = float(p[0x02]) * 9.8f; // kgf m
-        o.whine_pitch_lo = float(p[0x04]) / 10.0f;
-        o.whine_pitch_rate = (float(p[0x03]) / 10.0f - o.whine_pitch_lo) / 1047.1976f; // (over 10,000 turns a minute)
-        o.engine_level = float(p[0x1C]) / 100.0f, o.exhaust_level = float(p[0x1D]) / 100.0f;
-        o.turbine_level = float(p[0x1E]) / 100.0f, o.blowoff_scale = float(p[0x1F]) / 10.0f;
-        o.clash_scale = float(p[0x26]) / 100.0f, o.clash_mid = float(p[0x28]) / 100.0f, o.clash_hard = float(p[0x29]) / 100.0f;
-        return true;
+        RaceSoundTables::Params& o = t.params;
+        // Retail GT4: 42-byte (0x2A) params block right after the tire curve records.
+        if (p[0x02] != 0 && p[0x10] < p[0x11] && p[0x12] <= p[0x13] && p[0x17] < p[0x18] && p[0x09] < p[0x0A]) {
+            const float drag = float(p[0x0E]) / 10.0f;
+            o.wind_gain = drag * square(float(p[0x0F]) / 10.0f / 100.0f);
+            o.wind_speed_lo = float(p[0x10]) * kmh10, o.wind_speed_hi = float(p[0x11]) * kmh10;
+            o.wind_rpm_lo = float(p[0x12]) * 100.0f, o.wind_rpm_hi = float(p[0x13]) * 100.0f;
+            o.wind_max = float(p[0x14]) / 10.0f;
+            o.incar_gain = drag * square(float(p[0x16]) / 10.0f / 100.0f);
+            o.incar_speed_lo = float(p[0x17]) * kmh10, o.incar_speed_hi = float(p[0x18]) * kmh10;
+            o.incar_pitch_lo = float(p[0x19]) / 100.0f, o.incar_pitch_hi = float(p[0x1A]) / 100.0f;
+            o.incar_max = float(p[0x1B]) / 10.0f;
+            o.roar_narrow = float(p[0x06]) / 100.0f, o.roar_wide = float(p[0x07]) / 100.0f;
+            o.roar_gain = float(p[0x08]) / 100.0f;
+            o.roar_speed_lo = float(p[0x09]) * kmh10, o.roar_speed_hi = float(p[0x0A]) * kmh10;
+            o.roar_pitch_lo = float(p[0x0B]) / 100.0f, o.roar_pitch_hi = float(p[0x0C]) / 100.0f;
+            o.roar_max = float(p[0x0D]) / 10.0f;
+            o.whine_gain_lo = float(p[0x00]) / 100.0f, o.whine_gain_hi = float(p[0x01]) / 100.0f;
+            o.whine_torque = float(p[0x02]) * 9.8f; // kgf m
+            o.whine_pitch_lo = float(p[0x04]) / 10.0f;
+            o.whine_pitch_rate = (float(p[0x03]) / 10.0f - o.whine_pitch_lo) / 1047.1976f; // (over 10,000 turns a minute)
+            o.engine_level = float(p[0x1C]) / 100.0f, o.exhaust_level = float(p[0x1D]) / 100.0f;
+            o.turbine_level = float(p[0x1E]) / 100.0f, o.blowoff_scale = float(p[0x1F]) / 10.0f;
+            o.clash_scale = float(p[0x26]) / 100.0f, o.clash_mid = float(p[0x28]) / 100.0f, o.clash_hard = float(p[0x29]) / 100.0f;
+            return true;
+        }
+        // Online Public Beta / Spec II (SCUS-97436): expanded 64-byte (0x40) params block (0x663AF8, read by 0x212250..0x21268C).
+        if (b + 0x40 <= d.size() && p[0x02] != 0 && p[0x05] == 0 && p[0x06] == 0 && p[0x07] == 0 && p[0x0B] < p[0x0C] && p[0x12] < p[0x13] &&
+            p[0x14] <= p[0x15] && p[0x1A] < p[0x1B] && p[0x30] > 0 && p[0x31] > 0) {
+            const float drag = float(p[0x10]) / 10.0f;
+            o.whine_gain_lo = float(p[0x00]) / 100.0f, o.whine_gain_hi = float(p[0x01]) / 100.0f;
+            o.whine_torque = float(p[0x02]) * 9.8f;
+            o.whine_pitch_lo = float(p[0x04]) / 10.0f;
+            o.whine_pitch_rate = (float(p[0x03]) / 10.0f - o.whine_pitch_lo) / 1047.1976f;
+            o.roar_narrow = float(p[0x08]) / 100.0f, o.roar_wide = float(p[0x09]) / 100.0f;
+            o.roar_gain = float(p[0x0A]) / 100.0f;
+            o.roar_speed_lo = float(p[0x0B]) * kmh10, o.roar_speed_hi = float(p[0x0C]) * kmh10;
+            o.roar_pitch_lo = float(p[0x0D]) / 100.0f, o.roar_pitch_hi = float(p[0x0E]) / 100.0f;
+            o.roar_max = float(p[0x0F]) / 10.0f;
+            o.wind_gain = drag * square(float(p[0x11]) / 10.0f / 100.0f);
+            o.wind_speed_lo = float(p[0x12]) * kmh10, o.wind_speed_hi = float(p[0x13]) * kmh10;
+            o.wind_rpm_lo = float(p[0x14]) * 100.0f, o.wind_rpm_hi = float(p[0x15]) * 100.0f;
+            o.wind_max = float(p[0x16]) / 10.0f;
+            o.incar_gain = drag * square(float(p[0x19]) / 10.0f / 100.0f);
+            o.incar_speed_lo = float(p[0x1A]) * kmh10, o.incar_speed_hi = float(p[0x1B]) * kmh10;
+            o.incar_pitch_lo = float(p[0x1C]) / 100.0f, o.incar_pitch_hi = float(p[0x1D]) / 100.0f;
+            o.incar_max = float(p[0x1E]) / 10.0f;
+            o.engine_level = float(p[0x30]) / 100.0f, o.exhaust_level = float(p[0x31]) / 100.0f;
+            o.turbine_level = float(p[0x32]) / 100.0f, o.blowoff_scale = float(p[0x33]) / 10.0f;
+            o.clash_scale = float(p[0x3A]) / 100.0f, o.clash_mid = float(p[0x3C]) / 100.0f, o.clash_hard = float(p[0x3D]) / 100.0f;
+            return true;
+        }
     }
     return false;
 }

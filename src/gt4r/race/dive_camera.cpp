@@ -110,6 +110,7 @@ bool DiveDirector::load(ByteSpan program, u32 load_address) {
     auto f = [&](u32 at) {
         if (release == sim::Release::Japan) at -= (at >= 0x622700 ? 0x8AA8 : 0x8AA0) + before_japan;
         else if (release == sim::Release::SimplifiedChinese) at += at >= 0x622700 ? 0x2C58 : 0x2D40;
+        else if (release == sim::Release::OnlineBeta) at += at >= 0x622700 ? 0x41468u : 0x41948u;
         float v = 0;
         if (at >= load_address && at - load_address + 4 <= program.size()) std::memcpy(&v, program.data() + (at - load_address), 4);
         else v = NAN;

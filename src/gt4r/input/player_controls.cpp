@@ -331,22 +331,27 @@ RaceInput modern_input(const PadState& menu, const PadState& race) {
     return in;
 }
 
-RaceInput read_player(const gt3r::InputManager& input, int player, const WheelSettings& wheel, Mode mode) {
+RaceInput read_player(const gt3r::InputManager& input, int player, const WheelSettings& wheel, Mode mode, bool trigger_sensitivity) {
     const PortConfig config; // (the game's own assignments; a saved game's are not read)
     const PadState &menu = input.pad(player), &race = input.race_pad(player);
     const bool nitrous = nitrous_held(input, player);
     if (input.wheel_steering(player)) {
         GamePort port = wheel_port(menu, race, wheel);
         if (nitrous) press_keys(port, config, wheel.wheel == 2 ? Device::Jaguar : Device::Cheetah, ButtonAction::Special);
-        return read_port(port, config, mode);
+        return read_port(port, config, mode, trigger_sensitivity);
     }
     if (console_layout(input, player)) {
         GamePort port = pad_port(menu, race);
         if (nitrous) press_keys(port, config, Device::DualShock2, ButtonAction::Special);
-        return read_port(port, config, mode);
+        return read_port(port, config, mode, trigger_sensitivity);
     }
     if (mode == Mode::Watch) return {};
     RaceInput in = modern_input(menu, race);
+    if (trigger_sensitivity) {
+        auto scale_linear = [](u16 v) { return u16(std::min<s32>(s32(v) * 100 / 90, 0x1000)); };
+        if (in.frame.flags & 2) in.frame.throttle = scale_linear(in.frame.throttle);
+        if (in.frame.flags & 4) in.frame.brake = scale_linear(in.frame.brake);
+    }
     if (nitrous) press(in, ButtonAction::Special);
     if (mode == Mode::DriveNoDirections && (in.frame.flags & 1) == 0) in.frame.steer = 0;
     return in;

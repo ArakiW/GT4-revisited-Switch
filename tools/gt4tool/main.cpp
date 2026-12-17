@@ -29,7 +29,11 @@
 #include "gt4r/formats/course/course_file.h"
 #include "gt4r/formats/course/runway.h"
 #include "gt4r/formats/db/specdb.h"
+#include "gt4r/formats/model/car_model.h"
 #include "gt4r/formats/model/mdls.h"
+#include "gt4r/formats/model/mdls_skin.h"
+#include "gt4r/race/driver_figure.h"
+#include "gt4r/race/driver_posture.h"
 #include "gt4r/menu/font.h"
 #include "gt4r/menu/project.h"
 #include "gt4r/menu/runtime.h"
@@ -273,6 +277,169 @@ int cmd_model_survey(Disc& disc, const Args& a) {
     for (const auto& [kind, n] : st.unknown_kinds) std::printf("  left out: %zu x %s\n", n, kind.c_str());
     for (const auto& [what, row] : errors) std::printf("  %zu x %s (first: %s)\n", row.first, what.c_str(), row.second.c_str());
     return ok == sets ? 0 : 1;
+}
+
+// Exhaustive geometry, skinning, weight, bone, suspension-link & posed-driver audit across the entire disc.
+int cmd_model_audit(Disc& disc, const Args& a) {
+    const std::string prefix = a.empty() ? "" : a[0];
+    size_t files = 0, sets = 0, skinned_sets = 0, cars_audited = 0, drivers_posed = 0;
+    size_t bad_decode = 0, bad_nan = 0, bad_bounds = 0, bad_skin_weights = 0, bad_skin_bones = 0, bad_driver = 0, bad_links = 0;
+    std::vector<std::string> anomalies;
+    auto flag = [&](const std::string& msg) {
+        if (anomalies.size() < 80) anomalies.push_back(msg);
+    };
+    std::map<std::string, Bytes> char_cache;
+    auto read_cached = [&](const std::string& path) -> ByteSpan {
+        auto it = char_cache.find(path);
+        if (it == char_cache.end()) {
+            const gt3r::Volume::Entry* e = disc.volume().find(path);
+            it = char_cache.emplace(path, e ? disc.volume().read(*e) : Bytes{}).first;
+        }
+        return it->second;
+    };
+    auto check_model_bounds = [&](const gt3r::scene::Model& m, float max_coord, const std::string& tag) {
+        float worst = 0.0f;
+        bool has_nan = false;
+        for (const gt3r::scene::Mesh& mesh : m.meshes) {
+            for (const gt3r::scene::Vertex& v : mesh.vertices) {
+                for (int k = 0; k < 3; ++k) {
+                    if (!std::isfinite(v.pos[k]) || !std::isfinite(v.normal[k])) has_nan = true;
+                    else worst = std::max(worst, std::fabs(v.pos[k]));
+                }
+            }
+        }
+        if (has_nan) {
+            ++bad_nan;
+            flag("NaN/Inf in " + tag);
+        } else if (worst > max_coord) {
+            ++bad_bounds;
+            char buf[256];
+            std::snprintf(buf, sizeof buf, "HUGE bounds (%.2fm > %.1fm) in %s", double(worst), double(max_coord), tag.c_str());
+            flag(buf);
+        }
+    };
+    for (const gt3r::Volume::Entry& e : disc.volume().entries()) {
+        if (e.path.compare(0, prefix.size(), prefix) != 0 || e.size > (64u << 20)) continue;
+        const Bytes data = disc.volume().read(e);
+        const bool is_course = e.path.rfind("crs/", 0) == 0;
+        const float max_c = is_course ? 100000.0f : (e.path.rfind("pit/", 0) == 0 ? 50.0f : 15.0f);
+        const std::vector<size_t> found = mdls::find_model_sets(data);
+        if (!found.empty()) ++files;
+        for (size_t off : found) {
+            ++sets;
+            const ByteSpan set = ByteSpan(data).subspan(off);
+            try {
+                const mdls::Header h = mdls::read_header(set);
+                const std::vector<mdls::Bone> bones = mdls::read_bones(set);
+                u32 max_bone_slot = 0;
+                for (const mdls::Bone& b : bones) max_bone_slot = std::max(max_bone_slot, b.index + 1);
+                bool any_skinned = false;
+                for (u32 s = 0; s < h.shapes; ++s) {
+                    const u32 so = rd32(set, h.shape_table + 4 * size_t(s));
+                    const u32 flags = rd16(set, so + 8);
+                    if (!(flags & mdls::kShapeSkinned)) continue;
+                    any_skinned = true;
+                    const u32 cnt = rd16(set, so + 10);
+                    for (u32 k = 0; k < cnt; ++k) {
+                        const size_t pe = so + 0x10 + 8 * size_t(k);
+                        const size_t at = so + rd32(set, pe) + size_t(rd16(set, pe + 4)) * 16;
+                        const mdls::SkinBlock sb = mdls::read_skin_block(set, at, (flags & mdls::kShapeSkinPacked) != 0);
+                        for (const mdls::SkinVertex& sv : sb.vertices) {
+                            const float wsum = sv.weights[0] + sv.weights[1] + sv.weights[2] + sv.weights[3];
+                            if (!std::isfinite(wsum) || wsum < 0.90f || wsum > 1.10f) {
+                                ++bad_skin_weights;
+                                char buf[256];
+                                std::snprintf(buf, sizeof buf, "BAD skin wsum=%.3f in %s @0x%zX shape=%u pkt=%u", double(wsum), e.path.c_str(), off, s, k);
+                                flag(buf);
+                                break;
+                            }
+                            for (int bi = 0; bi < 4; ++bi) {
+                                if (sv.weights[size_t(bi)] > 0.001f && max_bone_slot > 0 && sv.bones[size_t(bi)] >= max_bone_slot) {
+                                    ++bad_skin_bones;
+                                    char buf[256];
+                                    std::snprintf(buf, sizeof buf, "BAD bone=%u (>=%u) in %s @0x%zX", sv.bones[size_t(bi)], max_bone_slot, e.path.c_str(), off);
+                                    flag(buf);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (any_skinned) ++skinned_sets;
+                mdls::Options o;
+                o.textures = false;
+                const gt3r::scene::Model m = mdls::build_model(set, o);
+                check_model_bounds(m, max_c, e.path);
+            } catch (const std::exception& ex) {
+                ++bad_decode;
+                flag("DECODE ERR in " + e.path + ": " + ex.what());
+            }
+        }
+        // Full CAR4 audit: cockpit posture, posed skinned driver, suspension links!
+        if (car::CarFile::is_car(data) && (e.path.rfind("car/lod/", 0) == 0 || e.path.rfind("car/open/", 0) == 0)) {
+            ++cars_audited;
+            try {
+                const car::CarFile cf = car::CarFile::parse(data);
+                for (const car::SuspensionLink& l : car::suspension_links(data, cf)) {
+                    for (int i = 0; i < 3; ++i)
+                        for (int k = 0; k < 3; ++k)
+                            if (!std::isfinite(l.points[i].pos[k]) || std::fabs(l.points[i].pos[k]) > 10.0f) {
+                                ++bad_links;
+                                flag("BAD suspension link in " + e.path);
+                            }
+                }
+                const race::CockpitBytes cb = race::read_cockpit_bytes(data);
+                const race::posture::FigureClass cls = race::posture::figure_class(cb.kind);
+                if (cls != race::posture::FigureClass::None) {
+                    const ByteSpan drv = cf.driver ? ByteSpan(data).subspan(cf.driver)
+                                                   : read_cached(race::character_driver_file(cb.kind, cb.co_driver, 0));
+                    if (!drv.empty() && mdls::is_mdls(drv)) {
+                        const race::posture::Cockpit cp = race::posture::read_posture_cockpit(data, false);
+                        race::posture::Skeleton skel = race::driver_skeleton(drv);
+                        const std::vector<mdls::Bone> bones = mdls::read_bones(drv);
+                        const mdls::SkinTable skin = bones.empty() ? mdls::SkinTable{} : mdls::SkinTable::of(drv);
+                        race::posture::DriverRecord rec;
+                        rec.at(0x34) = race::posture::f(0.4f); // steering wheel angle
+                        const race::posture::PostureInput in =
+                            cls == race::posture::FigureClass::Board ? race::posture::still_posture(cp)
+                                                                     : race::posture::driving_posture(cp, rec, {}, {}, false);
+                        race::posture::Controls ctrl = in.controls;
+                        race::posture::solve(ctrl, skel, in.places, in.has_gaze ? &in.gaze : nullptr);
+                        u32 slots = 0;
+                        for (const mdls::Bone& b : bones) slots = std::max(slots, b.index + 1);
+                        mdls::Palette palette(slots, gt3r::render::Mat4::identity());
+                        for (const mdls::Bone& b : bones)
+                            for (int n = 0; n < race::posture::kNodes; ++n)
+                                if (b.name == race::posture::kNodeNames[n]) palette[b.index] = race::node_matrix(skel[n]) * b.inverse_bind;
+                        mdls::Converted conv(drv, mdls::Scene{});
+                        for (const race::DriverPart& dp : race::driver_parts(drv)) {
+                            if (!dp.skinned || dp.node >= 0) continue;
+                            gt3r::gtm1::Options go;
+                            go.node = int(dp.model);
+                            go.textures = false;
+                            gt3r::scene::Model dm = conv.build(go, e.path + "/driver");
+                            if (!skin.empty()) {
+                                mdls::BoundSkin bs(dm.meshes, skin);
+                                std::vector<gt3r::scene::Mesh> posed;
+                                bs.pose(palette, posed);
+                                dm.meshes = std::move(posed);
+                            }
+                            check_model_bounds(dm, 4.0f, e.path + "/posed_driver");
+                        }
+                        ++drivers_posed;
+                    }
+                }
+            } catch (const std::exception& ex) {
+                ++bad_driver;
+                flag("CAR4/DRIVER ERR in " + e.path + ": " + ex.what());
+            }
+        }
+    }
+    std::printf("AUDIT: %zu files, %zu sets (%zu skinned), %zu cars, %zu drivers posed\n", files, sets, skinned_sets, cars_audited, drivers_posed);
+    std::printf("ISSUES: decode=%zu nan=%zu bounds=%zu skin_weights=%zu skin_bones=%zu driver=%zu links=%zu\n",
+                bad_decode, bad_nan, bad_bounds, bad_skin_weights, bad_skin_bones, bad_driver, bad_links);
+    for (const std::string& s : anomalies) std::printf("  [!] %s\n", s.c_str());
+    return (bad_decode + bad_nan + bad_bounds + bad_skin_weights + bad_skin_bones + bad_driver + bad_links) == 0 ? 0 : 1;
 }
 
 // Every course's road: sizes, and how its tables hang together.
@@ -628,6 +795,7 @@ const Command kCommands[] = {
     {"model", "<disc> <path>", 1, cmd_model},
     {"runway-survey", "<disc> [prefix]", 0, cmd_runway_survey},
     {"model-survey", "<disc> [prefix] [textures]", 0, cmd_model_survey},
+    {"model-audit", "<disc> [prefix]", 0, cmd_model_audit},
     {"sound", "<disc> survey | bank <path> | effects | music | seq... | se-wav... | car... (see cmd_sound.cpp)", 1, cmd_sound},
     {"race", "<disc> rail <course> [seconds] | sections <course>", 2, cmd_race},
     {"prologue", "<disc> program | survey | drivers | hud (cmd_prologue.cpp)", 1, cmd_prologue},

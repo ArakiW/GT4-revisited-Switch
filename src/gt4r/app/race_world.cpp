@@ -508,9 +508,14 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
             if (app.disc()) program = app.disc()->program_image();
         } catch (const std::exception&) { // (the sound's tables stay flat)
         }
-        m.sound = std::make_unique<audio::RaceSound>(vfs, engine.voices(), sound->driver(), sound->library_ptr(), audio::RaceSoundTables::from_program(program ? ByteSpan(program->program) : ByteSpan{}), music);
-        for (const WorldEntry& e : setup.entries)
+        const audio::RaceSoundTables st = audio::RaceSoundTables::from_program(program ? ByteSpan(program->program) : ByteSpan{});
+        LOG_INFO("Race sound: tables gains=%d mics=%d params=%d afterfire=%d", int(st.found_gains), int(st.found_mics), int(st.found_params), int(st.found_afterfire));
+        m.sound = std::make_unique<audio::RaceSound>(vfs, engine.voices(), sound->driver(), sound->library_ptr(), st, music);
+        for (const WorldEntry& e : setup.entries) {
             if (!m.sound->add_car(*app.db(), e.label, e.equipment ? &*e.equipment : nullptr)) LOG_WARN("Drive: no engine sound for %s", e.label.c_str());
+        }
+        if (m.sound->cars() > 0)
+            LOG_INFO("Race sound: car 0 banks engine=%s exhaust=%s", m.sound->car(0).files().engine.c_str(), m.sound->car(0).files().exhaust.c_str());
         m.sound->set_course(course_->section(course::kSlotSound), std::make_shared<const course::Runway>(course_->road()));
         // The volumes and output of the game's options, and the player's play list of racing music.
         m.sound->set_options(audio::race_sound_options(setup.options));

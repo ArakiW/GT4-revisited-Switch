@@ -298,6 +298,8 @@ Bytes write_game(const GameState& s, const Codes& codes) {
     for (const auto& [name, at] : kLanNumbers)
         if (const auto it = s.options.find(name); it != s.options.end())
             if (const s32* v = std::get_if<s32>(&it->second)) put32(b, kLan + at, u32(*v));
+    // Online Public Beta / Spec II OptionNetwork::entrance_addr (64 bytes at kNetwork + 0x00, unused zeros in retail GT4).
+    if (const std::string addr = s.option_text("entrance_addr"); !addr.empty()) put_text(b, kNetwork, 0x40, addr);
     // The options that are numbers, and the zone.
     for (const OptionField& f : kOptionNumbers)
         if (const auto it = s.options.find(f.name); it != s.options.end())
@@ -516,6 +518,7 @@ bool read_game(ByteSpan p, GameState& s, const Codes& codes, std::vector<int>* r
     }
     for (const auto& [name, at] : kLanNames) s.options[name] = get_text(p, kLan + at, 0x40);
     for (const auto& [name, at] : kLanNumbers) s.options[name] = s32(get32(p, kLan + at));
+    if (const std::string addr = get_text(p, kNetwork, 0x40); !addr.empty()) s.options["entrance_addr"] = addr;
     for (const OptionField& f : kOptionNumbers) s.options[f.name] = s32(get32(p, option(f.at)));
     if (const u32 z = get32(p, kGameZone); z > 0 && z < std::size(kZones)) s.options["game_zone"] = std::string(kZones[z]);
     for (const auto& [name, bit] : kDisplayBits) s.options[name] = s32((get32(p, option(kDisplayWord)) & bit) != 0);

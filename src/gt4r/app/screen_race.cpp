@@ -173,6 +173,7 @@ struct Setup {
     bool reflection = true;
     bool rail = false;     // the stand-in simulation instead of the game's
     bool scripted = false; // from GT4R_RACE: no lists
+    bool view_given = false; // `view=` explicitly set by GT4R_RACE
     race::StartType start = race::StartType::Ten;
     int start_seconds = 0;
     float start_speed = 0; // a rolling start's (metres per second)
@@ -230,6 +231,7 @@ struct Setup {
     int penalty_option = 0, tire_damage = 0;         // an arcade race's options (race::arcade_rules)
     bool penalty_given = false;
     int auto_after = 0;                              // `auto_after=<steps>`: the computer takes the player's car from that step (checks)                      // `penalty=<0..2>`: the option over the event's row without the menus
+    menu::GameState::Spec2State spec2;               // Spec II (SCUS-97436) cameras, gauge mode, transmission volume, GT3 chase cam
 };
 
 // An online race's set-up: our car entry 0, the others in grid order, every car as its owner sent it on its place of the grid.
@@ -270,7 +272,13 @@ Setup setup_from_env() {
         else if (k == "car") s.car = v;
         else if (k == "cars") s.cars = std::clamp(std::atoi(v.c_str()), 1, 16);
         else if (k == "view") {
-            s.view = v == "in" ? race::DriveCamera::kInCar : v == "roof" ? race::DriveCamera::kRoof : race::DriveCamera::kChase;
+            s.view_given = true;
+            s.view = v == "in" ? race::DriveCamera::kInCar
+                     : (v == "roof" || v == "bonnet") ? race::DriveCamera::kRoof
+                     : v == "spec2roof" ? race::DriveCamera::kSpec2Roof
+                     : v == "interior" ? race::DriveCamera::kInterior
+                     : v == "raised" ? race::DriveCamera::kHighChase
+                     : race::DriveCamera::kChase;
             if (v == "back") s.look_back = true;
             if (v == "tv") s.view = kTvView;
             if (!v.empty() && std::isdigit(static_cast<unsigned char>(v[0]))) s.view = std::atoi(v.c_str());
@@ -910,6 +918,14 @@ public:
             goal_v_ = r.gtrw && r.goal_v > 0 && r.goal_v < r.length - 1 ? r.goal_v : -1;
             gt3_road_ = r.gtrw != nullptr;
             camera_.set_prologue(gt3_road_);
+            spec2_ = setup.spec2;
+            if (!spec2_.active && release_ == sim::Release::OnlineBeta) {
+                spec2_.active = true;
+                if (const auto it = setup.options.find("entrance_addr"); it != setup.options.end())
+                    if (const std::string* a = std::get_if<std::string>(&it->second)) menu::parse_spec2_entrance_addr(*a, spec2_);
+            }
+            apply_spec2();
+            if (spec2_.active) set_sound_options(setup.options);
             if (gt3_road_ && app.disc()) try { // (Prologue's camera on a finished license test)
                     const sim::Program program = sim::Program::load(*app.disc());
                     const auto real = [&](u32 at) { return std::bit_cast<float>(program.w(at)); };
@@ -932,7 +948,13 @@ public:
                      double(world_->start_race().goal));
         customs_ = setup.custom_cameras;
         mount_ = gt3_road_ ? race::DriveCamera::prologue_view(setup.view) : setup.view;
+        if (spec2_.active && !setup.view_given && mount_ == race::DriveCamera::kRoof && !spec2_.cam_bonnet && spec2_.cam_roof)
+            mount_ = race::DriveCamera::kSpec2Roof;
         if (race::DriveCamera::custom(mount_) && !custom()) mount_ = race::DriveCamera::kInCar; // (a camera since deleted or disabled)
+        if (!setup.options.empty()) {
+            const menu::GameSettings gs = menu::settings_from(setup.options);
+            replay_style_ = gs.replay_mode == "DIVE" ? race::ReplayStyle::Dive : gs.replay_display ? race::ReplayStyle::Display : race::ReplayStyle::Plain;
+        }
         load_driving_line(app);
         begin_run(setup.bspec);
         begin_driving_line(false);
@@ -2273,7 +2295,26 @@ public:
     // One of the car's own views (not a chase view, not the TV camera), outside replays.
     bool car_view() const {
         if (const gt3r::race::CustomCamera* c = custom(); c && !viewing()) return c->incar_hud; // (the camera's own HUD layout)
+        if (!viewing() && spec2_.active) {
+            if (spec2_.gauge_mode == 0) return true;  // Spec II: always full bumper gauges
+            if (spec2_.gauge_mode == 1) return false; // Spec II: always compact chase bar
+            // Spec II default (-1, 0x68AA04): bumper (0), bonnet (6), roof (7) -> full gauges; chase (1), interior (18), raised (20) -> chase bar.
+            return mount_ == race::DriveCamera::kInCar || mount_ == race::DriveCamera::kInCarNoMirror || mount_ == race::DriveCamera::kBumper ||
+                   mount_ == race::DriveCamera::kRoof || mount_ == race::DriveCamera::kSpec2Roof;
+        }
         return !viewing() && !race::DriveCamera::chase(mount_) && mount_ != kTvView && !race::DriveCamera::custom(mount_);
+    }
+    void set_spec2(const menu::GameState::Spec2State& s) {
+        spec2_ = s;
+        if (!spec2_.active && release_ == sim::Release::OnlineBeta) spec2_.active = true;
+        apply_spec2();
+    }
+    const menu::GameState::Spec2State& spec2() const { return spec2_; }
+    void set_laps(int laps) { setup_.laps = laps; }
+    int laps() const { return setup_.laps; }
+    void apply_spec2() {
+        camera_.set_gt3_chase(spec2_.active && spec2_.gt3_cam);
+        camera_.set_no_nod(spec2_.active || release_ == sim::Release::OnlineBeta);
     }
     // The player's own camera in view (engine race/custom_cameras.h), or null.
     const gt3r::race::CustomCamera* custom() const {
@@ -2315,7 +2356,11 @@ public:
     // The game's sound options as they are now (the volumes and the output: the Options page can be reached from the pre-race
     // page, after the race was built), for the run or the replay about to start.
     void set_sound_options(const std::map<std::string, menu::OptionValue>& options) {
-        if (audio::RaceSound* s = world_->sound()) s->set_options(audio::race_sound_options(options));
+        if (audio::RaceSound* s = world_->sound()) {
+            audio::RaceSoundOptions o = audio::race_sound_options(options);
+            if (spec2_.active) o.transmission_volume = spec2_.transmission_volume;
+            s->set_options(o);
+        }
     }
     audio::Narration* narration() const {
         audio::AppSound* sound = app_ ? app_->sound() : nullptr;
@@ -2904,8 +2949,23 @@ public:
         using race::DriveCamera;
         std::vector<int> views(std::begin(DriveCamera::kViews), std::end(DriveCamera::kViews));
         if (gt3_road_) views.assign(std::begin(DriveCamera::kPrologueViews), std::end(DriveCamera::kPrologueViews));
+        else if (spec2_.active) {
+            views = {DriveCamera::kInCar, DriveCamera::kChase};
+            if (spec2_.cam_bonnet) views.push_back(DriveCamera::kRoof);
+            if (spec2_.cam_roof) views.push_back(DriveCamera::kSpec2Roof);
+            if (spec2_.cam_interior) views.push_back(DriveCamera::kInterior);
+            if (spec2_.cam_raised) views.push_back(DriveCamera::kHighChase);
+        }
         if (all_views_) {
-            views = {DriveCamera::kInCar, DriveCamera::kInCarNoMirror, DriveCamera::kBumper, DriveCamera::kChase, DriveCamera::kFarChase, gt3_road_ ? DriveCamera::kHighChase : DriveCamera::kRoof};
+            if (spec2_.active) {
+                views = {DriveCamera::kInCar, DriveCamera::kInCarNoMirror, DriveCamera::kBumper, DriveCamera::kChase, DriveCamera::kFarChase};
+                if (spec2_.cam_bonnet) views.push_back(DriveCamera::kRoof);
+                if (spec2_.cam_roof) views.push_back(DriveCamera::kSpec2Roof);
+                if (spec2_.cam_interior) views.push_back(DriveCamera::kInterior);
+                if (spec2_.cam_raised) views.push_back(DriveCamera::kHighChase);
+            } else {
+                views = {DriveCamera::kInCar, DriveCamera::kInCarNoMirror, DriveCamera::kBumper, DriveCamera::kChase, DriveCamera::kFarChase, gt3_road_ ? DriveCamera::kHighChase : DriveCamera::kRoof};
+            }
             if (!replay_script_.records.empty()) views.push_back(kTvView);
         }
         // Then the player's own cameras.
@@ -3936,6 +3996,7 @@ private:
     float gear_flash_ = 0;
     bool stop_area_ = false, license_failed_ = false; // a license test's stopping box
     sim::Release release_ = sim::Release::Us;          // the disc's release (its own license rules)
+    menu::GameState::Spec2State spec2_;                // Spec II (SCUS-97436) runtime toggles
     bool wrong_way_ = false;
     float wrong_prev_ = -1;
     bool run_ended_ = false, run_driven_ = false;     // Prologue's test is over (the end given to the car's driver)
@@ -4131,6 +4192,7 @@ public:
             if (menus_) {
                 const menu::RaceRequest& q = menus_->game().race;
                 setup_.options = menus_->game().options;
+                setup_.spec2 = menus_->game().spec2;
                 pictures_from_options(setup_.options);
                 // The garage car's own parts and settings (the sheet in use).
                 if (q.garage_slot >= 0) {
@@ -4271,6 +4333,7 @@ public:
             own_menus_->boot();
             menus_ = own_menus_.get(), sequence_ = setup_.sequence;
             setup_.options = menus_->game().options;
+            setup_.spec2 = menus_->game().spec2;
             setup_.playlist = playlist_from(menus_->game().bgm_playlist);
             setup_.playlist_bytes = save::playlist_block(menus_->game().bgm_playlist);
             menu::RaceRequest& q = menus_->game().race;
@@ -4323,6 +4386,14 @@ public:
                 LOG_WARN("Drive: the saved replay: %s", e.what());
             }
         }
+        if (setup_.options.empty()) {
+            if (const std::optional<std::string> t = host::read_text(app.save_dir() + "gt4r-options.txt")) {
+                menu::GameState tmp;
+                tmp.options_from_text(*t);
+                setup_.options = std::move(tmp.options);
+                if (!setup_.spec2.active && tmp.spec2.active) setup_.spec2 = tmp.spec2;
+            }
+        }
         settings_ = menu::settings_from(setup_.options);
         controllers_ = settings_.controllers;
         if (menus_) setup_.player = player_choice(true);
@@ -4340,7 +4411,9 @@ public:
             const auto camera = [&](const char* key) { return gt3r::to_lower(app.config().get("cameras", key).value_or("")); };
             const std::string last = camera("last_view");
             const int own = last.empty() ? -1 : std::atoi(last.c_str());
+            const bool spec2_view = own == race::DriveCamera::kRoof || own == race::DriveCamera::kSpec2Roof || own == race::DriveCamera::kInterior || own == race::DriveCamera::kHighChase;
             const bool known = own == race::DriveCamera::kInCarNoMirror || own == race::DriveCamera::kBumper || own == race::DriveCamera::kFarChase;
+            if (setup_.spec2.active && spec2_view && settings_.view == race::DriveCamera::option(own)) setup_.view = own;
             if (camera("race_views") == "all" && known && settings_.view == race::DriveCamera::option(own)) setup_.view = own;
             // (a camera of the player's: whatever the views; the race takes the in-car view when it is no longer enabled)
             if (race::DriveCamera::custom(own) && settings_.view == race::DriveCamera::option(own)) setup_.view = own;
@@ -4474,7 +4547,7 @@ public:
         r.car = race_->car_name(0);
         const race::RaceFlow& f = race_->flow();
         r.cars = int(f.car_count()), r.place = r.cars > 0 ? f.place(0) : 0, r.lap = r.cars > 0 ? f.lap_shown(0) : 0;
-        r.laps = setup_.laps, r.finished = f.player_finished();
+        r.laps = race_->laps(), r.finished = f.player_finished();
         if (r.online) r.players = r.cars;
         t = net::race_presence(r);
         return true;
@@ -4779,7 +4852,8 @@ public:
     // The player's controller this frame (player_input_), and its views and menu buttons that went down.
     std::pair<u32, u32> read_controls(App& app, bool directions_taken) {
         const bool mine = !race_->watched() && !race_->replaying();
-        player_input_ = input::read_player(app.input(), 0, wheel_, !mine ? input::Mode::Watch : directions_taken ? input::Mode::DriveNoDirections : input::Mode::Drive);
+        const bool trig_sens = (menus_ && menus_->game().spec2.trigger_sensitivity) || (race_ && race_->spec2().trigger_sensitivity);
+        player_input_ = input::read_player(app.input(), 0, wheel_, !mine ? input::Mode::Watch : directions_taken ? input::Mode::DriveNoDirections : input::Mode::Drive, trig_sens);
         if (mine && app.touch_camera()) player_input_.views |= input::RaceInput::kPlayView; // (the on-screen CAM, on every layout)
         if (mine && app.touch_look_back()) player_input_.views |= input::RaceInput::kBackView; // (and REAR)
         touch_look_ = mine && app.touch_look();
@@ -5272,7 +5346,7 @@ private:
             text("TOTAL", b);
         }
         {
-            const int lap = f.lap_shown(me), laps = setup_.laps;
+            const int lap = f.lap_shown(me), laps = race_->laps();
             std::string line = hud_->word(laps > 0 ? "RaceMonitorLapFormat1" : "RaceMonitorLapFormat2");
             char b[64];
             if (line.empty()) std::snprintf(b, sizeof b, "Lap %d/%d", lap, laps);
@@ -6022,9 +6096,10 @@ private:
     // Sound pane's volumes and output. (The race was built behind the page, with the options it found then.)
     void options_back() {
         setup_.options = menus_->game().options;
+        setup_.spec2 = menus_->game().spec2;
         settings_ = menu::settings_from(setup_.options);
         pictures_from_options(setup_.options);
-        if (race_) race_->set_sound_options(setup_.options);
+        if (race_) race_->set_spec2(setup_.spec2), race_->set_sound_options(setup_.options);
         if (hud_ && !setup_.options.empty()) hud_->set_mph(std::string(settings_.velocity.name).find("mph") != std::string::npos);
     }
 
@@ -6055,7 +6130,17 @@ private:
         race_->set_player(player_choice());
         if (menus_) race_->set_ghost_option(menu::settings_of(menus_->game()).ghost);
         if (menus_) race_->set_narration_option(menu::settings_of(menus_->game()).narration);
-        if (menus_) race_->set_sound_options(menus_->game().options);
+        if (menus_) {
+            setup_.spec2 = menus_->game().spec2;
+            race_->set_spec2(setup_.spec2);
+            race_->set_sound_options(menus_->game().options);
+            const bool lap_race = !free_run(sequence_) && !is_license(sequence_) && sequence_ != "mission" && sequence_ != "machinetest" &&
+                                  sequence_ != "photo_drive" && !setup_.qualify;
+            if (lap_race) {
+                const int ov = menus_->game().spec2.lap_override;
+                race_->set_laps(ov > 0 ? db::event_laps(ov) : setup_.laps);
+            }
+        }
         if (shown) race_->begin_demonstration();
         else race_->begin_run(watched);
         clock_ = 0;

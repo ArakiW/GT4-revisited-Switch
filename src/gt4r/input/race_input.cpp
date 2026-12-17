@@ -26,8 +26,13 @@ u16 pressed(int byte, int share) {
     const s32 p = std::min((byte & 0xFF) << 1, 0x100);
     return u16(std::min(p * 100 / share, 0x100) << 4);
 }
+// Spec II toggleTriggerSensitivity (0x68BF20): linear pressure (no << 1), full at `share` (90%).
+u16 pressed_linear(int byte, int share) {
+    const s32 p = std::min(byte & 0xFF, 0x100);
+    return u16(std::min(p * 100 / share, 0x100) << 4);
+}
 
-void dual_shock(RaceInput& in, const GamePort& port, const DeviceConfig& c, Mode mode) {
+void dual_shock(RaceInput& in, const GamePort& port, const DeviceConfig& c, Mode mode, bool trigger_sensitivity) {
     sim::rules::PadFrame& f = in.frame;
     std::array<s8, 16> buttons{};
     std::copy_n(c.buttons.begin(), 16, buttons.begin());
@@ -60,8 +65,8 @@ void dual_shock(RaceInput& in, const GamePort& port, const DeviceConfig& c, Mode
             const s16 p = port.axis[kPressure[i]];
             if (p == 0) continue;
             switch (ButtonAction(buttons[i])) {
-            case ButtonAction::Accel: f.flags |= 2, f.throttle = pressed(p, 35); break;
-            case ButtonAction::Brake: f.flags |= 4, f.brake = pressed(p, 65); break;
+            case ButtonAction::Accel: f.flags |= 2, f.throttle = trigger_sensitivity ? pressed_linear(p, 90) : pressed(p, 35); break;
+            case ButtonAction::Brake: f.flags |= 4, f.brake = trigger_sensitivity ? pressed_linear(p, 90) : pressed(p, 65); break;
             case ButtonAction::SideBrake: f.flags |= 0x10, f.third = pressed(p, 20); break;
             case ButtonAction::ReverseGear: f.flags |= 8, f.back = pressed(p, 35); break;
             default: break;
@@ -180,7 +185,7 @@ void move(RaceInput& in, u8 kind, AxisAction action, s32 value) {
     }
 }
 
-RaceInput read_port(const GamePort& port, const PortConfig& config, Mode mode) {
+RaceInput read_port(const GamePort& port, const PortConfig& config, Mode mode, bool trigger_sensitivity) {
     RaceInput in;
     in.menu = u32(port.buttons & 0xFFFF);
     const auto stick = [&](int i) { // 0x43BAC8
@@ -189,7 +194,7 @@ RaceInput read_port(const GamePort& port, const PortConfig& config, Mode mode) {
     };
     in.stick = {stick(2), -stick(3), stick(0), -stick(1)};
     if (mode == Mode::Watch) return in;
-    if (port.pad != GamePort::Pad::None) dual_shock(in, port, config.of(Device::DualShock2), mode);
+    if (port.pad != GamePort::Pad::None) dual_shock(in, port, config.of(Device::DualShock2), mode, trigger_sensitivity);
     switch (port.wheel) {
     case 1: wheel(in, port, config.of(Device::Cougar), Device::Cougar, 4, mode); break;
     case 2: wheel(in, port, config.of(Device::Jaguar), Device::Jaguar, 4, mode); break;

@@ -79,7 +79,7 @@ void DriveCamera::step(const CarState& car, float h) {
     // The chase view's heading follows the car's through a spring of 120 / 15, its pitch through
     // one of 20 / 10. (Prologue's heading: 30 / 10, 0x47E478 and 0x47E480 in SCAJ-20066, stepped at 0x2DACE0.)
     const float e = wrap(car_heading(car) - heading_);
-    const float a = prologue_ ? 30.0f * e - 10.0f * heading_rate_ : 120.0f * e - 15.0f * heading_rate_;
+    const float a = (prologue_ || gt3_chase_) ? 30.0f * e - 10.0f * heading_rate_ : 120.0f * e - 15.0f * heading_rate_;
     heading_rate_ += (heading_accel_ + a) * 0.5f * h;
     heading_accel_ = a;
     heading_ = wrap(heading_ + heading_rate_ * h);
@@ -220,8 +220,8 @@ ViewPose DriveCamera::pose(const CarState& car, const Mat4& body, std::span<cons
         m.pos.x += 2 * std::clamp(shake_side_.x, -1.0f, 1.0f), m.pos.y -= 2 * std::clamp(shake_heave_.x, -1.0f, 1.0f);
     p.eye = origin + right * m.pos.x + up * m.pos.y - ahead * m.pos.z;
     if (mount == kInCar) {
-        // (the simulation's sway, read at 0x34A760; Prologue's in-car view, 0x2F8FC0 in SCAJ-20066, has only the shake)
-        const float nod = prologue_ ? 0.0f : car.nod_given ? car.nod : nod_;
+        // (the simulation's sway, read at 0x34A760; Prologue's in-car view, 0x2F8FC0 in SCAJ-20066, has only the shake; Spec II disables sway)
+        const float nod = (prologue_ || no_nod_) ? 0.0f : car.nod_given ? car.nod : nod_;
         ahead = turn(ahead, right, nod), up = turn(up, right, nod);
         p.fov = kOnBoardAngle;
         if (look_back) ahead = ahead * -1.0f, right = right * -1.0f;

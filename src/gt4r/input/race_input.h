@@ -72,7 +72,8 @@ struct RaceInput {
 };
 
 // 0x43CF90: the frame and the words cleared, then what the port and the settings give.
-RaceInput read_port(const GamePort& port, const PortConfig& config, Mode mode = Mode::Drive);
+// `trigger_sensitivity`: Spec II's toggleTriggerSensitivity (linear pressure mapping at 90% share instead of doubled 35%/65%).
+RaceInput read_port(const GamePort& port, const PortConfig& config, Mode mode = Mode::Drive, bool trigger_sensitivity = false);
 
 // Its parts. A button pressed (0x438870) and an axis' action (0x4386F0: `kind` the frame's, 2 a stick, 4 and 6 the wheels;
 // `value` -32768 .. 32767).

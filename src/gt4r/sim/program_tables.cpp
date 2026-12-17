@@ -50,7 +50,7 @@ struct Store {
     std::vector<ProgramTable> tables;
 };
 
-constexpr size_t kReleases = 4;
+constexpr size_t kReleases = 5;
 
 // A release's own values over v1.01's (each at its v1.01 address; docs/specs/physics.md "The releases").
 struct Own {
@@ -64,6 +64,11 @@ const std::vector<Own>& own_values() {
         {Release::Japan, 0x620DAF, {50}},
         // Japan: the static block has no +0x14E .. +0x155 (v1.01's 100 x 5, 0, 0, 4; Europe's spec builder reads +0x153 ..).
         {Release::Japan, 0x620E26, {0, 0, 0, 0, 0, 0, 0, 0}},
+        // OnlineBeta (SCUS-97436 / Spec II): own static-block physics tuning (including 0x620E09 = 0, disabling cornering throttle-hold assist).
+        {Release::OnlineBeta, 0x620CE1, {0x19}},
+        {Release::OnlineBeta, 0x620E09, {0x00}},
+        {Release::OnlineBeta, 0x620E10, {0x0A}},
+        {Release::OnlineBeta, 0x620E17, {0x28, 0x0D}},
     };
     return v;
 }
@@ -167,7 +172,7 @@ Store build(Release release) {
 }
 
 const Store& store(Release r = Release::Us) {
-    static const std::array<Store, kReleases> s = {build(Release::Us), build(Release::Europe), build(Release::Japan), build(Release::SimplifiedChinese)};
+    static const std::array<Store, kReleases> s = {build(Release::Us), build(Release::Europe), build(Release::Japan), build(Release::SimplifiedChinese), build(Release::OnlineBeta)};
     return s[size_t(r)];
 }
 
@@ -201,6 +206,7 @@ constexpr ReleaseCode kReleaseCode[] = {
     {Release::Japan, "SCPS-17001 v1.05", {{{0x439C50, 0x43A1D4, 0x1e413c8296cb8677ull}, {0x3EC878, 0x3ECD8C, 0xb561ef2fb5d26788ull}, {0x35BEC8, 0x35D340, 0x4a682d9056b07156ull}}}},
     {Release::Japan, kTraditionalChinese, {{{0x439B40, 0x43A0C4, 0x20442727d4cfd5c1ull}, {0x3EC768, 0x3ECC7C, 0xe6c6e3708367a0bdull}, {0x35BDF0, 0x35D268, 0xa52e30a6fbf41efcull}}}},
     {Release::SimplifiedChinese, "SCCS-60002 v1.00", {{{0x440948, 0x440ECC, 0xbd599a83e16fd7c5ull}, {0x3F35C0, 0x3F3AD4, 0x6774fb0aee821abbull}, {0x36B0B0, 0x36C538, 0x7259481e18acff88ull}}}},
+    {Release::OnlineBeta, "SCUS-97436 v1.00", {{{0x2252D8, 0x225800, 0xa788702023b54862ull}, {0x228228, 0x228400, 0x7a0e1160c70944a0ull}, {0x2B2B48, 0x2B2BF4, 0x2d94ffe39202082bull}}}},
 };
 
 // Where another build has each table: the routines that address it in SCUS-97328 v1.01, by the hash of their masked code
@@ -239,6 +245,7 @@ const char* release_name(Release r) {
     case Release::Europe: return "SCES-51719 v1.00";
     case Release::Japan: return "SCPS-17001 v1.05";
     case Release::SimplifiedChinese: return "SCCS-60002 v1.00";
+    case Release::OnlineBeta: return "SCUS-97436 v1.00";
     default: return "SCUS-97328 v1.01";
     }
 }

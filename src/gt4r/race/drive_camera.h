@@ -77,6 +77,8 @@ public:
     // The views the change-view button steps through, as camera places of the car.
     static constexpr int kViews[3] = {0, 1, 6};
     static constexpr int kInCar = 0, kChase = 1, kRoof = 6;
+    // Spec II camera places (CAR4 mounts): slot 6 is Bonnet/Hood, slot 7 is Spec II Roof, slot 18 is Interior/Cockpit, slot 20 is Raised Chase.
+    static constexpr int kSpec2Roof = 7, kInterior = 18;
     // Prologue's (0x424BF8 in SCAJ-20066, 0x504668 in SCPS-15055): its third is a chase view from higher up, at no place of the
     // car's: the program's own view 20, the one the replay's third place on the car shows too (ReplayView). Gran Turismo 4's
     // replays put view 20 on too (its places 0x621200, 0x621228), each game with its own place and look down.
@@ -95,12 +97,16 @@ public:
     // view as view_type (0x388D80); ours as the game's view nearest them (the far chase view OVERLOOK, the others SUBJECTIVE).
     static int of_option(std::string_view option) { return option == "OVERLOOK" ? kChase : option == "BONNET" ? kRoof : kInCar; }
     // Prologue's program has no such option: its third view is kept as BONNET too (`prologue_view`).
-    static const char* option(int view) { return view == kRoof || view == kHighChase ? "BONNET" : chase(view) ? "OVERLOOK" : "SUBJECTIVE"; }
+    static const char* option(int view) { return view == kRoof || view == kSpec2Roof || view == kInterior || view == kHighChase ? "BONNET" : chase(view) ? "OVERLOOK" : "SUBJECTIVE"; }
     static int prologue_view(int view) { return view == kRoof ? kHighChase : view; }
 
     // Prologue's cameras: its high chase view's place, the chase view's heading on a softer spring, the in-car view without the
     // nod and the hits' jolt.
     void set_prologue(bool on) { prologue_ = on; }
+    // Spec II toggleGT3Cam (0x68C234): softer chase heading spring (30 / 10 instead of 120 / 15).
+    void set_gt3_chase(bool on) { gt3_chase_ = on; }
+    // Spec II camera sway patch (0x20B594/0x20B744): disables pitch-nod sway in on-board cameras.
+    void set_no_nod(bool on) { no_nod_ = on; }
 
     // The start of a race, or a car placed anew.
     void reset(const CarState& car);
@@ -138,7 +144,7 @@ public:
 
 private:
     // The chase view's frame: the car's heading and pitch, each following through a spring.
-    bool prologue_ = false;
+    bool prologue_ = false, gt3_chase_ = false, no_nod_ = false;
     float heading_ = 0, heading_rate_ = 0, heading_accel_ = 0;
     float pitch_ = 0, pitch_rate_ = 0;
     // The in-car view's nod: the body's pitch against the road's, on a spring.

@@ -28,6 +28,7 @@ enum class Release : u8 {
     Europe, // SCES-51719 v1.00 (PAL; its program steps 50 times a second)
     Japan,  // SCPS-17001 v1.05 (NTSC-J), and SCAJ-30007 v1.01 (Traditional Chinese): another build of it, the same rules and values
     SimplifiedChinese, // SCCS-60002 v1.00 (NTSC)
+    OnlineBeta,        // SCUS-97436 v1.00 (Gran Turismo 4 Online Public Beta / Spec II base)
 };
 const char* release_name(Release r); // "SCUS-97328 v1.01"
 // The release whose program `image` (loaded at `load`) is, by its code (the routines reference_build recognizes, as each
