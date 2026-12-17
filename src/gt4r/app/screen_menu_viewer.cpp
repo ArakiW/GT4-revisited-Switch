@@ -1204,9 +1204,9 @@ private:
         if (want == typing_on_) return;
         if (!want) return typing_stop();
         typing_window_ = SDL_GetRenderWindow(app.renderer());
-#if defined(SDL_PLATFORM_IOS)
-        // (iOS opens its screen keyboard with any text input, whatever the hint: only with a keyboard connected, whose keys
-        // then type; without one the game's keyboard is tapped and the system's stays closed, as on Android)
+#if defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_SWITCH)
+        // (iOS opens its screen keyboard; Switch's SDL joystick driver suppresses gamepad input while text input is active.
+        // Only activate SDL text input when a physical keyboard is attached; otherwise the game's own pad-driven keyboard runs.)
         if (SDL_HasKeyboard())
 #endif
             gt3r::start_text_input(typing_window_, true);

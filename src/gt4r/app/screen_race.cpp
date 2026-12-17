@@ -7163,6 +7163,10 @@ private:
                 if (prologue_hud_)
                     if (const ByteSpan logo = race_->course().section(kSlotLogo); gt3r::has_magic(logo, "Tex1")) prologue_hud_->set_course_logo(logo);
             }
+            // The options' speed unit (unit_velocity) and language, applied before reading localized race words.
+            if (!setup_.options.empty()) hud_->set_mph(std::string(settings_.velocity.name).find("mph") != std::string::npos);
+            if (const auto l = setup_.options.find("language"); l != setup_.options.end())
+                if (const std::string* code = std::get_if<std::string>(&l->second)) hud_->set_language(app, *code);
             race_->set_result_words({hud_->word("WordOfLap"), hud_->word("WordOfLaps"), hud_->word("Running")});
             // A test's gold, silver and bronze times.
             for (int k = 0; k < 3; ++k) targets_[k] = setup_.targets[k];
@@ -7171,10 +7175,6 @@ private:
                 const char* names[3] = {"goldTime", "silverTime", "bronzeTime"};
                 for (int k = 0; k < 3; ++k) menu::quick_work(menus_->game()).set(names[k], targets_[k] > 0 ? s32(targets_[k]) : menu::QuickWork::kNoTime);
             }
-            // The options' speed unit (unit_velocity), when the race came with the game's options.
-            if (!setup_.options.empty()) hud_->set_mph(std::string(settings_.velocity.name).find("mph") != std::string::npos);
-            if (const auto l = setup_.options.find("language"); l != setup_.options.end())
-                if (const std::string* code = std::get_if<std::string>(&l->second)) hud_->set_language(app, *code);
             if (const std::optional<Bytes> logo = app.vfs()->read("piece/crs_logo/" + setup_.course + ".img")) hud_->set_course_logo(*logo);
             // The replay card's tires and race name: the race's mode by its name in the race's words and its number (RaceDisplay::vf45
             // 0x39C838 with the race's vf97: RaceBase's 0x38A328 the name of vf95's mode, the race's +0xD68 its class sets: Arcade's

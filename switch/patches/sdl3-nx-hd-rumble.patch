@@ -1,0 +1,792 @@
+diff --git a/src/joystick/switch/SDL_sysjoystick.c b/src/joystick/switch/SDL_sysjoystick.c
+index 5c104be..5aafaf5 100644
+--- a/src/joystick/switch/SDL_sysjoystick.c
++++ b/src/joystick/switch/SDL_sysjoystick.c
+@@ -28,21 +28,293 @@
+ 
+ #define JOYSTICK_COUNT 8
+ 
++// A test hook: the stick positions the driver reports can be forced from the
++// environment, so that a machine with no controller can drive the console's
++// own controls (the right stick's halves are the throttle and the brake).
++// The values are the console's own (nn::hid's AnalogStickMax is 0x7fff) and
++// they are the console's raw ones, so that the driver's own sign handling runs
++// as it does with a real pad: "GT4R_PAD_AXES=rx=0,ry=16383" is the right
++// stick half up. Off unless the variable is set.
++#define STICK_OVERRIDE_ENV "GT4R_PAD_AXES"
++
++typedef struct SWITCHStickOverride
++{
++    bool loaded;
++    bool set[4];
++    s32 value[4];
++} SWITCHStickOverride;
++
++static SWITCHStickOverride stick_override;
++
++static void SWITCH_LoadStickOverride(void)
++{
++    if (stick_override.loaded) {
++        return;
++    }
++    stick_override.loaded = true;
++    const char* text = SDL_getenv(STICK_OVERRIDE_ENV);
++    if (!text || !*text) {
++        return;
++    }
++    char buf[128];
++    SDL_strlcpy(buf, text, sizeof(buf));
++    char* save = NULL;
++    for (char* token = SDL_strtok_r(buf, ",", &save); token; token = SDL_strtok_r(NULL, ",", &save)) {
++        char* eq = SDL_strchr(token, '=');
++        if (!eq) {
++            continue;
++        }
++        *eq = '\0';
++        int axis = -1;
++        if (SDL_strcmp(token, "lx") == 0) {
++            axis = 0;
++        } else if (SDL_strcmp(token, "ly") == 0) {
++            axis = 1;
++        } else if (SDL_strcmp(token, "rx") == 0) {
++            axis = 2;
++        } else if (SDL_strcmp(token, "ry") == 0) {
++            axis = 3;
++        }
++        if (axis < 0) {
++            SDL_Log("switch pad: no stick named %s", token);
++            continue;
++        }
++        stick_override.set[axis] = true;
++        stick_override.value[axis] = (s32)SDL_atoi(eq + 1);
++    }
++    SDL_Log("switch pad: the stick positions are forced: %s", text);
++}
++
++static bool SWITCH_StickOverrideAny(void)
++{
++    return stick_override.set[0] || stick_override.set[1] || stick_override.set[2] || stick_override.set[3];
++}
++
++// The console's own Y sign. The upstream port takes it as up-positive and turns it
++// over for SDL (SDL's Y axis is up-negative). Nothing on a machine without a console
++// can prove which way the console's raw Y goes, so the mapping can be turned the other
++// way round from the environment: GT4R_SWITCH_INVERT_Y=1 undoes the driver's turn-over,
++// for a console whose raw Y is up-negative. (One line in the card's args.txt, or
++// [switch] invert_y = 1 in config.ini: no rebuild.)
++static bool SWITCH_InvertY(void)
++{
++    const char* v = SDL_getenv("GT4R_SWITCH_INVERT_Y");
++    const bool inverted = v && *v && SDL_strcmp(v, "0") != 0;
++    SDL_Log("switch pad: the console's Y sign is %s", inverted ? "up-negative (GT4R_SWITCH_INVERT_Y)" : "up-positive (the upstream port's assumption)");
++    return inverted;
++}
++
++#define SWITCH_HD_RUMBLE_MAGIC 0x48445233u /* 'HDR3' */
++
++typedef struct SwitchHdRumblePacket
++{
++    Uint32 magic;
++    float l_amp_low;
++    float l_freq_low;
++    float l_amp_high;
++    float l_freq_high;
++    float r_amp_low;
++    float r_freq_low;
++    float r_amp_high;
++    float r_freq_high;
++} SwitchHdRumblePacket;
++
+ typedef struct SWITCHJoystickState
+ {
+     PadState pad;
++    PadState pad_no1;
++    PadState pad_hh;
+     HidAnalogStickState sticks_old[2];
+-    HidVibrationDeviceHandle vibrationDeviceHandles;
+-    HidVibrationValue vibrationValues;
++    HidVibrationDeviceHandle vibrationDeviceHandles[2];
++    HidVibrationValue vibrationValues[2];
++    int vibrationDeviceCount;
++    bool vibrationIsGc;
++    HidNpadIdType active_npad_id;
++    HidNpadStyleTag active_vib_style;
++    bool prefer_no1;
++    u32 style_no1_prev;
++    u32 style_hh_prev;
+     HidNpadButton *pad_mapping;
+     u32 pad_type;
+     u32 pad_type_prev;
+-    HidNpadStyleTag pad_style;
+-    HidNpadStyleTag pad_style_prev;
++    u32 pad_style;
++    u32 pad_style_prev;
+ } SWITCHJoystickState;
+ 
+ static SWITCHJoystickState state[JOYSTICK_COUNT];
+ 
++static float SWITCH_ClampFloat(float v, float lo, float hi)
++{
++    if (!(v >= lo)) { /* catches NaN as well */
++        return lo;
++    }
++    return v > hi ? hi : v;
++}
++
++static Sint16 SWITCH_NegateAxis(s32 v)
++{
++    s32 nv = -v;
++    if (nv > 32767) {
++        nv = 32767;
++    } else if (nv < -32768) {
++        nv = -32768;
++    }
++    return (Sint16)nv;
++}
++
++static bool SWITCH_PadHasInput(const PadState *pad)
++{
++    if (!pad || !padIsConnected(pad)) {
++        return false;
++    }
++    if (pad->buttons_cur != 0) {
++        return true;
++    }
++    if (SDL_abs(pad->sticks[0].x) > 4096 || SDL_abs(pad->sticks[0].y) > 4096 ||
++        SDL_abs(pad->sticks[1].x) > 4096 || SDL_abs(pad->sticks[1].y) > 4096) {
++        return true;
++    }
++    return false;
++}
++
++static HidNpadStyleTag SWITCH_PickPrimaryStyle(u32 style_set, int *out_count)
++{
++    if (style_set & HidNpadStyleTag_NpadHandheld) {
++        *out_count = 2;
++        return HidNpadStyleTag_NpadHandheld;
++    }
++    if (style_set & HidNpadStyleTag_NpadFullKey) {
++        *out_count = 2;
++        return HidNpadStyleTag_NpadFullKey;
++    }
++    if (style_set & HidNpadStyleTag_NpadJoyDual) {
++        *out_count = 2;
++        return HidNpadStyleTag_NpadJoyDual;
++    }
++    if (style_set & HidNpadStyleTag_NpadSystemExt) {
++        *out_count = 2;
++        return HidNpadStyleTag_NpadSystemExt;
++    }
++    if (style_set & HidNpadStyleTag_NpadJoyLeft) {
++        *out_count = 1;
++        return HidNpadStyleTag_NpadJoyLeft;
++    }
++    if (style_set & HidNpadStyleTag_NpadJoyRight) {
++        *out_count = 1;
++        return HidNpadStyleTag_NpadJoyRight;
++    }
++    if (style_set & HidNpadStyleTag_NpadGc) {
++        *out_count = 1;
++        return HidNpadStyleTag_NpadGc;
++    }
++    if (style_set & HidNpadStyleTag_NpadSystem) {
++        *out_count = 1;
++        return HidNpadStyleTag_NpadSystem;
++    }
++    *out_count = 0;
++    return (HidNpadStyleTag)0;
++}
++
++static HidNpadIdType SWITCH_ResolveSlotNpad(int index, u32 *out_style_set)
++{
++    if (index == 0) {
++        u32 s_no1 = hidGetNpadStyleSet(HidNpadIdType_No1);
++        u32 s_hh = hidGetNpadStyleSet(HidNpadIdType_Handheld);
++        if (s_no1 && !s_hh) {
++            state[0].prefer_no1 = true;
++            *out_style_set = s_no1;
++            return HidNpadIdType_No1;
++        }
++        if (s_hh && !s_no1) {
++            state[0].prefer_no1 = false;
++            *out_style_set = s_hh;
++            return HidNpadIdType_Handheld;
++        }
++        if (s_no1 && s_hh) {
++            if (state[0].prefer_no1) {
++                *out_style_set = s_no1;
++                return HidNpadIdType_No1;
++            }
++            *out_style_set = s_hh;
++            return HidNpadIdType_Handheld;
++        }
++        *out_style_set = 0;
++        return HidNpadIdType_No1;
++    }
++    HidNpadIdType id = (HidNpadIdType)(HidNpadIdType_No1 + index);
++    *out_style_set = hidGetNpadStyleSet(id);
++    return id;
++}
++
++static void SWITCH_StopVibration(int index)
++{
++    if (index < 0 || index >= JOYSTICK_COUNT || state[index].vibrationDeviceCount <= 0) {
++        return;
++    }
++    if (state[index].vibrationIsGc) {
++        hidSendVibrationGcErmCommand(state[index].vibrationDeviceHandles[0], HidVibrationGcErmCommand_Stop);
++        return;
++    }
++    HidVibrationValue zero[2];
++    SDL_zero(zero);
++    zero[0].freq_low = 160.0f;
++    zero[0].freq_high = 320.0f;
++    zero[1].freq_low = 160.0f;
++    zero[1].freq_high = 320.0f;
++    hidSendVibrationValues(state[index].vibrationDeviceHandles, zero, state[index].vibrationDeviceCount);
++    state[index].vibrationValues[0] = zero[0];
++    state[index].vibrationValues[1] = zero[1];
++}
++
++static void SWITCH_InitVibration(int index, HidNpadIdType npad_id, u32 style_set)
++{
++    if (index < 0 || index >= JOYSTICK_COUNT) {
++        return;
++    }
++    int count = 0;
++    HidNpadStyleTag tag = SWITCH_PickPrimaryStyle(style_set, &count);
++    if (tag == 0 || count <= 0) {
++        SWITCH_StopVibration(index);
++        state[index].vibrationDeviceCount = 0;
++        state[index].vibrationIsGc = false;
++        state[index].active_npad_id = npad_id;
++        state[index].active_vib_style = (HidNpadStyleTag)0;
++        return;
++    }
++    if (state[index].vibrationDeviceCount > 0 &&
++        state[index].active_npad_id == npad_id &&
++        state[index].active_vib_style == tag) {
++        return;
++    }
++
++    SWITCH_StopVibration(index);
++    SDL_zero(state[index].vibrationDeviceHandles);
++    state[index].vibrationDeviceCount = 0;
++    state[index].vibrationIsGc = false;
++
++    Result rc = hidInitializeVibrationDevices(state[index].vibrationDeviceHandles, count, npad_id, tag);
++    if (R_FAILED(rc) && count == 2) {
++        /* Some generic/3rd-party external controllers only expose a single vibration handle. */
++        count = 1;
++        rc = hidInitializeVibrationDevices(state[index].vibrationDeviceHandles, 1, npad_id, tag);
++    }
++    if (R_SUCCEEDED(rc)) {
++        state[index].vibrationDeviceCount = count;
++        state[index].active_npad_id = npad_id;
++        state[index].active_vib_style = tag;
++        HidVibrationDeviceInfo info;
++        SDL_zero(info);
++        if (R_SUCCEEDED(hidGetVibrationDeviceInfo(state[index].vibrationDeviceHandles[0], &info)) &&
++            info.type == HidVibrationDeviceType_GcErm) {
++            state[index].vibrationIsGc = true;
++        }
++        SDL_Log("switch pad[%d]: vibration initialized (npad=0x%x, style=0x%x, motors=%d, gc=%d)",
++                index, (unsigned)npad_id, (unsigned)tag, count, state[index].vibrationIsGc ? 1 : 0);
++    }
++}
++
++static void SWITCH_UpdatePadMapping(int index, u32 style_set, u32 pad_type);
++
+ static const HidNpadButton pad_mapping_default[] = {
+     HidNpadButton_A, HidNpadButton_B, HidNpadButton_X, HidNpadButton_Y,
+     HidNpadButton_StickL, HidNpadButton_StickR,
+@@ -87,91 +359,78 @@ static SDL_JoystickID SWITCH_JoystickGetDeviceInstanceID(int device_index)
+     return (SDL_JoystickID)(device_index + 1);
+ }
+ 
+-static void SWITCH_UpdateControllerSupport(Uint64 timestamp, bool handheld)
++static void SWITCH_UpdatePadMapping(int index, u32 style_set, u32 pad_type)
+ {
+-    if (!handheld) {
+-        HidLaControllerSupportResultInfo info;
+-        HidLaControllerSupportArg args;
+-        hidLaCreateControllerSupportArg(&args);
+-        args.hdr.player_count_max = JOYSTICK_COUNT;
+-        hidLaShowControllerSupportForSystem(&info, &args, false);
++    bool is_full = (style_set & (HidNpadStyleTag_NpadHandheld | HidNpadStyleTag_NpadFullKey |
++                                 HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadGc |
++                                 HidNpadStyleTag_NpadSystemExt)) != 0;
++    if (!is_full && ((style_set & HidNpadStyleTag_NpadJoyLeft) || (pad_type & HidDeviceTypeBits_JoyLeft))) {
++        state[index].pad_mapping = (HidNpadButton *)&pad_mapping_left_joy;
++    } else if (!is_full && ((style_set & HidNpadStyleTag_NpadJoyRight) || (pad_type & HidDeviceTypeBits_JoyRight))) {
++        state[index].pad_mapping = (HidNpadButton *)&pad_mapping_right_joy;
++    } else {
++        state[index].pad_mapping = (HidNpadButton *)&pad_mapping_default;
+     }
++}
+ 
+-    // update pads states
+-    for (int i = 0; i < JOYSTICK_COUNT; i++) {
+-        SDL_Joystick *joy = SDL_GetJoystickFromID(SWITCH_JoystickGetDeviceInstanceID(i));
+-        if (joy) {
+-            padUpdate(&state[i].pad);
+-            state[i].pad_type = state[i].pad_type_prev = hidGetNpadDeviceType((HidNpadIdType)i);
+-            state[i].pad_style = state[i].pad_style_prev = hidGetNpadStyleSet((HidNpadIdType)i);
+-            // update pad mapping
+-            if (!(state[i].pad_style & HidNpadStyleTag_NpadJoyDual) &&
+-                (state[i].pad_type & HidDeviceTypeBits_JoyLeft)) {
+-                state[i].pad_mapping = (HidNpadButton *)&pad_mapping_left_joy;
+-            } else if (!(state[i].pad_style & HidNpadStyleTag_NpadJoyDual) &&
+-                       (state[i].pad_type & HidDeviceTypeBits_JoyRight)) {
+-                state[i].pad_mapping = (HidNpadButton *)&pad_mapping_right_joy;
+-            } else {
+-                state[i].pad_mapping = (HidNpadButton *)&pad_mapping_default;
+-            }
+-            // update vibration stuff ?
+-            hidInitializeVibrationDevices(&state[i].vibrationDeviceHandles, 1,
+-                                          HidNpadIdType_No1 + i, state[i].pad_style);
+-            // reset sdl joysticks states
+-            SDL_SendJoystickAxis(timestamp, joy, 0, 0);
+-            SDL_SendJoystickAxis(timestamp, joy, 1, 0);
+-            SDL_SendJoystickAxis(timestamp, joy, 2, 0);
+-            SDL_SendJoystickAxis(timestamp, joy, 3, 0);
+-            state[i].pad.buttons_cur = 0;
+-            state[i].pad.buttons_old = 0;
+-            for (int j = 0; j < joy->nbuttons; j++) {
+-                SDL_SendJoystickButton(timestamp, joy, j, false);
+-            }
+-        }
++static void SWITCH_ResetJoystickInputs(Uint64 timestamp, SDL_Joystick *joy, int index)
++{
++    if (!joy) {
++        return;
++    }
++    SDL_SendJoystickAxis(timestamp, joy, 0, 0);
++    SDL_SendJoystickAxis(timestamp, joy, 1, 0);
++    SDL_SendJoystickAxis(timestamp, joy, 2, 0);
++    SDL_SendJoystickAxis(timestamp, joy, 3, 0);
++    SDL_zero(state[index].sticks_old);
++    state[index].pad.buttons_cur = 0;
++    state[index].pad.buttons_old = 0;
++    for (int j = 0; j < joy->nbuttons; j++) {
++        SDL_SendJoystickButton(timestamp, joy, j, false);
+     }
+ }
+ 
+ /* Function to scan the system for joysticks.
+- * It should return 0, or -1 on an unrecoverable fatal error.
++ * It should return true on success, or false on an unrecoverable fatal error.
+  */
+ static bool SWITCH_JoystickInit(void)
+ {
+-    padConfigureInput(JOYSTICK_COUNT, HidNpadStyleSet_NpadStandard);
++    SDL_zero(state);
+ 
+-    // initialize first pad to defaults
++    /* Accept all Switch controllers plus GameCube and external/wireless pads
++       (Pro Controller, 3rd-party BT/USB pads, MissionControl PS5 DualSense / PS4 / Xbox). */
++    padConfigureInput(JOYSTICK_COUNT,
++                      HidNpadStyleSet_NpadStandard |
++                      HidNpadStyleTag_NpadGc |
++                      HidNpadStyleTag_NpadSystemExt |
++                      HidNpadStyleTag_NpadSystem);
++
++    hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
++
++    /* Player 1 reads both Handheld rails and wireless/wired No1 seamlessly. */
+     padInitializeDefault(&state[0].pad);
++    padInitialize(&state[0].pad_no1, HidNpadIdType_No1);
++    padInitialize(&state[0].pad_hh, HidNpadIdType_Handheld);
+     padUpdate(&state[0].pad);
+-    hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
++    padUpdate(&state[0].pad_no1);
++    padUpdate(&state[0].pad_hh);
+ 
+-    state[0].pad_type = state[0].pad_type_prev = hidGetNpadDeviceType((HidNpadIdType)0);
+-    state[0].pad_style = state[0].pad_style_prev = hidGetNpadStyleSet((HidNpadIdType)0);
+-    if (!(state[0].pad_style & HidNpadStyleTag_NpadJoyDual) &&
+-        (state[0].pad_type & HidDeviceTypeBits_JoyLeft)) {
+-        state[0].pad_mapping = (HidNpadButton *)&pad_mapping_left_joy;
+-    } else if (!(state[0].pad_style & HidNpadStyleTag_NpadJoyDual) &&
+-               (state[0].pad_type & HidDeviceTypeBits_JoyRight)) {
+-        state[0].pad_mapping = (HidNpadButton *)&pad_mapping_right_joy;
+-    } else {
+-        state[0].pad_mapping = (HidNpadButton *)&pad_mapping_default;
+-    }
+-
+-    // initialize pad and vibrations for pad 1 to 7
+-    for (int i = 1; i < JOYSTICK_COUNT; i++) {
+-        padInitialize(&state[i].pad, HidNpadIdType_No1 + i);
+-        padUpdate(&state[i].pad);
+-        state[i].pad_type = state[i].pad_type_prev = hidGetNpadDeviceType((HidNpadIdType)i);
+-        state[i].pad_style = state[i].pad_style_prev = hidGetNpadStyleSet((HidNpadIdType)i);
+-        if (!(state[i].pad_style & HidNpadStyleTag_NpadJoyDual) &&
+-            (state[i].pad_type & HidDeviceTypeBits_JoyLeft)) {
+-            state[i].pad_mapping = (HidNpadButton *)&pad_mapping_left_joy;
+-        } else if (!(state[i].pad_style & HidNpadStyleTag_NpadJoyDual) &&
+-                   (state[i].pad_type & HidDeviceTypeBits_JoyRight)) {
+-            state[i].pad_mapping = (HidNpadButton *)&pad_mapping_right_joy;
+-        } else {
+-            state[i].pad_mapping = (HidNpadButton *)&pad_mapping_default;
++    state[0].style_no1_prev = hidGetNpadStyleSet(HidNpadIdType_No1);
++    state[0].style_hh_prev = hidGetNpadStyleSet(HidNpadIdType_Handheld);
++    state[0].prefer_no1 = (state[0].style_no1_prev != 0 && state[0].style_hh_prev == 0);
++
++    for (int i = 0; i < JOYSTICK_COUNT; i++) {
++        if (i > 0) {
++            padInitialize(&state[i].pad, (HidNpadIdType)(HidNpadIdType_No1 + i));
++            padUpdate(&state[i].pad);
+         }
+-        hidInitializeVibrationDevices(&state[i].vibrationDeviceHandles, 1,
+-                                      HidNpadIdType_No1 + i, state[i].pad_style);
++        u32 style_set = 0;
++        HidNpadIdType npad_id = SWITCH_ResolveSlotNpad(i, &style_set);
++        u32 pad_type = hidGetNpadDeviceType(npad_id);
++        state[i].pad_type = state[i].pad_type_prev = pad_type;
++        state[i].pad_style = state[i].pad_style_prev = (HidNpadStyleTag)style_set;
++        SWITCH_UpdatePadMapping(i, style_set, pad_type);
++        SWITCH_InitVibration(i, npad_id, style_set);
+     }
+ 
+     for (int i = 0; i < JOYSTICK_COUNT; ++i) {
+@@ -214,7 +473,7 @@ static int SWITCH_JoystickGetDeviceSteamVirtualGamepadSlot(int device_index)
+ 
+ static int SWITCH_JoystickGetDevicePlayerIndex(int device_index)
+ {
+-    return -1;
++    return (device_index >= 0 && device_index < JOYSTICK_COUNT) ? device_index : -1;
+ }
+ 
+ static void SWITCH_JoystickSetDevicePlayerIndex(int device_index, int player_index)
+@@ -231,7 +490,7 @@ static SDL_GUID SWITCH_JoystickGetDeviceGUID(int device_index)
+ /* Function to open a joystick for use.
+    The joystick to open is specified by the device index.
+    This should fill the nbuttons and naxes fields of the joystick structure.
+-   It returns 0, or -1 if there is an error.
++   It returns true on success.
+  */
+ static bool SWITCH_JoystickOpen(SDL_Joystick *joystick, int device_index)
+ {
+@@ -245,18 +504,64 @@ static bool SWITCH_JoystickOpen(SDL_Joystick *joystick, int device_index)
+     return true;
+ }
+ 
++static bool SWITCH_EnsureVibration(int index)
++{
++    if (index < 0 || index >= JOYSTICK_COUNT) {
++        return false;
++    }
++    if (state[index].vibrationDeviceCount <= 0) {
++        u32 style_set = 0;
++        HidNpadIdType npad_id = SWITCH_ResolveSlotNpad(index, &style_set);
++        if (style_set != 0) {
++            SWITCH_InitVibration(index, npad_id, style_set);
++        }
++    }
++    return state[index].vibrationDeviceCount > 0;
++}
++
+ static bool SWITCH_JoystickRumble(SDL_Joystick *joystick, Uint16 low_frequency_rumble, Uint16 high_frequency_rumble)
+ {
+-    int index = joystick->instance_id - 1;
++    int index = (int)joystick->instance_id - 1;
++    if (!SWITCH_EnsureVibration(index)) {
++        return true;
++    }
+ 
+-    state[index].vibrationValues.amp_low =
+-        state[index].vibrationValues.amp_high = low_frequency_rumble == 0 ? 0.0f : 320.0f;
+-    state[index].vibrationValues.freq_low =
+-        low_frequency_rumble == 0 ? 160.0f : (float)low_frequency_rumble / 204;
+-    state[index].vibrationValues.freq_high =
+-        high_frequency_rumble == 0 ? 320.0f : (float)high_frequency_rumble / 204;
++    const float a_low = SWITCH_ClampFloat((float)low_frequency_rumble / 65535.0f, 0.0f, 1.0f);
++    const float a_high = SWITCH_ClampFloat((float)high_frequency_rumble / 65535.0f, 0.0f, 1.0f);
+ 
+-    hidSendVibrationValues(&state[index].vibrationDeviceHandles, &state[index].vibrationValues, 1);
++    if (state[index].vibrationIsGc) {
++        HidVibrationGcErmCommand cmd = (a_low > 0.08f || a_high > 0.08f)
++                                           ? HidVibrationGcErmCommand_Start
++                                           : HidVibrationGcErmCommand_Stop;
++        hidSendVibrationGcErmCommand(state[index].vibrationDeviceHandles[0], cmd);
++        return true;
++    }
++
++    HidVibrationValue vals[2];
++    SDL_zero(vals);
++    if (state[index].vibrationDeviceCount == 2) {
++        /* Left grip emphasizes low-band rumble; right grip emphasizes high-band texture. */
++        vals[0].amp_low = a_low;
++        vals[0].freq_low = 160.0f;
++        vals[0].amp_high = a_high * 0.45f;
++        vals[0].freq_high = 320.0f;
++
++        vals[1].amp_low = a_low * 0.55f;
++        vals[1].freq_low = 160.0f;
++        vals[1].amp_high = a_high;
++        vals[1].freq_high = 320.0f;
++
++        state[index].vibrationValues[0] = vals[0];
++        state[index].vibrationValues[1] = vals[1];
++        hidSendVibrationValues(state[index].vibrationDeviceHandles, vals, 2);
++    } else {
++        vals[0].amp_low = a_low;
++        vals[0].freq_low = 160.0f;
++        vals[0].amp_high = a_high;
++        vals[0].freq_high = 320.0f;
++        state[index].vibrationValues[0] = vals[0];
++        hidSendVibrationValues(state[index].vibrationDeviceHandles, vals, 1);
++    }
+ 
+     return true;
+ }
+@@ -268,12 +573,63 @@ static bool SWITCH_JoystickRumbleTriggers(SDL_Joystick *joystick, Uint16 left, U
+ 
+ static bool SWITCH_JoystickSetLED(SDL_Joystick *joystick, Uint8 red, Uint8 green, Uint8 blue)
+ {
+-    return 0;
++    return false;
+ }
+ 
+ static bool SWITCH_JoystickSendEffect(SDL_Joystick *joystick, const void *data, int size)
+ {
+-    return SDL_Unsupported();
++    if (!data || size != (int)sizeof(SwitchHdRumblePacket)) {
++        return SDL_Unsupported();
++    }
++    SwitchHdRumblePacket pkt;
++    SDL_memcpy(&pkt, data, sizeof(pkt));
++    if (pkt.magic != SWITCH_HD_RUMBLE_MAGIC) {
++        return SDL_Unsupported();
++    }
++
++    int index = (int)joystick->instance_id - 1;
++    if (!SWITCH_EnsureVibration(index)) {
++        return true;
++    }
++
++    HidVibrationValue vals[2];
++    SDL_zero(vals);
++
++    vals[0].amp_low = SWITCH_ClampFloat(pkt.l_amp_low, 0.0f, 1.0f);
++    vals[0].freq_low = pkt.l_freq_low > 0.0f ? SWITCH_ClampFloat(pkt.l_freq_low, 41.0f, 626.0f) : 160.0f;
++    vals[0].amp_high = SWITCH_ClampFloat(pkt.l_amp_high, 0.0f, 1.0f);
++    vals[0].freq_high = pkt.l_freq_high > 0.0f ? SWITCH_ClampFloat(pkt.l_freq_high, 82.0f, 1252.0f) : 320.0f;
++
++    vals[1].amp_low = SWITCH_ClampFloat(pkt.r_amp_low, 0.0f, 1.0f);
++    vals[1].freq_low = pkt.r_freq_low > 0.0f ? SWITCH_ClampFloat(pkt.r_freq_low, 41.0f, 626.0f) : 160.0f;
++    vals[1].amp_high = SWITCH_ClampFloat(pkt.r_amp_high, 0.0f, 1.0f);
++    vals[1].freq_high = pkt.r_freq_high > 0.0f ? SWITCH_ClampFloat(pkt.r_freq_high, 82.0f, 1252.0f) : 320.0f;
++
++    if (state[index].vibrationIsGc) {
++        float peak = vals[0].amp_low;
++        if (vals[0].amp_high > peak) peak = vals[0].amp_high;
++        if (vals[1].amp_low > peak) peak = vals[1].amp_low;
++        if (vals[1].amp_high > peak) peak = vals[1].amp_high;
++        hidSendVibrationGcErmCommand(state[index].vibrationDeviceHandles[0],
++                                     peak > 0.08f ? HidVibrationGcErmCommand_Start : HidVibrationGcErmCommand_Stop);
++        return true;
++    }
++
++    if (state[index].vibrationDeviceCount == 2) {
++        state[index].vibrationValues[0] = vals[0];
++        state[index].vibrationValues[1] = vals[1];
++        hidSendVibrationValues(state[index].vibrationDeviceHandles, vals, 2);
++    } else {
++        HidVibrationValue merged;
++        merged.amp_low = vals[0].amp_low >= vals[1].amp_low ? vals[0].amp_low : vals[1].amp_low;
++        merged.freq_low = vals[0].amp_low >= vals[1].amp_low ? vals[0].freq_low : vals[1].freq_low;
++        merged.amp_high = vals[0].amp_high >= vals[1].amp_high ? vals[0].amp_high : vals[1].amp_high;
++        merged.freq_high = vals[0].amp_high >= vals[1].amp_high ? vals[0].freq_high : vals[1].freq_high;
++        state[index].vibrationValues[0] = merged;
++        hidSendVibrationValues(state[index].vibrationDeviceHandles, &merged, 1);
++    }
++
++    return true;
+ }
+ 
+ static bool SWITCH_JoystickSetSensorsEnabled(SDL_Joystick *joystick, bool enabled)
+@@ -290,36 +646,98 @@ static void SWITCH_JoystickUpdate(SDL_Joystick *joystick)
+ {
+     Uint64 timestamp = SDL_GetTicksNS();
+ 
++    // The test hook's values are read once, here: the first update after the run starts.
++    SWITCH_LoadStickOverride();
++
+     u64 diff;
+-    int index = joystick->instance_id - 1;
++    int index = (int)joystick->instance_id - 1;
+ 
+-    if (index >= JOYSTICK_COUNT || SDL_TextInputActive(SDL_GetKeyboardFocus())) {
++    /* Never block Switch controller input while SDL text input is active:
++       in-game on-screen keyboards (e.g. GT4 Spec II NAME ENTRY) rely on pad navigation. */
++    if (index < 0 || index >= JOYSTICK_COUNT) {
+         return;
+     }
+ 
+     padUpdate(&state[index].pad);
+-    if (!padIsConnected(&state[index].pad)) {
+-        return;
++    if (index == 0) {
++        padUpdate(&state[0].pad_no1);
++        padUpdate(&state[0].pad_hh);
++        u32 s_no1 = hidGetNpadStyleSet(HidNpadIdType_No1);
++        u32 s_hh = hidGetNpadStyleSet(HidNpadIdType_Handheld);
++        if (s_no1 && !state[0].style_no1_prev) {
++            /* Newly connected wireless P1 controller (Pro / MissionControl PS5 / Joy-Con) */
++            state[0].prefer_no1 = true;
++        } else if (s_no1 && s_hh) {
++            if (SWITCH_PadHasInput(&state[0].pad_no1)) {
++                state[0].prefer_no1 = true;
++            } else if (SWITCH_PadHasInput(&state[0].pad_hh)) {
++                state[0].prefer_no1 = false;
++            }
++        }
++        state[0].style_no1_prev = s_no1;
++        state[0].style_hh_prev = s_hh;
+     }
+ 
+-    // update pad type and style, open controller support applet if needed
+-    state[index].pad_type = hidGetNpadDeviceType((HidNpadIdType)index);
+-    state[index].pad_style = hidGetNpadStyleSet((HidNpadIdType)index);
+-    if (state[index].pad_type != state[index].pad_type_prev || state[index].pad_style != state[index].pad_style_prev) {
+-        SWITCH_UpdateControllerSupport(timestamp, padIsHandheld(&state[index].pad) ? true : false);
++    // The test hook's values, in the console's own units and sign, so that the
++    // axes below go out as they would with a real pad.
++    // libnx's PadState holds two sticks: sticks[0] is the left one, sticks[1] the right.
++    // The forced value goes into the stick the axes below read, or it never reaches SDL.
++    if (stick_override.set[0]) {
++        state[index].pad.sticks[0].x = stick_override.value[0];
++    }
++    if (stick_override.set[1]) {
++        state[index].pad.sticks[0].y = stick_override.value[1];
++    }
++    if (stick_override.set[2]) {
++        state[index].pad.sticks[1].x = stick_override.value[2];
++    }
++    if (stick_override.set[3]) {
++        state[index].pad.sticks[1].y = stick_override.value[3];
++    }
++
++    if (!padIsConnected(&state[index].pad) && !SWITCH_StickOverrideAny()) {
++        if (state[index].pad_style_prev != 0 || state[index].vibrationDeviceCount > 0) {
++            SWITCH_StopVibration(index);
++            state[index].vibrationDeviceCount = 0;
++            state[index].active_vib_style = (HidNpadStyleTag)0;
++            state[index].pad_style = state[index].pad_style_prev = (HidNpadStyleTag)0;
++            state[index].pad_type = state[index].pad_type_prev = 0;
++            SWITCH_ResetJoystickInputs(timestamp, joystick, index);
++        }
+         return;
+     }
+ 
+-    // only handle axes in non-single joycon mode
+-    if (state[index].pad_style & HidNpadStyleTag_NpadJoyDual || (state[index].pad_type != HidDeviceTypeBits_JoyLeft && state[index].pad_type != HidDeviceTypeBits_JoyRight)) {
++    /* Silently hot-swap pad mapping & vibration handles without popping up the blocking OS applet. */
++    u32 style_set = 0;
++    HidNpadIdType npad_id = SWITCH_ResolveSlotNpad(index, &style_set);
++    u32 pad_type = hidGetNpadDeviceType(npad_id);
++    state[index].pad_type = pad_type;
++    state[index].pad_style = (HidNpadStyleTag)style_set;
++
++    if (pad_type != state[index].pad_type_prev ||
++        style_set != (u32)state[index].pad_style_prev ||
++        npad_id != state[index].active_npad_id ||
++        (style_set != 0 && state[index].vibrationDeviceCount == 0)) {
++        SWITCH_UpdatePadMapping(index, style_set, pad_type);
++        SWITCH_InitVibration(index, npad_id, style_set);
++        state[index].pad_type_prev = pad_type;
++        state[index].pad_style_prev = (HidNpadStyleTag)style_set;
++    }
++
++    /* Handle dual analog sticks whenever not in single sideways Joy-Con mode. */
++    bool is_single_joy = ((style_set & (HidNpadStyleTag_NpadJoyLeft | HidNpadStyleTag_NpadJoyRight)) != 0) &&
++                         ((style_set & (HidNpadStyleTag_NpadHandheld | HidNpadStyleTag_NpadFullKey |
++                                        HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadGc |
++                                        HidNpadStyleTag_NpadSystemExt)) == 0);
++    if (SWITCH_StickOverrideAny() || !is_single_joy) {
+         // axis left
+         if (state[index].sticks_old[0].x != state[index].pad.sticks[0].x) {
+             SDL_SendJoystickAxis(timestamp, joystick, 0, (Sint16)state[index].pad.sticks[0].x);
+             state[index].sticks_old[0].x = state[index].pad.sticks[0].x;
+         }
+         if (state[index].sticks_old[0].y != state[index].pad.sticks[0].y) {
+-            SDL_SendJoystickAxis(timestamp, joystick, 1, (Sint16)-state[index].pad.sticks[0].y);
+-            state[index].sticks_old[0].y = -state[index].pad.sticks[0].y;
++            SDL_SendJoystickAxis(timestamp, joystick, 1, SWITCH_NegateAxis(state[index].pad.sticks[0].y));
++            state[index].sticks_old[0].y = state[index].pad.sticks[0].y;
+         }
+         state[index].sticks_old[0] = padGetStickPos(&state[index].pad, 0);
+         // axis right
+@@ -328,8 +746,8 @@ static void SWITCH_JoystickUpdate(SDL_Joystick *joystick)
+             state[index].sticks_old[1].x = state[index].pad.sticks[1].x;
+         }
+         if (state[index].sticks_old[1].y != state[index].pad.sticks[1].y) {
+-            SDL_SendJoystickAxis(timestamp, joystick, 3, (Sint16)-state[index].pad.sticks[1].y);
+-            state[index].sticks_old[1].y = -state[index].pad.sticks[1].y;
++            SDL_SendJoystickAxis(timestamp, joystick, 3, SWITCH_NegateAxis(state[index].pad.sticks[1].y));
++            state[index].sticks_old[1].y = state[index].pad.sticks[1].y;
+         }
+         state[index].sticks_old[1] = padGetStickPos(&state[index].pad, 1);
+     }
+@@ -351,38 +769,36 @@ static void SWITCH_JoystickUpdate(SDL_Joystick *joystick)
+ /* Function to close a joystick after use */
+ static void SWITCH_JoystickClose(SDL_Joystick *joystick)
+ {
++    if (joystick) {
++        SWITCH_StopVibration((int)joystick->instance_id - 1);
++    }
+ }
+ 
+ /* Function to perform any system-specific joystick related cleanup */
+ static void SWITCH_JoystickQuit(void)
+ {
+     for (int i = 0; i < JOYSTICK_COUNT; ++i) {
++        SWITCH_StopVibration(i);
+         SDL_PrivateJoystickRemoved(SWITCH_JoystickGetDeviceInstanceID(i));
+     }
+ }
+ 
+ static bool SWITCH_JoystickGetGamepadMapping(int device_index, SDL_GamepadMapping *out)
+ {
++    const bool invert_y = SWITCH_InvertY();
+     // clang-format off
+     *out = (SDL_GamepadMapping){
+-#if 0
+         /*
+-         * This is as they are physically.
++         * The face buttons as they are physically: the console's sit where an Xbox
++         * controller's do (A at the bottom, B at the right, X at the left, Y at the top),
++         * so a game that asks for "a" gets the button the player sees as A.
++         * The old SDL2 port swapped them (and X with Y), which put the game's cross on
++         * the console's B and left the on-screen prompts pointing at the wrong button.
+          */
+         .a             = {.kind = EMappingKind_Button, .target =   0},
+         .b             = {.kind = EMappingKind_Button, .target =   1},
+         .x             = {.kind = EMappingKind_Button, .target =   2},
+         .y             = {.kind = EMappingKind_Button, .target =   3},
+-#else
+-        /*
+-         * This is as they are when swapped, i.e. what everything else expects.
+-         * This also matches the behaviour of the old SDL2 port.
+-         */
+-        .a             = {.kind = EMappingKind_Button, .target =   1},
+-        .b             = {.kind = EMappingKind_Button, .target =   0},
+-        .x             = {.kind = EMappingKind_Button, .target =   3},
+-        .y             = {.kind = EMappingKind_Button, .target =   2},
+-#endif
+         .back          = {.kind = EMappingKind_Button, .target =  11},
+         .guide         = {.kind = EMappingKind_None,   .target = 255},
+         .start         = {.kind = EMappingKind_Button, .target =  10},
+@@ -405,9 +821,9 @@ static bool SWITCH_JoystickGetGamepadMapping(int device_index, SDL_GamepadMappin
+         .right_paddle2 = {.kind = EMappingKind_None,   .target = 255},
+         .left_paddle2  = {.kind = EMappingKind_None,   .target = 255},
+         .leftx         = {.kind = EMappingKind_Axis,   .target =   0},
+-        .lefty         = {.kind = EMappingKind_Axis,   .target =   1},
++        .lefty         = {.kind = EMappingKind_Axis,   .target =   1, .axis_reversed = invert_y},
+         .rightx        = {.kind = EMappingKind_Axis,   .target =   2},
+-        .righty        = {.kind = EMappingKind_Axis,   .target =   3},
++        .righty        = {.kind = EMappingKind_Axis,   .target =   3, .axis_reversed = invert_y},
+         .lefttrigger   = {.kind = EMappingKind_Button, .target =   8},
+         .righttrigger  = {.kind = EMappingKind_Button, .target =   9},
+         .touchpad      = {.kind = EMappingKind_None,   .target = 255},

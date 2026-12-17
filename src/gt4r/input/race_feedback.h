@@ -27,17 +27,26 @@ struct CarFeel {
     float steer_force = 0;     // the wheel's force -1 .. 1, positive clockwise (the pad block's +0x02: 0x80 at rest, less below)
     struct Wheel {
         bool grounded = false;
+        u8 side = 0;           // 0 left, 1 right (WheelLayout::side)
         float slip_ratio = 0;  // positive braking
         float slide = 0;       // the sliding measure (wheel +0xB4: the skid sound's, the wear's)
         bool kerb = false;     // on a kerb strip (the surfaces the program's vibration takes for one: 1, 10, 11, 21)
+        bool offroad = false;  // on dirt, grass, gravel, sand or snow
+        float bump = 0;        // upward suspension damper compression, normalized 0 .. 1
+        float load = 0;        // tire vertical load / 5000 N, 0 .. 1.5
     };
     std::array<Wheel, 4> wheels;
     bool offroad = false;      // a wheel on a soft material (F +0x62C)
     float impact = 0;          // the step's strongest hit as a change of speed, m/s
     float impulse = 0;         // and as an impulse, N s
+    float hit_bias = 0;        // -1 left .. +1 right side of the strongest collision hit
     float abs_level = 0;       // the ABS at work, 0 .. 1 (a wheel without it: how far past its best slip it is)
     float traction = 0;        // the driven wheels slipping past their best under throttle, or the TCS cutting, 0 .. 0.6
     float understeer = 0, oversteer = 0; // the aids' indicators (F +0x470 / +0x478), 0 .. 1
+    u8 gear = 0;
+    bool rev_limiter = false;
+    bool race_hold = false;
+    float lat_g = 0;           // signed lateral acceleration over grip
 };
 CarFeel car_feel(const sim::Session& session, size_t car);
 
@@ -63,6 +72,9 @@ public:
     // The motors: "Gran Turismo 4 original" the pad block as the program's port packs it for the pad (0x552200: bit 0 of
     // +0x00 the small motor, on or off; +0x01 the large motor's byte as it is), else the shared engine's Modern rumble.
     gt3r::PadRumble rumble(bool original, bool dualsense) const;
+    // Switch dual-actuator stereo 2-band HD Rumble synthesized from per-wheel road, kerb, offroad,
+    // slip, ABS, traction, gear-shift, rev-limiter and directional collision physics.
+    gt3r::InputManager::SwitchHdRumble hd_rumble(bool original) const;
     gt3r::ForceFeedbackState force(const FeedbackOptions& options) const;
     bool feeling() const { return age_ <= kHold; }
 
@@ -70,6 +82,14 @@ private:
     gt3r::race::RumbleModel model_;
     CarFeel feel_;
     float jolt_ = 0;   // the steps' strongest impulse since the last frame
+    u8 prev_gear_ = 0;
+    bool has_prev_gear_ = false;
+    float shift_env_ = 0;
+    float hit_env_ = 0;
+    float hit_side_ = 0;
+    float kerb_phase_ = 0;
+    float offroad_phase_ = 0;
+    float pulse_phase_ = 0;
     static constexpr double kHold = 0.1;
     double age_ = 1e9; // seconds since the last step
     bool sent_ = false;

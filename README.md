@@ -17,15 +17,16 @@
 
 ---
 
-## v0.2.1-switch-r1 五大核心特性一览
+## v0.2.1-switch-r2 六大核心特性一览
 
 | 功能特性 | 状态与说明 |
 |---|---|
-| **① FAT32 免电脑直装原生三包（`Base + DLC1 + DLC2`）** | ✅ 彻底告别旧版散落 ISO、零碎散图与电脑切分 `+A` 归档位！新增 `gt4tool repack-discs`、`gt4tool pack-texmod` 与 `Pack-Gt4SwitchDlc.ps1`：将三张完整光盘跨盘 SHA-256 去重重组，并拆分为 **3 个独立标准 `< 4 GiB` `.nsp`（1 个本体 + 2 个官方 `AllOnLaunch` AddOnContent DLC）**。纯 Switch 端直接下载后用 DBI / Tinfoil / Awoo / Goldleaf **不限顺序直接安装**，桌面仅显示 **1 个图标**；漏装 DLC1 时自动弹出四语防呆提醒不闪退！ |
-| **② 《GT4 Spec II》（繁简中文 + PSP 车辆 MOD）原生支持** | ✅ 完整支持 `SCUS_974.36`（Spec II）的 `ADCH007` 音频容器、直读主程序 ELF、`.mproject` 放宽校验、脚本 `Module::element`/`Module[nil]`、`sound_gt/` + `carsound/` 音效路径、中文字体回退以及 **MDLS/GTM1 无符号 `0x08` 跳转 Bug 根治**（全库 **836 / 836 台车全部校验通过**，彻底修复法拉利恩佐 / 布加迪威龙 / 马自达风籁 Furai / 科尔维特 ZR1 C6 等 PSP 移植车型）。进游戏选 **US = 繁体中文**，**FR = 简体中文**（注：仅依赖 PS2 MIPS ELF 汇编钩子的扩展逻辑不运行，其余全部车辆、赛道、数据与脚本均原生运行） |
-| **③ 同步上游 `v0.2.1`（引擎 `gt3r v0.9.6`）+ Wave 16 稳锁 60 FPS** | ✅ 完整合入上游赛事编辑器（Event Creator）、视角与物理修复、画质/音频/联机设置项，并保留 16 轮 Switch Tegra X1 / Mesa GLES 深度优化（Early-Z `no_discard`、GPU 顶点变形、2D 纹理数组合批、材质调色板 UBO、动态 CLUT 桶、`prepare_encode()` 批处理及 GLES 深度预通道 `tex_array` 步长修复），**5 号高速夜赛（SSR5）6 车满编 + 高清贴图包实测稳锁 60 FPS** |
-| **④ 额外菜单四语实时切换 + 三盘免重启一键热切** | ✅ 标题页或世界地图按 **`-`（减号键 / Select）** 进入 **GT4R 额外菜单**，实时切换 **简体中文 / 繁體中文 / 日本語 / English**（内嵌 SIL OFL 思源黑体字库，即切即生效），并在「光盘与存档」中一键免重启热切内置三盘（**《GT4》简中原版 / 《GT4 Spec II》+ PSP 车辆 MOD / 《GT4 序章》官方 46 关中文配音驾驶学院**），同时继续向下兼容读取 `sdmc:/switch/gt4r/` 内的自定义 `.iso` / `.chd` / FAT32 分卷 ISO |
-| **⑤ 高清贴图单文件秒加载 + 桌面端 NSP 防崩溃专项加固** | ✅ 15,763 张高清赛道贴图打包为单一索引文件 `replacements.gt4tpk`（开机仅 **33 ms** 瞬时加载）并独立拆为可选 **DLC2**（空间紧张可不装，想开高清随时补装，Mod 页一键开关）；桌面 NSP 关闭录像缓冲（`VideoCapture = 0`）、主线程栈扩至 **4 MiB**、后台工作线程栈 **1 MiB**、独占完整 **3.28 GB** 内存，彻底根治相册模式与选模式 `2168-0001` 偶发崩溃；4K 超采样 1080p《由 ArakiW 敬献》启动封面内置绑定 |
+| **① Switch 原生 3D 立体声 HD 震动 + 无线 / 第三方手柄热插拔** | ✅ 彻底重构 `sdl3-nx` Switch 手柄与震动驱动：启用掌机/双 Joy-Con/Pro 手柄双线性马达（左右独立低频 + 高频双通道）真 **3D HD 震动**，基于 GT4 实时物理逐帧合成**左右独立路肩搓板、单侧减震颠簸、草地/砂石非铺装纹理、轮胎侧滑、ABS 脉冲、加速打滑、换挡顿挫、红线断油与碰撞方位冲击**；扩展支持官方 Pro、第三方蓝牙/USB 手柄、GameCube 手柄及通过 **Atmosphère MissionControl / sys-con** 无线/有线连接的 **PS5 DualSense / PS4 / Xbox** 手柄（热插拔不弹系统中断弹窗，并自动转发双马达震动；注：Switch 系统层与 MissionControl 不开放索尼 PS5 扳机自适应阻尼马达，仅 PC 版支持） |
+| **② Spec II 昵称输入卡死 & 简体中文缺字彻底根治** | ✅ 修复切换《GT4 Spec II》首次建档进入 `NAME ENTRY` 时因 Switch 文本输入锁死手柄导致按键失灵 + Adhoc 虚拟机数组字符串下标回退 `<stub (array)...>` 的双重 Bug；同时将简/繁中文赛中字体切换至 Spec II 内置 **2,836 字全量简繁合一字库**（`cn_menu.kf` / `tw_menu.kf`），彻底修复《GT4 国行》与《GT4 Spec II》B-Spec / 赛中 HUD（如「行驶步调 / 超车 / 进入维修站 / 变更视点 / 选择车辆 / 比赛监视器 / 画面显示 / 自我步调」）大面积缺字问题 |
+| **③ FAT32 免电脑直装原生三包（`Base + DLC1 + DLC2`）** | ✅ 彻底告别旧版散落 ISO、零碎散图与电脑切分 `+A` 归档位！新增 `gt4tool repack-discs`、`gt4tool pack-texmod` 与 `Pack-Gt4SwitchDlc.ps1`：将三张完整光盘跨盘 SHA-256 去重重组，并拆分为 **3 个独立标准 `< 4 GiB` `.nsp`（1 个本体 + 2 个官方 `AllOnLaunch` AddOnContent DLC）**。纯 Switch 端直接下载后用 DBI / Tinfoil / Awoo / Goldleaf **不限顺序直接安装**，桌面仅显示 **1 个图标**；漏装 DLC1 时自动弹出四语防呆提醒不闪退！ |
+| **④ 《GT4 Spec II》（繁简中文 + PSP 车辆 MOD）原生支持** | ✅ 完整支持 `SCUS_974.36`（Spec II）的 `ADCH007` 音频容器、直读主程序 ELF、`.mproject` 放宽校验、脚本 `Module::element`/`Module[nil]`、`sound_gt/` + `carsound/` 音效路径以及 **MDLS/GTM1 无符号 `0x08` 跳转 Bug 根治**（全库 **836 / 836 台车全部校验通过**，彻底修复法拉利恩佐 / 布加迪威龙 / 马自达风籁 Furai / 科尔维特 ZR1 C6 等 PSP 移植车型）。进游戏选 **US = 繁体中文**，**FR = 简体中文**（注：仅依赖 PS2 MIPS ELF 汇编钩子的扩展逻辑不运行，其余全部车辆、赛道、数据与脚本均原生运行） |
+| **⑤ 同步上游 `v0.2.1`（引擎 `gt3r v0.9.6`）+ Wave 16 稳锁 60 FPS** | ✅ 完整合入上游赛事编辑器（Event Creator）、视角与物理修复、画质/音频/联机设置项，并保留 16 轮 Switch Tegra X1 / Mesa GLES 深度优化（Early-Z `no_discard`、GPU 顶点变形、2D 纹理数组合批、材质调色板 UBO、动态 CLUT 桶、`prepare_encode()` 批处理及 GLES 深度预通道 `tex_array` 步长修复），**5 号高速夜赛（SSR5）6 车满编 + 高清贴图包实测稳锁 60 FPS** |
+| **⑥ 额外菜单四语实时切换 + 单文件 33ms 高清贴图 + NSP 防崩溃加固** | ✅ 标题页或世界地图按 **`-`（减号键 / Select）** 进入 **GT4R 额外菜单**，实时切换 **简体中文 / 繁體中文 / 日本語 / English** 并一键热切内置三盘；15,763 张高清赛道贴图打包为单一 `replacements.gt4tpk`（开机 **33 ms** 加载）拆作可选 **DLC2**；桌面 NSP 关闭录像缓冲（`VideoCapture = 0`）、主线程栈 **4 MiB**、独占完整 **3.28 GB** 内存，内置 4K 超采样 1080p《由 ArakiW 敬献》启动封面 |
 
 ---
 
@@ -88,8 +89,9 @@
 git clone --recursive https://github.com/ArakiW/GT4-revisited-Switch.git
 cd GT4-revisited-Switch
 
-# 2. 应用 Switch Wave 16 60 FPS + GT4D/GT4T + DLC1/DLC2 + Spec II 引擎补丁到 engine/gt3r
+# 2. 应用 Switch Wave 16 60 FPS + HD Rumble + GT4D/GT4T + DLC1/DLC2 + Spec II 引擎补丁到 engine/gt3r
 git -C engine/gt3r apply ../../switch/patches/gt3r-switch-60fps.patch
+#    （如自行编译 sdl3-nx，同步应用 switch/patches/sdl3-nx-hd-rumble.patch 以启用 3D HD 震动、无线热插拔与文本输入防锁死）
 
 # 3. 交叉编译 Switch 版 gt4r (ELF + NRO)
 cmake -S . -B build-switch -G Ninja \

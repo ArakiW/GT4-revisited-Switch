@@ -395,7 +395,7 @@ RaceHud::RaceHud(App& app, ByteSpan gtcm) : impl_(std::make_unique<Impl>()) {
         }
         std::vector<std::string> race_kf;
         if (const std::string path = menu::race_kanji_font_path(region); !path.empty()) race_kf.push_back(path);
-        else race_kf = {"font/tw_race.kf", "font/cn_race.kf"};
+        else race_kf = {"font/cn_menu.kf", "font/tw_menu.kf", "font/tw_race.kf", "font/cn_race.kf"};
         for (const std::string& path : race_kf)
             if (const std::optional<Bytes> file = app.vfs()->read(path); file && menu::KanjiFont::is_font(*file)) {
                 m.kanji = menu::KanjiFont::parse(*file);
@@ -467,12 +467,16 @@ void RaceHud::set_language(App& app, const std::string& language) {
     m.pack.emplace(menu::ImagePack::parse(m.pack_file));
     m.language = language;
     if (const std::optional<Bytes> t = app.vfs()->read("rtext/race" + language + ".rt2"); t && menu::TextTable::is_table(*t)) m.words.emplace(menu::TextTable::parse(*t));
-    // Switch race Kanji font if language switches between TC (US) and SC (FR) on Chinese Spec II.
-    const char* lang_kf = language == "FR" ? "font/cn_race.kf" : language == "US" ? "font/tw_race.kf" : nullptr;
-    if (lang_kf)
-        if (const std::optional<Bytes> kf = app.vfs()->read(lang_kf); kf && menu::KanjiFont::is_font(*kf)) {
+    // Prefer Chinese Spec II's unified 2,836-glyph SC+TC font (cn_menu.kf / tw_menu.kf, identical 22x22 face & palettes)
+    // before falling back to single-script race fonts so neither Simplified nor Traditional glyphs ever drop out.
+    std::vector<const char*> lang_kfs;
+    if (language == "FR") lang_kfs = {"font/cn_menu.kf", "font/cn_race.kf", "font/tw_menu.kf"};
+    else if (language == "US") lang_kfs = {"font/tw_menu.kf", "font/tw_race.kf", "font/cn_menu.kf"};
+    for (const char* kf_path : lang_kfs)
+        if (const std::optional<Bytes> kf = app.vfs()->read(kf_path); kf && menu::KanjiFont::is_font(*kf)) {
             m.kanji = menu::KanjiFont::parse(*kf);
             m.kanji_cells = std::make_unique<KanjiCells>(m.r);
+            break;
         }
 }
 

@@ -41,6 +41,33 @@ bool driven(const sim::Extra& g, const rules::WheelLayout& l, int w) {
     return layout == 1 ? fa > 0 : layout == 0 || (layout >= 5 && layout < 8) ? fa < 0 : true;
 }
 
+bool surface_paved(u8 s) {
+    return s == 0 || s == 1 || (s >= 7 && s <= 12) || (s >= 20 && s <= 22);
+}
+
+// Body-frame collision side from collide::Hit::part (-1 left .. +1 right; 0 front/rear center).
+float hit_part_bias(s32 part) {
+    if (part >= 0 && part < 8) {
+        // Points 0,1,6,7 are right (+lx); 2,3,4,5 are left (-lx).
+        return (part == 0 || part == 1 || part == 6 || part == 7) ? 1.0f : -1.0f;
+    }
+    if (part >= 8 && part < 16) {
+        const s32 e = part - 8;
+        if (e == 0 || e == 6 || e == 7) return 1.0f;
+        if (e == 2 || e == 3 || e == 4) return -1.0f;
+    }
+    return 0.0f;
+}
+
+void mix_band(float& amp, float& freq, float add_amp, float add_freq) {
+    if (add_amp <= 1e-4f) return;
+    const float next = std::min(1.0f, std::hypot(amp, add_amp));
+    // Weighted frequency toward whichever physical source currently dominates this band.
+    const float w0 = amp * amp, w1 = add_amp * add_amp;
+    freq = (w0 + w1 > 1e-6f) ? (freq * w0 + add_freq * w1) / (w0 + w1) : add_freq;
+    amp = next;
+}
+
 } // namespace
 
 CarFeel car_feel(const sim::Session& s, size_t car) {
@@ -55,23 +82,35 @@ CarFeel car_feel(const sim::Session& s, size_t car) {
     f.rumble = gt4 || s.prologue_rules() ? g.feel.pad[1] : u8(std::clamp(int(c.rumble), 0, 255));
     f.small = gt4 || s.prologue_rules() ? g.feel.pad[0] : 0;
     f.steer_force = std::clamp(float(0x80 - int(s.steer_force(car))) / 127.0f, -1.0f, 1.0f);
+    f.gear = c.gear;
+    f.rev_limiter = c.rev_limiter != 0;
+    f.race_hold = c.race_hold != 0;
+    f.lat_g = std::clamp(c.lat_g.host(), -2.5f, 2.5f);
     const rules::WheelLayout& l = s.wheel_layout(car);
     const int n = gt4 ? std::min<int>(l.count, 4) : 4;
     for (int w = 0; w < n; ++w) {
         const ex::Wheel& wh = c.w[size_t(w)];
         CarFeel::Wheel& o = f.wheels[size_t(w)];
-        o.grounded = wh.load.host() > 0;
+        const float load_n = wh.load.host();
+        o.grounded = load_n > 0;
+        o.side = gt4 ? u8(l.side[size_t(w)] & 1) : u8(w & 1);
         o.slip_ratio = wh.slip_ratio.host();
         o.slide = wh.slip_intensity.host();
         const u8 surface = wh.surface;
         o.kerb = surface == 1 || surface == 10 || surface == 11 || surface == 21;
+        o.offroad = o.grounded && !surface_paved(surface);
+        o.bump = o.grounded ? std::clamp(std::max(0.0f, wh.damper_f.host()) / 19600.0f, 0.0f, 1.0f) : 0.0f;
+        o.load = o.grounded ? std::clamp(load_n / 5000.0f, 0.0f, 1.5f) : 0.0f;
     }
     f.offroad = g.phases.soft_wheels != 0;
     if (gt4) {
         for (const sim::collide::Hit& h : s.hits()) {
             if (h.car != int(car) || h.kind == 2) continue;
             const float j = std::fabs(h.strength.host()) * (h.kind == 1 ? 15000.0f : 1.0f);
-            f.impulse = std::max(f.impulse, j);
+            if (j > f.impulse) {
+                f.impulse = j;
+                f.hit_bias = hit_part_bias(h.part);
+            }
         }
         if (const float m = c.p.mass.host(); m > 0) f.impact = f.impulse / m;
         for (int w = 0; w < n; ++w) {
@@ -129,6 +168,31 @@ void RaceFeedback::step(const CarFeel& feel, float dt) {
     in.throttle = feel.throttle, in.brake = feel.brake;
     model_.update(s, &t, e, in, dt);
     jolt_ = std::max(jolt_, std::min(1.0f, feel.impulse / 5000.0f));
+
+    // Advance Switch 3D HD Rumble envelopes and oscillators cleanly on each sim step.
+    const float safe_dt = std::clamp(dt, 0.0f, 0.1f);
+    constexpr float kTwoPi = 6.2831853f;
+    if (has_prev_gear_ && feel.gear != prev_gear_ && feel.speed > 3.0f && !feel.race_hold) {
+        shift_env_ = 1.0f;
+    }
+    prev_gear_ = feel.gear;
+    has_prev_gear_ = true;
+    shift_env_ = std::max(0.0f, shift_env_ - safe_dt / 0.055f);
+
+    const float hit_level = std::clamp((feel.impact - 0.8f) / 11.0f, 0.0f, 1.0f);
+    if (hit_level > hit_env_) {
+        hit_env_ = hit_level;
+        hit_side_ = feel.hit_bias;
+    } else {
+        hit_env_ = std::max(0.0f, hit_env_ - safe_dt / 0.16f);
+    }
+
+    const float kerb_hz = std::clamp(feel.speed * 0.95f, 8.0f, 34.0f);
+    const float off_hz = std::clamp(feel.speed * 0.55f, 5.0f, 22.0f);
+    kerb_phase_ = std::fmod(kerb_phase_ + kTwoPi * kerb_hz * safe_dt, kTwoPi);
+    offroad_phase_ = std::fmod(offroad_phase_ + kTwoPi * off_hz * safe_dt, kTwoPi);
+    pulse_phase_ = std::fmod(pulse_phase_ + kTwoPi * 13.5f * safe_dt, kTwoPi);
+
     age_ = 0;
 }
 
@@ -138,6 +202,164 @@ gt3r::PadRumble RaceFeedback::rumble(bool original, bool dualsense) const {
     if (!feel_.pad_output) return r;
     r.small = (feel_.small & 1) ? 255 : 0, r.large = feel_.rumble;
     return r;
+}
+
+gt3r::InputManager::SwitchHdRumble RaceFeedback::hd_rumble(bool original) const {
+    gt3r::InputManager::SwitchHdRumble out;
+    if (!feel_.pad_output) return out;
+
+    if (original) {
+        const float large = std::clamp(float(feel_.rumble) / 127.0f, 0.0f, 1.0f);
+        const float small = (feel_.small & 1) ? 0.45f : 0.0f;
+        out.l_amp_low = large * 0.85f;
+        out.l_freq_low = 140.0f;
+        out.l_amp_high = small * 0.6f;
+        out.l_freq_high = 290.0f;
+        out.r_amp_low = large * 0.72f;
+        out.r_freq_low = 155.0f;
+        out.r_amp_high = small;
+        out.r_freq_high = 320.0f;
+        return out;
+    }
+
+    const float speed_norm = std::clamp(feel_.speed / 55.0f, 0.0f, 1.0f); // ~200 km/h
+    const float moving = std::clamp((feel_.speed - 0.8f) / 4.5f, 0.0f, 1.0f);
+
+    float kerb_l = 0, kerb_r = 0;
+    float off_l = 0, off_r = 0;
+    float bump_l = 0, bump_r = 0;
+    float slide_l = 0, slide_r = 0;
+
+    for (const CarFeel::Wheel& w : feel_.wheels) {
+        if (!w.grounded) continue;
+        const bool right = (w.side != 0);
+        const float lw = std::max(0.35f, w.load);
+        if (w.kerb) {
+            (right ? kerb_r : kerb_l) = std::max(right ? kerb_r : kerb_l, lw);
+        }
+        if (w.offroad) {
+            (right ? off_r : off_l) = std::max(right ? off_r : off_l, lw);
+        }
+        if (!feel_.race_hold && w.bump > 0.04f) {
+            (right ? bump_r : bump_l) = std::max(right ? bump_r : bump_l, w.bump);
+        }
+        if (w.slide > 0.06f) {
+            const float s = std::clamp((w.slide - 0.06f) * 1.15f, 0.0f, 1.0f) * std::min(1.0f, lw);
+            (right ? slide_r : slide_l) = std::max(right ? slide_r : slide_l, s);
+        }
+    }
+    // Prologue / fallback when soft_wheels is set without distinct unpaved wheel surface tags.
+    if (feel_.offroad && off_l <= 0.0f && off_r <= 0.0f) {
+        off_l = off_r = 0.75f;
+    }
+
+    // 1. Stereo kerb rumble strips: crisp rhythmic ridges isolated to Left or Right actuator.
+    if ((kerb_l > 0.0f || kerb_r > 0.0f) && moving > 0.0f) {
+        const float ridge = 0.62f + 0.38f * std::sin(kerb_phase_);
+        const float k_lo_f = 112.0f + 56.0f * speed_norm;
+        const float k_hi_f = 245.0f + 135.0f * speed_norm;
+        const float kl = std::min(1.0f, kerb_l) * moving * ridge;
+        const float kr = std::min(1.0f, kerb_r) * moving * ridge;
+        // ~14% chassis bleed keeps one-sided kerbs unmistakably 3D without feeling disconnected.
+        mix_band(out.l_amp_low, out.l_freq_low, (kl + kr * 0.14f) * 0.50f, k_lo_f);
+        mix_band(out.l_amp_high, out.l_freq_high, (kl + kr * 0.10f) * 0.56f, k_hi_f);
+        mix_band(out.r_amp_low, out.r_freq_low, (kr + kl * 0.14f) * 0.50f, k_lo_f);
+        mix_band(out.r_amp_high, out.r_freq_high, (kr + kl * 0.10f) * 0.56f, k_hi_f);
+    }
+
+    // 2. Stereo off-road gravel / dirt / grass texture with subtle L/R phase offset.
+    if ((off_l > 0.0f || off_r > 0.0f) && moving > 0.0f) {
+        const float tex_l = 0.68f + 0.32f * std::sin(offroad_phase_);
+        const float tex_r = 0.68f + 0.32f * std::sin(offroad_phase_ + 1.9f);
+        const float o_lo_f = 78.0f + 46.0f * speed_norm;
+        const float o_hi_f = 185.0f + 95.0f * speed_norm;
+        const float ol = std::min(1.0f, off_l) * moving * tex_l;
+        const float or_ = std::min(1.0f, off_r) * moving * tex_r;
+        mix_band(out.l_amp_low, out.l_freq_low, (ol + or_ * 0.22f) * 0.44f, o_lo_f);
+        mix_band(out.l_amp_high, out.l_freq_high, (ol + or_ * 0.18f) * 0.34f, o_hi_f);
+        mix_band(out.r_amp_low, out.r_freq_low, (or_ + ol * 0.22f) * 0.44f, o_lo_f);
+        mix_band(out.r_amp_high, out.r_freq_high, (or_ + ol * 0.18f) * 0.34f, o_hi_f);
+    }
+
+    // 3. Per-wheel suspension bumps / crest landings (damper compression).
+    if (bump_l > 0.0f || bump_r > 0.0f) {
+        const float b_lo_f = 92.0f + 42.0f * speed_norm;
+        mix_band(out.l_amp_low, out.l_freq_low, (bump_l + bump_r * 0.20f) * 0.48f, b_lo_f);
+        mix_band(out.r_amp_low, out.r_freq_low, (bump_r + bump_l * 0.20f) * 0.48f, b_lo_f);
+    }
+
+    // 4. Tire slip / cornering scrub / understeer & oversteer biased by loaded side.
+    const float lat_bias = std::clamp(feel_.lat_g * 0.35f, -0.45f, 0.45f);
+    const float slip_aid = std::max(feel_.understeer * 0.7f, feel_.oversteer * 0.85f);
+    const float sl = std::max(slide_l, slip_aid * (0.65f - lat_bias));
+    const float sr = std::max(slide_r, slip_aid * (0.65f + lat_bias));
+    if ((sl > 0.02f || sr > 0.02f) && moving > 0.0f) {
+        const float s_hi_f = 260.0f + 95.0f * speed_norm;
+        mix_band(out.l_amp_high, out.l_freq_high, sl * moving * 0.34f, s_hi_f);
+        mix_band(out.r_amp_high, out.r_freq_high, sr * moving * 0.34f, s_hi_f);
+        mix_band(out.l_amp_low, out.l_freq_low, sl * moving * 0.12f, 130.0f);
+        mix_band(out.r_amp_low, out.r_freq_low, sr * moving * 0.12f, 130.0f);
+    }
+
+    // 5. Braking ABS pulsing (crisp 13.5 Hz tactile pedal chatter).
+    if (feel_.abs_level > 0.05f && feel_.brake > 0.08f && moving > 0.0f) {
+        const float pulse = std::sin(pulse_phase_) > -0.15f ? 1.0f : 0.22f;
+        const float a = feel_.abs_level * moving * pulse;
+        const float w_l = 0.85f - 0.15f * lat_bias;
+        const float w_r = 0.85f + 0.15f * lat_bias;
+        mix_band(out.l_amp_high, out.l_freq_high, a * w_l * 0.36f, 285.0f + 45.0f * feel_.abs_level);
+        mix_band(out.r_amp_high, out.r_freq_high, a * w_r * 0.36f, 285.0f + 45.0f * feel_.abs_level);
+        mix_band(out.l_amp_low, out.l_freq_low, a * w_l * 0.18f, 128.0f);
+        mix_band(out.r_amp_low, out.r_freq_low, a * w_r * 0.18f, 128.0f);
+    }
+
+    // 6. Throttle wheelspin / traction loss.
+    if (feel_.traction > 0.04f && feel_.throttle > 0.1f) {
+        const float hop = 0.65f + 0.35f * std::sin(pulse_phase_ * 1.35f);
+        const float t = std::clamp(feel_.traction / 0.6f, 0.0f, 1.0f) * hop;
+        mix_band(out.l_amp_low, out.l_freq_low, t * 0.28f, 125.0f + 35.0f * t);
+        mix_band(out.r_amp_low, out.r_freq_low, t * 0.28f, 125.0f + 35.0f * t);
+        mix_band(out.l_amp_high, out.l_freq_high, t * 0.24f, 235.0f + 55.0f * t);
+        mix_band(out.r_amp_high, out.r_freq_high, t * 0.24f, 235.0f + 55.0f * t);
+    }
+
+    // 7. Crisp mechanical gear-shift kick (55 ms).
+    if (shift_env_ > 0.01f) {
+        const float k = shift_env_ * shift_env_;
+        mix_band(out.l_amp_low, out.l_freq_low, k * 0.34f, 138.0f);
+        mix_band(out.r_amp_low, out.r_freq_low, k * 0.30f, 146.0f);
+        mix_band(out.l_amp_high, out.l_freq_high, k * 0.22f, 290.0f);
+        mix_band(out.r_amp_high, out.r_freq_high, k * 0.28f, 305.0f);
+    }
+
+    // 8. Subtle rev-limiter tap when bouncing off redline.
+    if (feel_.rev_limiter && moving > 0.2f && !feel_.race_hold) {
+        const float tap = std::sin(pulse_phase_ * 1.25f) > 0.0f ? 1.0f : 0.0f;
+        mix_band(out.l_amp_high, out.l_freq_high, tap * 0.14f, 340.0f);
+        mix_band(out.r_amp_high, out.r_freq_high, tap * 0.14f, 355.0f);
+    }
+
+    // 9. Directional 3D wall & car collision thump (strongest on impacted side).
+    if (hit_env_ > 0.01f) {
+        const float e = std::sqrt(hit_env_);
+        const float left_w = std::clamp(0.68f - 0.36f * hit_side_, 0.28f, 1.0f);
+        const float right_w = std::clamp(0.68f + 0.36f * hit_side_, 0.28f, 1.0f);
+        const float h_lo_f = 72.0f + 42.0f * hit_env_;
+        const float h_hi_f = 215.0f + 95.0f * hit_env_;
+        mix_band(out.l_amp_low, out.l_freq_low, e * left_w * 0.92f, h_lo_f);
+        mix_band(out.r_amp_low, out.r_freq_low, e * right_w * 0.92f, h_lo_f);
+        mix_band(out.l_amp_high, out.l_freq_high, e * left_w * 0.52f, h_hi_f);
+        mix_band(out.r_amp_high, out.r_freq_high, e * right_w * 0.52f, h_hi_f);
+    }
+
+    // 10. Blend a gentle floor from GT4's own pad rumble so Prologue and edge surfaces always feel alive.
+    const float base = std::clamp(float(feel_.rumble) / 127.0f, 0.0f, 1.0f) * 0.38f;
+    if (base > 0.02f) {
+        mix_band(out.l_amp_low, out.l_freq_low, base, 145.0f);
+        mix_band(out.r_amp_low, out.r_freq_low, base * 0.92f, 152.0f);
+    }
+
+    return out;
 }
 
 gt3r::ForceFeedbackState RaceFeedback::force(const FeedbackOptions& options) const {
@@ -158,7 +380,18 @@ void RaceFeedback::frame(gt3r::InputManager& input, int player, const FeedbackOp
     if (!feeling() || !feel_.pad_output) return stop(input, player);
     age_ += dt;
     sent_ = true;
+#if defined(SDL_PLATFORM_SWITCH) || defined(__SWITCH__)
+    if (options.vibration) {
+        if (!input.set_hd_rumble(player, hd_rumble(input.gt3_rumble(player)))) {
+            input.set_rumble(player, rumble(input.gt3_rumble(player), input.dualsense(player)));
+        }
+    } else {
+        input.set_hd_rumble(player, {});
+        input.set_rumble(player, {});
+    }
+#else
     input.set_rumble(player, options.vibration ? rumble(input.gt3_rumble(player), input.dualsense(player)) : gt3r::PadRumble{});
+#endif
     if (options.vibration || options.wheel) input.set_force_feedback(player, force(options));
     else input.stop_force_feedback(player);
     jolt_ = 0;
@@ -166,9 +399,19 @@ void RaceFeedback::frame(gt3r::InputManager& input, int player, const FeedbackOp
 
 void RaceFeedback::stop(gt3r::InputManager& input, int player) {
     age_ = 1e9, jolt_ = 0;
+    has_prev_gear_ = false;
+    shift_env_ = 0;
+    hit_env_ = 0;
+    hit_side_ = 0;
+    kerb_phase_ = 0;
+    offroad_phase_ = 0;
+    pulse_phase_ = 0;
     model_.reset();
     if (!sent_) return;
     sent_ = false;
+#if defined(SDL_PLATFORM_SWITCH) || defined(__SWITCH__)
+    input.set_hd_rumble(player, {});
+#endif
     input.set_rumble(player, {});
     input.stop_force_feedback(player);
 }

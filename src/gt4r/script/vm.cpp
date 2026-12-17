@@ -1335,10 +1335,22 @@ void Vm::note_test(const Frame& f, size_t pc, const Value& v, const char* what) 
 
 Value Vm::binary(const std::string& op, const Value& a, const Value& b) {
     if (op == "[]") {
-        if (a.kind == Kind::Array && b.kind == Kind::Int) {
-            auto e = std::make_shared<Element>();
-            e->array = std::static_pointer_cast<Array>(a.p), e->index = b.i;
-            return reference(std::move(e));
+        if (a.kind == Kind::Array) {
+            if (b.kind == Kind::Int || b.kind == Kind::Float) {
+                auto e = std::make_shared<Element>();
+                e->array = std::static_pointer_cast<Array>(a.p), e->index = value_int(b);
+                return reference(std::move(e));
+            }
+            if (b.kind == Kind::String) {
+                const std::string& s = b.as_string();
+                char* end = nullptr;
+                const long idx = s.empty() ? 0 : std::strtol(s.c_str(), &end, 10);
+                if (!s.empty() && end && *end == '\0') {
+                    auto e = std::make_shared<Element>();
+                    e->array = std::static_pointer_cast<Array>(a.p), e->index = s32(idx);
+                    return reference(std::move(e));
+                }
+            }
         }
         if (a.kind == Kind::String && b.kind == Kind::Int) {
             const std::string& s = a.as_string();

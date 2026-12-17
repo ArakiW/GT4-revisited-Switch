@@ -643,6 +643,62 @@ index 8b51c30..4fcd8b9 100644
                  if (opt.clut_sets && !branched) opt.clut_sets->push_back({first, std::move(clut)});
              }
          }
+diff --git a/src/input/input_manager.cpp b/src/input/input_manager.cpp
+index 4da0ad7..415856c 100644
+--- a/src/input/input_manager.cpp
++++ b/src/input/input_manager.cpp
+@@ -1247,6 +1247,31 @@ void InputManager::set_rumble(int player, const PadRumble& r) {
+     } else if (!ffb_.drives_wheel(d->id)) SDL_RumbleJoystick(d->joystick, low, high, 250);
+ }
+ 
++bool InputManager::set_hd_rumble(int player, const SwitchHdRumble& r) {
++#if defined(SDL_PLATFORM_SWITCH) || defined(__SWITCH__)
++    if (player < 0 || player >= kMaxPlayers) return false;
++    const Device* d = find_device(players_[player].device);
++    if (!d) return false;
++    struct SwitchHdRumblePacket {
++        Uint32 magic;
++        float l_amp_low, l_freq_low, l_amp_high, l_freq_high;
++        float r_amp_low, r_freq_low, r_amp_high, r_freq_high;
++    };
++    const SwitchHdRumblePacket pkt{
++        0x48445233u, // 'HDR3'
++        r.l_amp_low, r.l_freq_low, r.l_amp_high, r.l_freq_high,
++        r.r_amp_low, r.r_freq_low, r.r_amp_high, r.r_freq_high,
++    };
++    if (d->gamepad) return SDL_SendGamepadEffect(d->gamepad, &pkt, int(sizeof(pkt)));
++    if (d->joystick) return SDL_SendJoystickEffect(d->joystick, &pkt, int(sizeof(pkt)));
++    return false;
++#else
++    (void)player;
++    (void)r;
++    return false;
++#endif
++}
++
+ bool InputManager::phone_vibration_available() {
+ #if defined(SDL_PLATFORM_ANDROID)
+     return true;
+diff --git a/src/input/input_manager.h b/src/input/input_manager.h
+index 08000b8..fca0123 100644
+--- a/src/input/input_manager.h
++++ b/src/input/input_manager.h
+@@ -138,6 +138,15 @@ public:
+     // The same roll unclamped, in radians (the touch controls normalize it by their own range).
+     float tilt_roll(int player) const { return players_[player].tilt_roll; }
+     void set_rumble(int player, const PadRumble& rumble);
++    // Switch dual-actuator (Left + Right, low + high frequency band) HD Rumble packet, forwarded to
++    // sdl3-nx's SWITCH_JoystickSendEffect. Returns true when sent on Switch; false on other platforms.
++    struct SwitchHdRumble {
++        float l_amp_low = 0.0f, l_freq_low = 160.0f;
++        float l_amp_high = 0.0f, l_freq_high = 320.0f;
++        float r_amp_low = 0.0f, r_freq_low = 160.0f;
++        float r_amp_high = 0.0f, r_freq_high = 320.0f;
++    };
++    bool set_hd_rumble(int player, const SwitchHdRumble& rumble);
+     // Phone vibration (see use_phone_vibrator). Available on Android, where SDL exposes the
+     // device's vibrator as a haptic device.
+     static bool phone_vibration_available();
 diff --git a/src/race/billboards.cpp b/src/race/billboards.cpp
 index 41e4ea9..32f285a 100644
 --- a/src/race/billboards.cpp
