@@ -209,7 +209,10 @@ gt3r::InputManager::SwitchHdRumble RaceFeedback::hd_rumble(bool original) const 
     if (!feel_.pad_output) return out;
 
     if (original) {
-        const float large = std::clamp(float(feel_.rumble) / 127.0f, 0.0f, 1.0f);
+        // DualShock 2's eccentric motor has static friction below ~36/127, whereas Switch's
+        // linear LRA reacts immediately to low values; apply a deadzone so normal throttle
+        // doesn't produce an uninterrupted low-level buzz.
+        const float large = std::clamp((float(feel_.rumble) - 36.0f) / 91.0f, 0.0f, 1.0f);
         const float small = (feel_.small & 1) ? 0.45f : 0.0f;
         out.l_amp_low = large * 0.85f;
         out.l_freq_low = 140.0f;
@@ -229,9 +232,11 @@ gt3r::InputManager::SwitchHdRumble RaceFeedback::hd_rumble(bool original) const 
     float off_l = 0, off_r = 0;
     float bump_l = 0, bump_r = 0;
     float slide_l = 0, slide_r = 0;
+    bool any_grounded = false;
 
     for (const CarFeel::Wheel& w : feel_.wheels) {
         if (!w.grounded) continue;
+        any_grounded = true;
         const bool right = (w.side != 0);
         const float lw = std::max(0.35f, w.load);
         if (w.kerb) {
@@ -240,11 +245,15 @@ gt3r::InputManager::SwitchHdRumble RaceFeedback::hd_rumble(bool original) const 
         if (w.offroad) {
             (right ? off_r : off_l) = std::max(right ? off_r : off_l, lw);
         }
-        if (!feel_.race_hold && w.bump > 0.04f) {
-            (right ? bump_r : bump_l) = std::max(right ? bump_r : bump_l, w.bump);
+        // Ignore mild squat/dive pitch during normal digital-button acceleration/braking;
+        // fire only on genuine road bumps, ruts, and crest landings.
+        if (!feel_.race_hold && w.bump > 0.18f) {
+            const float b = std::clamp((w.bump - 0.18f) / 0.82f, 0.0f, 1.0f);
+            const float shaped = b * std::sqrt(b);
+            (right ? bump_r : bump_l) = std::max(right ? bump_r : bump_l, shaped);
         }
-        if (w.slide > 0.06f) {
-            const float s = std::clamp((w.slide - 0.06f) * 1.15f, 0.0f, 1.0f) * std::min(1.0f, lw);
+        if (w.slide > 0.18f) {
+            const float s = std::clamp((w.slide - 0.18f) / 0.82f, 0.0f, 1.0f) * std::min(1.0f, lw);
             (right ? slide_r : slide_l) = std::max(right ? slide_r : slide_l, s);
         }
     }
@@ -284,13 +293,14 @@ gt3r::InputManager::SwitchHdRumble RaceFeedback::hd_rumble(bool original) const 
     // 3. Per-wheel suspension bumps / crest landings (damper compression).
     if (bump_l > 0.0f || bump_r > 0.0f) {
         const float b_lo_f = 92.0f + 42.0f * speed_norm;
-        mix_band(out.l_amp_low, out.l_freq_low, (bump_l + bump_r * 0.20f) * 0.48f, b_lo_f);
-        mix_band(out.r_amp_low, out.r_freq_low, (bump_r + bump_l * 0.20f) * 0.48f, b_lo_f);
+        mix_band(out.l_amp_low, out.l_freq_low, (bump_l + bump_r * 0.20f) * 0.52f, b_lo_f);
+        mix_band(out.r_amp_low, out.r_freq_low, (bump_r + bump_l * 0.20f) * 0.52f, b_lo_f);
     }
 
     // 4. Tire slip / cornering scrub / understeer & oversteer biased by loaded side.
     const float lat_bias = std::clamp(feel_.lat_g * 0.35f, -0.45f, 0.45f);
-    const float slip_aid = std::max(feel_.understeer * 0.7f, feel_.oversteer * 0.85f);
+    const float raw_aid = std::max(feel_.understeer * 0.75f, feel_.oversteer * 0.90f);
+    const float slip_aid = raw_aid > 0.22f ? std::clamp((raw_aid - 0.22f) / 0.78f, 0.0f, 1.0f) : 0.0f;
     const float sl = std::max(slide_l, slip_aid * (0.65f - lat_bias));
     const float sr = std::max(slide_r, slip_aid * (0.65f + lat_bias));
     if ((sl > 0.02f || sr > 0.02f) && moving > 0.0f) {
@@ -301,10 +311,10 @@ gt3r::InputManager::SwitchHdRumble RaceFeedback::hd_rumble(bool original) const 
         mix_band(out.r_amp_low, out.r_freq_low, sr * moving * 0.12f, 130.0f);
     }
 
-    // 5. Braking ABS pulsing (crisp 13.5 Hz tactile pedal chatter).
-    if (feel_.abs_level > 0.05f && feel_.brake > 0.08f && moving > 0.0f) {
-        const float pulse = std::sin(pulse_phase_) > -0.15f ? 1.0f : 0.22f;
-        const float a = feel_.abs_level * moving * pulse;
+    // 5. Braking ABS pulsing (crisp 13.5 Hz tactile pedal chatter on heavy lockup only).
+    if (feel_.abs_level > 0.40f && feel_.brake > 0.25f && feel_.speed > 5.0f) {
+        const float pulse = std::sin(pulse_phase_) > 0.15f ? 1.0f : 0.0f;
+        const float a = std::clamp((feel_.abs_level - 0.40f) / 0.60f, 0.0f, 1.0f) * moving * pulse;
         const float w_l = 0.85f - 0.15f * lat_bias;
         const float w_r = 0.85f + 0.15f * lat_bias;
         mix_band(out.l_amp_high, out.l_freq_high, a * w_l * 0.36f, 285.0f + 45.0f * feel_.abs_level);
@@ -313,14 +323,14 @@ gt3r::InputManager::SwitchHdRumble RaceFeedback::hd_rumble(bool original) const 
         mix_band(out.r_amp_low, out.r_freq_low, a * w_r * 0.18f, 128.0f);
     }
 
-    // 6. Throttle wheelspin / traction loss.
-    if (feel_.traction > 0.04f && feel_.throttle > 0.1f) {
-        const float hop = 0.65f + 0.35f * std::sin(pulse_phase_ * 1.35f);
-        const float t = std::clamp(feel_.traction / 0.6f, 0.0f, 1.0f) * hop;
-        mix_band(out.l_amp_low, out.l_freq_low, t * 0.28f, 125.0f + 35.0f * t);
-        mix_band(out.r_amp_low, out.r_freq_low, t * 0.28f, 125.0f + 35.0f * t);
-        mix_band(out.l_amp_high, out.l_freq_high, t * 0.24f, 235.0f + 55.0f * t);
-        mix_band(out.r_amp_high, out.r_freq_high, t * 0.24f, 235.0f + 55.0f * t);
+    // 6. Severe throttle wheelspin / tire hop (silent during normal digital-button acceleration).
+    if (feel_.traction > 0.28f && feel_.throttle > 0.25f && feel_.speed > 2.5f) {
+        const float hop = std::sin(pulse_phase_ * 1.4f) > 0.0f ? 1.0f : 0.15f;
+        const float t = std::clamp((feel_.traction - 0.28f) / 0.72f, 0.0f, 1.0f) * hop;
+        mix_band(out.l_amp_low, out.l_freq_low, t * 0.22f, 122.0f + 32.0f * t);
+        mix_band(out.r_amp_low, out.r_freq_low, t * 0.22f, 122.0f + 32.0f * t);
+        mix_band(out.l_amp_high, out.l_freq_high, t * 0.20f, 235.0f + 50.0f * t);
+        mix_band(out.r_amp_high, out.r_freq_high, t * 0.20f, 235.0f + 50.0f * t);
     }
 
     // 7. Crisp mechanical gear-shift kick (55 ms).
@@ -352,9 +362,11 @@ gt3r::InputManager::SwitchHdRumble RaceFeedback::hd_rumble(bool original) const 
         mix_band(out.r_amp_high, out.r_freq_high, e * right_w * 0.52f, h_hi_f);
     }
 
-    // 10. Blend a gentle floor from GT4's own pad rumble so Prologue and edge surfaces always feel alive.
-    const float base = std::clamp(float(feel_.rumble) / 127.0f, 0.0f, 1.0f) * 0.38f;
-    if (base > 0.02f) {
+    // 10. Only fall back to GT4's legacy pad rumble when no per-wheel telemetry is present;
+    // GT4's pad[1] includes continuous fx_drive / fx_brake terms which otherwise cause a
+    // constant flat buzz on Switch LRAs whenever digital throttle or brake is held.
+    if (!any_grounded && feel_.rumble > 48) {
+        const float base = std::clamp((float(feel_.rumble) - 48.0f) / 79.0f, 0.0f, 1.0f) * 0.32f;
         mix_band(out.l_amp_low, out.l_freq_low, base, 145.0f);
         mix_band(out.r_amp_low, out.r_freq_low, base * 0.92f, 152.0f);
     }

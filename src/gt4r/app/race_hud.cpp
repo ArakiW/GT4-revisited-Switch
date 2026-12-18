@@ -393,14 +393,20 @@ RaceHud::RaceHud(App& app, ByteSpan gtcm) : impl_(std::make_unique<Impl>()) {
             m.fonts = menu::read_fonts(*file);
             m.spacing = menu::read_font_spacing(*file);
         }
-        std::vector<std::string> race_kf;
-        if (const std::string path = menu::race_kanji_font_path(region); !path.empty()) race_kf.push_back(path);
-        else race_kf = {"font/cn_menu.kf", "font/tw_menu.kf", "font/tw_race.kf", "font/cn_race.kf"};
+        const std::vector<std::string> race_kf = menu::race_kanji_font_paths(region, app.disc()->info().language);
         for (const std::string& path : race_kf)
             if (const std::optional<Bytes> file = app.vfs()->read(path); file && menu::KanjiFont::is_font(*file)) {
-                m.kanji = menu::KanjiFont::parse(*file);
-                m.kanji_cells = std::make_unique<KanjiCells>(m.r);
-                break;
+                try {
+                    menu::KanjiFont parsed = menu::KanjiFont::parse(*file);
+                    if (!m.kanji) {
+                        m.kanji = std::move(parsed);
+                        m.kanji_cells = std::make_unique<KanjiCells>(m.r);
+                    } else {
+                        m.kanji->merge_fallback(parsed);
+                    }
+                } catch (const std::exception& e) {
+                    LOG_WARN("Race display font %s: %s", path.c_str(), e.what());
+                }
             }
         for (const gt3r::text::LatinFont& f : m.fonts.fonts) m.font_by_name.emplace(f.name, &f);
         if (const std::optional<Bytes> file = app.vfs()->read("font/menu.fnt")) {
@@ -467,17 +473,25 @@ void RaceHud::set_language(App& app, const std::string& language) {
     m.pack.emplace(menu::ImagePack::parse(m.pack_file));
     m.language = language;
     if (const std::optional<Bytes> t = app.vfs()->read("rtext/race" + language + ".rt2"); t && menu::TextTable::is_table(*t)) m.words.emplace(menu::TextTable::parse(*t));
-    // Prefer Chinese Spec II's unified 2,836-glyph SC+TC font (cn_menu.kf / tw_menu.kf, identical 22x22 face & palettes)
-    // before falling back to single-script race fonts so neither Simplified nor Traditional glyphs ever drop out.
-    std::vector<const char*> lang_kfs;
-    if (language == "FR") lang_kfs = {"font/cn_menu.kf", "font/cn_race.kf", "font/tw_menu.kf"};
-    else if (language == "US") lang_kfs = {"font/tw_menu.kf", "font/tw_race.kf", "font/cn_menu.kf"};
-    for (const char* kf_path : lang_kfs)
-        if (const std::optional<Bytes> kf = app.vfs()->read(kf_path); kf && menu::KanjiFont::is_font(*kf)) {
-            m.kanji = menu::KanjiFont::parse(*kf);
+    // Load primary + per-glyph fallback fonts for the active race HUD language so neither Simplified nor Traditional glyphs drop out.
+    const std::string region = app.disc() ? app.disc()->info().region : std::string{};
+    if (language == "FR" || language == "US" || language == "CN" || language == "TW" || language == "JP" || language == "KR") {
+        std::optional<menu::KanjiFont> merged;
+        for (const std::string& kf_path : menu::race_kanji_font_paths(region, language))
+            if (const std::optional<Bytes> kf = app.vfs()->read(kf_path); kf && menu::KanjiFont::is_font(*kf)) {
+                try {
+                    menu::KanjiFont parsed = menu::KanjiFont::parse(*kf);
+                    if (!merged) merged = std::move(parsed);
+                    else merged->merge_fallback(parsed);
+                } catch (const std::exception& e) {
+                    LOG_WARN("Race display font %s: %s", kf_path.c_str(), e.what());
+                }
+            }
+        if (merged) {
+            m.kanji = std::move(*merged);
             m.kanji_cells = std::make_unique<KanjiCells>(m.r);
-            break;
         }
+    }
 }
 
 RaceHud::~RaceHud() {

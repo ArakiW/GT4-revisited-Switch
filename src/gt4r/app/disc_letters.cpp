@@ -22,9 +22,12 @@ gt3r::ui_font::BorrowedFont disc_letters(gt3r::Vfs& vfs, const std::string& lang
     return [vfs = &vfs, paths, kept = std::make_shared<Letters>()](u32 code) -> std::optional<gt3r::ui_font::BorrowedGlyph> {
         if (!std::exchange(kept->tried, true))
             for (const std::string& path : paths) {
-                if (kept->font) break;
                 try {
-                    if (const std::optional<Bytes> file = vfs->read(path)) kept->font = menu::KanjiFont::parse(*file);
+                    if (const std::optional<Bytes> file = vfs->read(path); file && menu::KanjiFont::is_font(*file)) {
+                        menu::KanjiFont parsed = menu::KanjiFont::parse(*file);
+                        if (!kept->font) kept->font = std::move(parsed);
+                        else kept->font->merge_fallback(parsed);
+                    }
                 } catch (const std::exception& e) {
                     LOG_WARN("The disc's letters: %s: %s", path.c_str(), e.what());
                 }

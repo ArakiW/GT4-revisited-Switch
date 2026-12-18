@@ -229,6 +229,26 @@ SpecDb::SpecDb(Reader read, const Lister& list, std::string language) : read_(st
     prologue_ = prologue::is_prologue_folder(folder_);
     for (const std::string& name : list(folder_))
         if (name.size() > 4 && name.compare(name.size() - 4, 4, ".dbt") == 0) names_.push_back(name.substr(0, name.size() - 4));
+    // Modded/retranslated discs (e.g. Chinese GT4 Spec II, SCUS-974.36 with Simplified Chinese in FR)
+    // may run with a menu language whose CAR_NAME_<language> table does not exist in specdb/;
+    // fall back to american, then japanese, then any CAR_NAME_* table present on disc.
+    if (!prologue_) {
+        const auto has_name_table = [&](const std::string& lang) {
+            return std::find(names_.begin(), names_.end(), "CAR_NAME_" + lang) != names_.end();
+        };
+        if (!has_name_table(language_)) {
+            if (has_name_table("american")) language_ = "american";
+            else if (has_name_table("japanese")) language_ = "japanese";
+            else {
+                for (const std::string& n : names_) {
+                    if (n.rfind("CAR_NAME_", 0) == 0 && n.size() > 9) {
+                        language_ = n.substr(9);
+                        break;
+                    }
+                }
+            }
+        }
+    }
 }
 
 SpecDb::~SpecDb() = default;

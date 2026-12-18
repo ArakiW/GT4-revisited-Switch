@@ -40,9 +40,24 @@
      Spec II!) and "Minimal bar" (clean 1-line readout, applies live mid-race).
 
 ----------------------------------------------------------------
-[Highlights in v0.2.1-switch-r5]
-  - Complete Native C++ Implementation of ALL GT4 Spec II Features & SCUS_974.36
-    Structures (zero MIPS assembly hook gaps!):
+[Highlights in v0.2.1-switch-r6]
+  - Fixed 4 real-hardware Switch issues (r6):
+    * Spec II (PSP Cars MOD) car names, buying, & BuyCarDialog button clipping:
+      fixed Adhoc VM LIST_ASSIGN scalar unpacking (purchasing now works for all
+      new, used, and PSP cars!), added SpecDb language fallback so Spec II SC (FR)
+      shows all car names & paints, and implemented GT4 Online packing rules so
+      Cancel / Buy buttons are completely unclipped.
+    * Switch 3D HD Rumble tuning for digital button throttle/brake: removed the
+      constant throttle/brake baseline buzz so smooth straight asphalt stays silent,
+      keeping stereo kerbs, gravel, real bumps, slides, ABS, heavy wheelspin, shift
+      kicks, rev-limiter taps, and directional crashes crisp and distinct.
+    * Complete per-glyph CJK font fallback chain (cn_menu -> cn_race -> tw_menu ->
+      tw_race -> unicode -> big5) across menus, Race HUD, and extra UI — 0 missing
+      glyphs in retail GT4 CN (all 261 previously missing characters restored!).
+    * Switch sleep/wake sharpness & HD texture resilience: restores 100% render
+      scale on wake with a 5s settle grace (75% Switch floor), automatically reopens
+      stale replacements.gt4tpk handles, and verifies/remounts dlc1:/ & dlc2:/.
+  - Complete Native C++ Implementation of ALL GT4 Spec II Features & SCUS_974.36 (r5):
     * All 6 Spec II Cameras & Physics Tweaks: Bonnet (6), Spec II Roof (7),
       Interior/Cockpit (18), Raised Chase (20), GT3 Loose Chase spring physics,
       and Spec II's camera pitch/nod-disable patch.
@@ -65,7 +80,7 @@
   - Native Switch 3D Stereo HD Rumble + seamless Pro / BT / GameCube / PS5
     DualSense / PS4 / Xbox hot-plug via MissionControl / sys-con.
   - Fixed Spec II NAME ENTRY softlock and unified 2,836-glyph SC+TC race font.
-  * Upgrading from r1 / r2 / r3 / r4: only reinstall 01_GT4R_v0.2.1_Base.nsp —
+  * Upgrading from r1 ~ r5: only reinstall 01_GT4R_v0.2.1_Base.nsp —
     DLC1 & DLC2 are 100% unchanged!
 
 ----------------------------------------------------------------

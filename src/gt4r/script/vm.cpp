@@ -1093,7 +1093,7 @@ Vm::Step Vm::execute(Task& t, Frame& f) {
                 for (u32 i = 0; i < in.value; ++i) {
                     const Value& to = st[st.size() - in.value + i];
                     if (to.kind != Kind::Reference) fail(f, pc, "assignment to a value");
-                    Value item = items ? (i < items->size() ? (*items)[i] : Value{}) : is_stub(v) ? v : Value{};
+                    Value item = items ? (i < items->size() ? (*items)[i] : Value{}) : is_stub(v) ? v : (i == 0 ? v : Value{});
                     static_cast<Reference*>(to.p.get())->set(*this, item);
                 }
                 st.resize(st.size() - in.value);

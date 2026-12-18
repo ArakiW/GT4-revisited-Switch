@@ -175,7 +175,7 @@ static std::string database_language(const std::string& code) {
 
 db::SpecDb* Database::get(const RuntimeConfig& config) {
     const std::string want = database_language(rt ? rt->language() : config.language);
-    if (tried && (!db || want == language)) return db.get();
+    if (tried && (!db || want == requested_language)) return db.get();
     if (tried) { // (the language changed: the names again, and the showroom over the new database)
         by_label.clear();
         showroom_.reset();
@@ -183,6 +183,7 @@ db::SpecDb* Database::get(const RuntimeConfig& config) {
         warm_next_ = 0;
     }
     tried = true;
+    requested_language = want;
     if (config.program || config.program_image) {
         try {
             const std::shared_ptr<const gt3r::CoreImage> image = config.image();
@@ -198,8 +199,8 @@ db::SpecDb* Database::get(const RuntimeConfig& config) {
         const FolderLister list = config.list;
         // The names in the menus' language: Prologue (Japan) shows its cars' Japanese names
         // (CAR_NAME_japanese: "フェアレディ 240ZG '71"), the US disc the American ones.
-        language = want;
-        db = std::make_unique<db::SpecDb>(rt->reader(), [list](const std::string& dir) { return list(!dir.empty() && dir.back() == '/' ? dir : dir + "/"); }, language);
+        db = std::make_unique<db::SpecDb>(rt->reader(), [list](const std::string& dir) { return list(!dir.empty() && dir.back() == '/' ? dir : dir + "/"); }, want);
+        language = db->language();
         db->set_names(names.makers, names.tuners, names.countries); // (a mod car's maker by its name; the mods' makers numbered after them)
         use_mod_makers(*this);
         cars = db->cars();

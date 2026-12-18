@@ -102,6 +102,7 @@ public:
     SpecDb(Reader read, const Lister& list, std::string language = "american");
 
     const std::string& folder() const { return folder_; } // "specdb/GT4_US2560/"
+    const std::string& language() const { return language_; } // resolved name-table language (falls back if disc lacks requested language)
     // Gran Turismo 4 Prologue's set, read in Gran Turismo 4's layout (specdb_prologue.h).
     bool prologue() const { return prologue_; }
     std::vector<std::string> table_names() const { return names_; }

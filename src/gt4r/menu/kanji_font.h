@@ -18,6 +18,11 @@
 namespace gt4r::menu {
 
 struct KanjiFace {
+    struct Fallback {
+        std::shared_ptr<const KanjiFace> face;
+        int cell_base = 0;
+    };
+
     std::string name; // "medium", "bold", or the typeface's ("ShinGoM")
     u16 first = 0, last = 0; // the code points covered
     int cell_width = 0, cell_height = 0;
@@ -27,8 +32,10 @@ struct KanjiFace {
     size_t cells = 0;
     std::shared_ptr<const Bytes> data; // the whole file
     u32 cells_offset = 0;
+    std::vector<Fallback> fallbacks;   // per-glyph fallback faces (merged via KanjiFont::merge_fallback)
 
-    // The cell of a code point; -1 when the face has none.
+    size_t total_cells() const;
+    // The cell of a code point; -1 when neither this face nor any fallback has one.
     int cell(u32 code) const;
     // A cell's pixel, 0..15 (0 outside the cell).
     u8 pixel(int cell, int x, int y) const;
@@ -43,19 +50,25 @@ struct KanjiFont {
     static bool is_font(ByteSpan d) { return d.size() >= 0x20 && gt3r::has_magic(d, "KNJI"); }
     // Throws FormatError.
     static KanjiFont parse(ByteSpan file);
+    // Attach `fallback` as a per-glyph fallback for any code point missing from this font's faces.
+    void merge_fallback(const KanjiFont& fallback);
     // The face by name, or the one whose cells are nearest `height`; null for an empty font.
     const KanjiFace* face(std::string_view name) const;
     const KanjiFace* face_for_height(int height) const;
 };
 
-// The double-byte font a language's menus load, the first of these the disc has: Gran Turismo
-// 4 picks `jp_menu.kf`, `kr_menu.kf` or `tw_menu.kf` by its region and none for the US and
-// Europe (0x108D80), the Simplified Chinese program `cn_menu.kf` (0x108DD8 in SCCS-60002); Prologue `unicode.kf` for Japanese, `big5.kf` for Chinese (0x4439D8).
+// The double-byte font a language's menus load, in priority order: Gran Turismo 4 picks
+// `jp_menu.kf`, `kr_menu.kf` or `tw_menu.kf` by its region and none for the US and Europe
+// (0x108D80), the Simplified Chinese program `cn_menu.kf` (0x108DD8 in SCCS-60002); Prologue
+// `unicode.kf` for Japanese, `big5.kf` for Chinese (0x4439D8). Secondary entries fill glyphs
+// missing from the primary file via KanjiFont::merge_fallback.
 // `language` is a project's language folder ("JP", "TW", "US").
 std::vector<std::string> kanji_font_paths(std::string_view language);
 // The double-byte font a Gran Turismo 4 program's race display loads by its region (0x108D80, its race choice):
 // "font/jp_race.kf", "font/kr_race.kf", "font/tw_race.kf", "font/cn_race.kf"; empty for "us" and "uk".
 std::string race_kanji_font_path(std::string_view region);
+// Ordered primary + fallback double-byte fonts for the race HUD (region and/or active UI language).
+std::vector<std::string> race_kanji_font_paths(std::string_view region, std::string_view language = {});
 // The system font file a Gran Turismo 4 program loads by its region (0x108CB8): "font/kr_system.fnt" for "kr",
 // "font/tw_system.fnt" for "tw", "font/cn_system.fnt" for "cn", "font/system.fnt" for any other (Japan's too). Every
 // Prologue has "font/system.fnt" alone.

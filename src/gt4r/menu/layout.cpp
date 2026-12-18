@@ -181,6 +181,21 @@ void clip_select_bars(Widget& w, bool in_scroll_box) {
         for (Widget& c : p.widgets) clip_select_bars(c, w.type == "ScrollBox");
 }
 
+// GT4 Online / Spec II (SCUS-974.36) layouts use `packable`, `pack_children`, `pack_type_x/y`,
+// `pack_side` and `inner_pad_*` rather than retail GT4's `packing` flag; mark the root pages so
+// packing.cpp applies the GT4 Online rules (preventing BuyCarDialog's non-packable VBox children
+// from being repacked and clipping Cancel/Buy).
+void mark_gt4o_packing(Widget& w) {
+    if ((w.type == "Project" || w.type == "RootWindow") && !w.find("gt4o_packing")) {
+        Property p;
+        p.name = "gt4o_packing", p.type = "digit", p.values = {"1"};
+        w.properties.push_back(std::move(p));
+    }
+    if (w.type == "Project")
+        for (Property& p : w.properties)
+            for (Widget& c : p.widgets) mark_gt4o_packing(c);
+}
+
 } // namespace
 
 Widget parse_layout(std::string_view text) {
@@ -192,6 +207,9 @@ Widget parse_layout(std::string_view text) {
     Widget w = read_widget(lx, type.text, 0);
     if (lx.next().kind != Token::End) throw FormatError("layout: text after the widget");
     if (text.find("cond_active") != std::string_view::npos && text.find("visible_condition") == std::string_view::npos) clip_select_bars(w, false);
+    if (text.find("packable") != std::string_view::npos || text.find("pack_children") != std::string_view::npos ||
+        text.find("pack_type_x") != std::string_view::npos || text.find("inner_pad_left") != std::string_view::npos)
+        mark_gt4o_packing(w);
     return w;
 }
 

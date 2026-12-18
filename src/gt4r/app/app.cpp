@@ -992,7 +992,25 @@ SDL_AppResult App::iterate() {
     }
     frame_time_ns_ += Uint64(dt * 1e9);
     // A frame that came long after the last one ended: the time went outside the frame's work.
-    if (end_ticks_ && double(now - end_ticks_) / 1e6 > 250) LOG_WARN("Frame %d: %.0f ms between frames", frame_, double(now - end_ticks_) / 1e6);
+    if (end_ticks_ && double(now - end_ticks_) / 1e6 > 250) {
+        const double gap_ms = double(now - end_ticks_) / 1e6;
+        LOG_WARN("Frame %d: %.0f ms between frames", frame_, gap_ms);
+#if defined(SDL_PLATFORM_SWITCH) || defined(__SWITCH__)
+        if (gap_ms > 500.0) {
+            gt3r::clear_packed_file_cache();
+            if (switch_dlc1_mounted_ && !gt3r::host_is_directory("dlc1:/discs")) {
+                romfsUnmount("dlc1");
+                switch_dlc1_mounted_ = mount_switch_dlc(kSwitchDlc1Id, "dlc1");
+            }
+            if (switch_dlc2_mounted_ && !gt3r::host_is_directory("dlc2:/mods")) {
+                romfsUnmount("dlc2");
+                switch_dlc2_mounted_ = mount_switch_dlc(kSwitchDlc2Id, "dlc2");
+            }
+            if (gpu_) reset_dynamic_scale();
+            LOG_INFO("Switch wake/resume (%.0f ms gap): restored 3D scale and refreshed pack handles", gap_ms);
+        }
+#endif
+    }
 
     std::string chosen, mod;
     SDL_LockMutex(dialog_mutex_);
@@ -1306,6 +1324,10 @@ SDL_AppResult App::event(const SDL_Event& e) {
     if (e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) apply_frame_limit(); // (another display's rate)
     if (e.type == SDL_EVENT_WINDOW_SAFE_AREA_CHANGED || e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_DID_ENTER_FOREGROUND)
         display_insets_.reset(), insets_retry_ = 0; // (asked again: a turn, a folding phone)
+    if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+        gt3r::clear_packed_file_cache();
+        reset_dynamic_scale();
+    }
     // Songs copied in while the game was away (the Files app on phones), music access allowed or taken back meanwhile; no songs
     // measured while a phone's game is in the background.
     if (e.type == SDL_EVENT_DID_ENTER_FOREGROUND) follow_music_folder(true);

@@ -15,17 +15,44 @@ std::string text_at(ByteSpan d, size_t o) {
 
 } // namespace
 
+size_t KanjiFace::total_cells() const {
+    size_t n = cells;
+    for (const Fallback& fb : fallbacks) n += fb.face ? fb.face->cells : 0;
+    return n;
+}
+
 int KanjiFace::cell(u32 code) const {
-    if (code < first || code > last) return -1;
-    const u16 c = index[code - first];
-    return c == none || c >= cells ? -1 : int(c);
+    if (code >= first && code <= last) {
+        const u16 c = index[code - first];
+        if (c != none && c < cells) return int(c);
+    }
+    for (const Fallback& fb : fallbacks) {
+        if (!fb.face) continue;
+        const int c = fb.face->cell(code);
+        if (c >= 0) return fb.cell_base + c;
+    }
+    return -1;
 }
 
 u8 KanjiFace::pixel(int cell, int x, int y) const {
-    if (cell < 0 || size_t(cell) >= cells || x < 0 || y < 0 || x >= cell_width || y >= cell_height) return 0;
-    const size_t row = size_t(cell_width + 1) / 2;
-    const u8 b = (*data)[cells_offset + size_t(cell) * stride + size_t(y) * row + size_t(x) / 2];
-    return x & 1 ? b >> 4 : b & 0x0F;
+    if (cell < 0 || x < 0 || y < 0 || x >= cell_width || y >= cell_height) return 0;
+    if (size_t(cell) < cells) {
+        const size_t row = size_t(cell_width + 1) / 2;
+        const u8 b = (*data)[cells_offset + size_t(cell) * stride + size_t(y) * row + size_t(x) / 2];
+        return x & 1 ? b >> 4 : b & 0x0F;
+    }
+    for (const Fallback& fb : fallbacks) {
+        if (!fb.face) continue;
+        if (cell >= fb.cell_base && size_t(cell - fb.cell_base) < fb.face->cells) {
+            const int fc = cell - fb.cell_base;
+            if (fb.face->cell_width == cell_width && fb.face->cell_height == cell_height)
+                return fb.face->pixel(fc, x, y);
+            const int sx = (x * fb.face->cell_width) / std::max(1, cell_width);
+            const int sy = (y * fb.face->cell_height) / std::max(1, cell_height);
+            return fb.face->pixel(fc, sx, sy);
+        }
+    }
+    return 0;
 }
 
 KanjiFont KanjiFont::parse(ByteSpan d) {
@@ -84,6 +111,16 @@ KanjiFont KanjiFont::parse(ByteSpan d) {
     return font;
 }
 
+void KanjiFont::merge_fallback(const KanjiFont& fallback) {
+    for (KanjiFace& dst : faces) {
+        const KanjiFace* src = fallback.face_for_height(dst.cell_height);
+        if (!src || src->cells == 0) continue;
+        auto copy = std::make_shared<KanjiFace>(*src);
+        copy->fallbacks.clear();
+        dst.fallbacks.push_back({std::move(copy), int(dst.total_cells())});
+    }
+}
+
 const KanjiFace* KanjiFont::face(std::string_view name) const {
     for (const KanjiFace& f : faces)
         if (f.name == name) return &f;
@@ -98,20 +135,34 @@ const KanjiFace* KanjiFont::face_for_height(int height) const {
 }
 
 std::vector<std::string> kanji_font_paths(std::string_view language) {
-    if (language == "JP") return {"font/jp_menu.kf", "font/unicode.kf"};
-    if (language == "TW") return {"font/tw_menu.kf", "font/big5.kf", "font/unicode.kf"};
-    if (language == "KR") return {"font/kr_menu.kf"};
-    if (language == "CN") return {"font/cn_menu.kf", "font/unicode.kf"};
+    // Ordered primary + per-glyph fallback fonts:
+    // Retail GT4 CN (SCCS-60002) cn_menu.kf holds only 1,942 glyphs and misses 261 characters in rtext/CN.rt2;
+    // chaining cn_race.kf, tw_menu.kf, tw_race.kf, unicode.kf and big5.kf (all identical 22x22 Unicode KNJI)
+    // eliminates every missing glyph while preserving cn_menu.kf's exact look for primary glyphs.
+    if (language == "JP") return {"font/jp_menu.kf", "font/unicode.kf", "font/tw_menu.kf", "font/big5.kf"};
+    if (language == "TW") return {"font/tw_menu.kf", "font/tw_race.kf", "font/cn_menu.kf", "font/cn_race.kf", "font/big5.kf", "font/unicode.kf"};
+    if (language == "KR") return {"font/kr_menu.kf", "font/hangul.kf", "font/unicode.kf"};
+    if (language == "CN") return {"font/cn_menu.kf", "font/cn_race.kf", "font/tw_menu.kf", "font/tw_race.kf", "font/unicode.kf", "font/big5.kf"};
     // Chinese-translated GT4 Spec II (SCUS-97436) puts Simplified Chinese in FR and Traditional Chinese in US;
     // KanjiFont only renders codepoints >= 0x300, so Latin text in retail US/FR discs is unaffected.
-    if (language == "FR") return {"font/cn_menu.kf", "font/tw_menu.kf"};
-    if (language == "US") return {"font/tw_menu.kf", "font/cn_menu.kf"};
+    if (language == "FR") return {"font/cn_menu.kf", "font/tw_menu.kf", "font/cn_race.kf", "font/tw_race.kf", "font/unicode.kf", "font/big5.kf"};
+    if (language == "US") return {"font/tw_menu.kf", "font/cn_menu.kf", "font/tw_race.kf", "font/cn_race.kf", "font/big5.kf", "font/unicode.kf"};
     return {};
 }
 
 std::string race_kanji_font_path(std::string_view region) {
     if (region == "jp" || region == "kr" || region == "tw" || region == "cn") return "font/" + std::string(region) + "_race.kf";
     return {};
+}
+
+std::vector<std::string> race_kanji_font_paths(std::string_view region, std::string_view language) {
+    if (language == "FR") return {"font/cn_menu.kf", "font/cn_race.kf", "font/tw_menu.kf", "font/tw_race.kf", "font/unicode.kf", "font/big5.kf"};
+    if (language == "US") return {"font/tw_menu.kf", "font/tw_race.kf", "font/cn_menu.kf", "font/cn_race.kf", "font/big5.kf", "font/unicode.kf"};
+    if (region == "cn" || language == "CN") return {"font/cn_race.kf", "font/cn_menu.kf", "font/tw_menu.kf", "font/tw_race.kf", "font/unicode.kf", "font/big5.kf"};
+    if (region == "tw" || language == "TW") return {"font/tw_race.kf", "font/tw_menu.kf", "font/cn_menu.kf", "font/cn_race.kf", "font/big5.kf", "font/unicode.kf"};
+    if (region == "jp" || language == "JP") return {"font/jp_race.kf", "font/jp_menu.kf", "font/unicode.kf"};
+    if (region == "kr" || language == "KR") return {"font/kr_race.kf", "font/kr_menu.kf", "font/hangul.kf", "font/unicode.kf"};
+    return {"font/cn_menu.kf", "font/tw_menu.kf", "font/tw_race.kf", "font/cn_race.kf", "font/unicode.kf", "font/big5.kf"};
 }
 
 std::string system_font_path(std::string_view region, bool prologue) {
