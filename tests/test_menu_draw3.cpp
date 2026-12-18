@@ -23,12 +23,18 @@ const gt3r::text::LatinFont* font_named(const gt3r::text::FontFile& f, const cha
     return nullptr;
 }
 
-// Which double-byte font a language's menus take: none for the US and Europe.
+// Which double-byte font chain a language's menus take (primary + per-glyph fallbacks;
+// US/FR also chain CJK fonts for Chinese-translated Spec II discs without affecting Latin text).
 TEST(menu_kanji_font_by_language) {
-    CHECK(menu::kanji_font_paths("US").empty() && menu::kanji_font_paths("UK").empty() && menu::kanji_font_paths("FR").empty());
+    CHECK(menu::kanji_font_paths("UK").empty() && menu::kanji_font_paths("DE").empty());
+    CHECK(!menu::kanji_font_paths("FR").empty() && menu::kanji_font_paths("FR")[0] == "font/cn_menu.kf");
+    CHECK(!menu::kanji_font_paths("US").empty() && menu::kanji_font_paths("US")[0] == "font/tw_menu.kf");
     const std::vector<std::string> jp = menu::kanji_font_paths("JP");
-    CHECK(jp.size() == 2 && jp[0] == "font/jp_menu.kf" && jp[1] == "font/unicode.kf");
-    CHECK(menu::kanji_font_paths("TW").back() == "font/big5.kf");
+    CHECK(jp.size() >= 2 && jp[0] == "font/jp_menu.kf" && jp[1] == "font/unicode.kf");
+    const std::vector<std::string> tw = menu::kanji_font_paths("TW");
+    CHECK(!tw.empty() && tw[0] == "font/tw_menu.kf" && std::find(tw.begin(), tw.end(), "font/big5.kf") != tw.end());
+    const std::vector<std::string> cn = menu::kanji_font_paths("CN");
+    CHECK(cn.size() >= 2 && cn[0] == "font/cn_menu.kf" && std::find(cn.begin(), cn.end(), "font/unicode.kf") != cn.end());
 }
 
 // Prologue's card dialog: its text from the StoreHouse face's key, its characters drawn from

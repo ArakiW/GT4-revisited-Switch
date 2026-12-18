@@ -178,7 +178,11 @@ public:
         // is placed by its width: gtmode's refreshHeaderAlignment).
         if (const std::optional<Rect>& g = geometry; g && g->w > 0 && d.number("abbreviate") != 0 && d.number("adjust_scale") == 0 &&
                                                       s.find('\n') == std::string::npos && width_of(s, st) > g->w) {
-            while (s.size() > 1 && width_of(s + "...", st) > g->w) s.pop_back();
+            while (!s.empty() && width_of(s + "...", st) > g->w) {
+                const size_t prev = menu::utf8_before(s, s.size());
+                if (prev == 0) break;
+                s.resize(prev);
+            }
             s += "...";
         }
         st.align = gt3r::text::HAlign::Left, st.valign = gt3r::text::VAlign::Top;
@@ -840,7 +844,11 @@ private:
                 if ((adjust & 1) && width > at.w) st.scale_x *= at.w / width;
                 if ((adjust & 2) && height > at.h && at.h > 0) st.scale_y *= at.h / height;
             } else if (width > at.w && w.number("abbreviate") != 0 && s.find('\n') == std::string::npos) {
-                while (s.size() > 1 && width_of(s + "...", st) > at.w) s.pop_back();
+                while (!s.empty() && width_of(s + "...", st) > at.w) {
+                    const size_t prev = menu::utf8_before(s, s.size());
+                    if (prev == 0) break;
+                    s.resize(prev);
+                }
                 s += "...";
             }
         }

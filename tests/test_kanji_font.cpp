@@ -6,6 +6,7 @@
 #include "base/file.h"
 #include "formats/png_writer.h"
 #include "gt4r/menu/kanji_font.h"
+#include "gt4r/menu/text_layout.h"
 #include "gt4r/menu/text_table.h"
 
 #include <cstdlib>
@@ -103,6 +104,61 @@ TEST(kanji_font_parses) {
     bad = make_font(false);
     bad[0] = 'X';
     CHECK(throws([&] { menu::KanjiFont::parse(bad); }));
+}
+
+TEST(kanji_font_fallbacks_and_sub300) {
+    // 1. merge_fallback preserves the fallback font's own palette (e.g. unicode.kf merged into jp_menu.kf).
+    menu::KanjiFont primary = menu::KanjiFont::parse(make_font(false));
+    Bytes fb_bytes = make_font(false);
+    // Give fallback a distinct code point range (0x02C7..0x02CA) and a distinct red palette.
+    put16(fb_bytes, 0xB0, 0x02C7);
+    put16(fb_bytes, 0xB0 + 2, 0x02CA);
+    for (u32 i = 0; i < 16; ++i) put32(fb_bytes, 0x20 + i * 4, 0x800000FFu); // opaque red
+    const menu::KanjiFont fb = menu::KanjiFont::parse(fb_bytes);
+    primary.merge_fallback(fb);
+    const int fb_cell = primary.faces[0].cell(0x02C8);
+    CHECK(fb_cell >= int(primary.faces[0].cells));
+    const std::vector<u32> fb_px = menu::cell_rgba(primary, primary.faces[0], fb_cell, 0);
+    CHECK(fb_px.size() == 8 && (fb_px[0] & 0x00FFFFFFu) == 0x000000FFu);
+
+    // 2. Built-in fallback catches characters missing from every .kf file (like '萤' U+8424 in Spec II FR).
+    menu::set_builtin_kanji_fallback({
+        [](u32 code) { return code == 0x8424; },
+        [](u32, int w, int h) {
+            std::vector<u8> v(size_t(w) * size_t(h), 15); // outline
+            if (!v.empty()) v[0] = 14;                      // solid fill
+            return v;
+        },
+    });
+    const int bcell = primary.faces[0].cell(0x8424);
+    CHECK(bcell >= 0 && (bcell & menu::KanjiFace::kBuiltinCellFlag) != 0);
+    const std::vector<u32> b0 = menu::cell_rgba(primary, primary.faces[0], bcell, 0);
+    const std::vector<u32> b1 = menu::cell_rgba(primary, primary.faces[0], bcell, 1);
+    CHECK(b0[0] == 0xFFFFFFFFu && b0[1] == 0xFF000000u); // outlined: white fill + black outline
+    CHECK(b1[0] == 0xFFFFFFFFu && (b1[1] >> 24) == 0);   // plain: white fill + transparent outline
+    const auto cov = menu::letter_coverage(primary.faces[0], 0x8424);
+    CHECK(cov && (*cov)[0] == 255 && (*cov)[1] == 0);
+    menu::set_builtin_kanji_fallback({});
+    CHECK(primary.faces[0].cell(0x8424) == -1);
+
+    // 3. layout_menu_text routes <0x300 code points missing from the Latin font (like U+02C7 'ˇ') to st.kanji.
+    gt3r::text::LatinFont latin;
+    latin.first = 0x20;
+    latin.last = 0x7E;
+    latin.size = 16;
+    latin.line_height = 18;
+    latin.ascent = 14;
+    latin.kanji_width = 16;
+    latin.kanji_height = 16;
+    latin.glyphs.resize(size_t(latin.last - latin.first) + 1);
+    latin.glyphs[' ' - 0x20].advance = 6;
+    menu::TextStyle st;
+    st.font = &latin;
+    st.kanji = &primary.faces[0];
+    st.spacing.wide_advance = 16;
+    // U+02C8 in UTF-8 is 0xCB 0x88 (present in our fallback range 0x02C7..0x02CA).
+    const menu::TextLayout lay = menu::layout_menu_text("\xCB\x88", st, 0, 0);
+    CHECK(lay.glyphs.size() == 1 && lay.glyphs[0].font == nullptr && lay.glyphs[0].code == 0x02C8);
 }
 
 TEST(kanji_fonts_on_disc) {

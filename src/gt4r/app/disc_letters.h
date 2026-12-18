@@ -15,4 +15,8 @@ namespace gt4r {
 // `language`: the disc's (DiscInfo::language). The font is read when a letter is first asked for. Null without one.
 gt3r::ui_font::BorrowedFont disc_letters(gt3r::Vfs& vfs, const std::string& language);
 
+// Register the embedded NotoSansCJK-Subset.otf as a last-resort rasterizer for menu::KanjiFace
+// whenever a code point is missing from every .kf file on the disc (e.g. '萤' in Spec II FR options).
+void install_builtin_kanji_fallback();
+
 } // namespace gt4r

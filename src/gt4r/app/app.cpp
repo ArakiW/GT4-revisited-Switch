@@ -249,6 +249,7 @@ bool App::init(int argc, char** argv) {
 #endif
     SDL_SetAppMetadata(kAppName, GT4R_VERSION, kAppId);
     name_the_engine();
+    install_builtin_kanji_fallback();
     // The log file first, so that it has everything after it: gt4r.log in the data folder (app_identity.h), the session before
     // in gt4r.prev.log, and why the game closed when it did not close by itself.
     {

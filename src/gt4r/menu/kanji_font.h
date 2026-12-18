@@ -9,6 +9,7 @@
 #include "gt4r/base/types.h"
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -20,8 +21,12 @@ namespace gt4r::menu {
 struct KanjiFace {
     struct Fallback {
         std::shared_ptr<const KanjiFace> face;
+        std::vector<std::array<u32, 16>> palettes;
         int cell_base = 0;
     };
+
+    static constexpr int kBuiltinCellFlag = 0x40000000;
+    static constexpr u32 kBuiltinCodeMask = 0x001FFFFFu;
 
     std::string name; // "medium", "bold", or the typeface's ("ShinGoM")
     u16 first = 0, last = 0; // the code points covered
@@ -93,5 +98,16 @@ KanjiPicture draw_text(const KanjiFont& font, const KanjiFace& face, std::string
 
 // UTF-8 to code points (a bad byte becomes U+FFFD).
 std::u32string decode_utf8(std::string_view s);
+
+// Optional process-wide fallback rasterizer (e.g. embedded NotoSansCJK-Subset.otf) for any
+// code point missing from every .kf file on the disc.
+struct BuiltinKanjiFallback {
+    // True when the built-in font contains a glyph for `code`.
+    std::function<bool(u32 code)> has_glyph;
+    // Returns a (width * height) grid of 4-bit GT4 KNJI palette indices:
+    //   0 = transparent, 1..14 = antialiased glyph fill, 15 = 1px outline (black in pal0, transparent in pal1).
+    std::function<std::vector<u8>(u32 code, int width, int height)> rasterize;
+};
+void set_builtin_kanji_fallback(BuiltinKanjiFallback fallback);
 
 } // namespace gt4r::menu

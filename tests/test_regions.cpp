@@ -182,7 +182,7 @@ TEST(regions_font_files) {
     CHECK(menu::race_kanji_font_path("us").empty() && menu::race_kanji_font_path("uk").empty());
     CHECK(menu::race_kanji_font_path("jp") == "font/jp_race.kf" && menu::race_kanji_font_path("kr") == "font/kr_race.kf");
     CHECK(menu::race_kanji_font_path("cn") == "font/cn_race.kf");
-    CHECK(menu::kanji_font_paths("CN") == std::vector<std::string>{"font/cn_menu.kf"});
+    CHECK(!menu::kanji_font_paths("CN").empty() && menu::kanji_font_paths("CN")[0] == "font/cn_menu.kf");
 }
 
 // Each region's zone (its car lists' name), as a new game's options have it.
