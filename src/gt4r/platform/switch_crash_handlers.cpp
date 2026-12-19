@@ -10,8 +10,11 @@
 
 #include "platform/crash_handlers.h"
 
+#include "base/flight_recorder.h"
+#include "base/log.h"
 #include "base/log_file.h"
 
+#include <atomic>
 #include <cstdlib>
 #include <exception>
 #include <stdexcept>
@@ -22,6 +25,7 @@ namespace gt3r::platform {
 namespace {
 
 std::terminate_handler g_old_terminate = nullptr;
+std::atomic<bool> g_dumped_flight{false};
 
 [[noreturn]] void on_terminate() {
     std::string what = "Closed by an uncaught error";
@@ -38,6 +42,9 @@ std::terminate_handler g_old_terminate = nullptr;
         what += " (std::terminate with no error)";
     }
     log_file::crash_note(log_file::redact(what).c_str());
+    if (!g_dumped_flight.exchange(true, std::memory_order_acq_rel)) {
+        flight_recorder::dump_crash([](const char* line) { log_file::crash_note(line); });
+    }
     if (g_old_terminate) g_old_terminate();
     std::abort();
 }
@@ -48,7 +55,13 @@ void install_crash_handlers() {
     static bool done = false;
     if (done) return;
     done = true;
+    (void)flight_recorder::global();
     g_old_terminate = std::set_terminate(on_terminate);
+}
+
+void log_recent_events() {
+    if (g_dumped_flight.exchange(true, std::memory_order_acq_rel)) return;
+    flight_recorder::dump_crash([](const char* line) { LOG_ERROR("%s", line); });
 }
 
 void crash_test(const char* kind) {

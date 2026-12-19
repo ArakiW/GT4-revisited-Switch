@@ -509,40 +509,35 @@ std::vector<u32> AnimatedModels::models() const {
 // car, 1 the time until one is level with the place, 2 the nearest car's bearing from the
 // person's facing.
 float AnimatedModels::ask(u32 id, std::span<const u32> cells, std::span<const CarState> cars) const {
-    if (cells.size() < 3) return 0;
+    if (cells.size() < 3 || id > 2) return 0;
     const float x = as_f(cells[0]), y = as_f(cells[1]), z = as_f(cells[2]);
-    if (id == 0) {
-        float best2 = 1e18f;
-        for (const CarState& c : cars) {
-            const float dx = x - c.position.x, dy = y - c.position.y, dz = z - c.position.z;
-            const float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < best2) best2 = d2;
-        }
-        return best2 < 1e18f ? std::sqrt(best2) : 1e9f;
-    }
     if (id == 1) {
         float soonest = 1e9f;
         for (const CarState& c : cars) {
             const float dx = x - c.position.x, dy = y - c.position.y, dz = z - c.position.z;
             const float closing = c.velocity.x * dx + c.velocity.y * dy + c.velocity.z * dz;
             if (std::fabs(closing) > 1e-3f) {
-                const float d2 = dx * dx + dy * dy + dz * dz;
-                const float t = d2 / closing;
+                const float t = (dx * dx + dy * dy + dz * dz) / closing;
                 if (std::fabs(t) < std::fabs(soonest)) soonest = t;
             }
         }
         return soonest;
     }
-    if (id == 2) {
-        if (cells.size() < 6) return 0.0f;
-        float best2 = 1e18f, bdx = 0, bdz = 0;
-        bool found = false;
-        for (const CarState& c : cars) {
-            const float dx = x - c.position.x, dy = y - c.position.y, dz = z - c.position.z;
-            const float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < best2) best2 = d2, bdx = dx, bdz = dz, found = true;
+    float nearest2 = 1e18f;
+    size_t best = cars.size();
+    float bdx = 0, bdz = 0;
+    for (size_t i = 0; i < cars.size(); ++i) {
+        const CarState& c = cars[i];
+        const float dx = x - c.position.x, dy = y - c.position.y, dz = z - c.position.z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < nearest2) {
+            nearest2 = d2;
+            best = i;
+            bdx = dx, bdz = dz;
         }
-        if (!found) return 0.0f;
+    }
+    if (id == 0) return best < cars.size() ? std::sqrt(nearest2) : 1e9f;
+    if (best < cars.size() && cells.size() >= 6) {
         const float fc = as_f(cells[3]), fs = as_f(cells[5]);
         return std::atan2(-bdx * fs + bdz * fc, -bdx * fc - bdz * fs);
     }

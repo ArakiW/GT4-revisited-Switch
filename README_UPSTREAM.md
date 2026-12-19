@@ -45,7 +45,8 @@ needs one extra step:
   Revisited. Later launches open normally.
 - **Windows** (x64): `gt4r-windows-x64.zip`. Unzip it and run `gt4r.exe`. If SmartScreen says
   "Windows protected your PC", choose **More info → Run anyway**.
-- **Linux** (x86_64): `gt4r-linux-x86_64.tar.gz`. Extract it and run `bin/gt4r`. 3D needs a
+- **Linux** (x86_64): `gt4r-linux-x86_64.tar.gz`. Extract it and run `bin/gt4r`. Or
+  `gt4r-linux-x86_64.AppImage`: make it executable (`chmod +x gt4r-linux-x86_64.AppImage`) and run it. 3D needs a
   Vulkan driver (Mesa's `mesa-vulkan-drivers` on AMD and Intel, or your GPU maker's), or on
   older GPUs OpenGL ES 3.0.
 - **Android** (7.0 or later, arm64 or x86_64, with Vulkan): `gt4r-android.apk`. Open it on the
@@ -65,6 +66,10 @@ needs one extra step:
 - **PC VR** (Windows x64, a headset through Quest Link, SteamVR or another OpenXR runtime): `gt4r-windows-x64-vr.zip`.
   Unzip it and run `gt4r.exe` with the headset's software running; without a headset it opens its window as the
   Windows package does.
+- **Steam Frame and other arm64 Linux** (a Linux headset through SteamVR or another OpenXR runtime, or an arm64
+  computer on its screen; glibc 2.35 or later): `gt4r-linux-arm64-vr.AppImage`. Make it executable
+  (`chmod +x gt4r-linux-arm64-vr.AppImage`) and run it; without a headset it opens its window. In the headset the disc
+  and every other file are chosen in the game's own file browser.
 - **iPhone and iPad** (iOS 16 or later): there is no package, because an iOS app has to be signed for the device it
   runs on. Build it on a Mac and install it with Xcode and your own Apple ID; a free account is enough
   ([docs/BUILDING.md](docs/BUILDING.md#ios)). With a free account the installed app stops opening after 7 days:

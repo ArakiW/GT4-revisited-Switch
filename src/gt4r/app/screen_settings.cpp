@@ -4,21 +4,23 @@
 
 #include "gt4r/app/app.h"
 #include "gt4r/app/ui_lang.h"
+#include "gt4r/app/car_picker.h"
 #include "gt4r/formats/db/mod_cars.h"
 #include "gt4r/formats/db/mod_events.h"
 #include "gt4r/formats/db/mod_makers.h"
 #include "gt4r/app/app_identity.h"
+#include "platform/device_test_process.h"
 #include "gt4r/app/online.h"
 #include "gt4r/app/screen_saves.h"
 #include "gt4r/app/settings_vr.h"
 #include "gt4r/app/page.h"
 #include "gt4r/app/presence.h"
+#include "gt4r/app/text_field.h"
 #include "gt4r/app/updates.h"
 #include "gt4r/app/texture_dump.h"
 #include "gt4r/input/player_controls.h"
 #include "gt4r/settings/mod_files.h"
 #include "formats/pcsx2_textures.h"
-#include "app/text_keyboard.h"
 #include "race/custom_cameras.h"
 
 #include "base/file.h"
@@ -103,12 +105,7 @@ public:
     static bool is_zip(const std::string& path) { return path.size() > 4 && gt3r::to_lower(path.substr(path.size() - 4)) == ".zip"; }
 
     void on_event(App& app, const SDL_Event& e) override {
-        if (naming_) { // (a camera's name: a real keyboard types, ours is not needed)
-            if (e.type == SDL_EVENT_TEXT_INPUT) keys_.close();
-            const gt3r::TextKeyboard::Result r = gt3r::text_field_event(e, typed_text_, !keys_.is_open());
-            if (r != gt3r::TextKeyboard::Result::None) typed_ = r;
-            return;
-        }
+        if (name_field_.active()) return name_field_.event(e);
         if (e.type == SDL_EVENT_DROP_FILE && e.drop.data && is_zip(e.drop.data)) install(app, e.drop.data);
         // (back from a file manager: what was copied in or taken away)
         if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) look_again_ = true;
@@ -124,7 +121,7 @@ public:
         poll_music_pick(app);
         poll_save_pick(app);
         poll_camera_file(app);
-        if (naming_) return name_camera(app);
+        if (name_field_.active()) return name_camera(app);
         if (look_again_ && !job_ && !dump_.running()) {
             look_again_ = false;
             discs_known_ = false;
@@ -134,35 +131,43 @@ public:
         if (question_.open()) return question_.update(app);
         if (job_ && job_->stage() != InstallJob::Stage::Planned) return; // (unpacking: it waits)
         const MenuInput& m = app.menu();
+        // (a benchmark run from here that ends with a result: its results page)
+        const bool bench_running = app.device_test_status().running;
+        if (bench_running_ && !bench_running && app.device_test_result()) open_bench_results();
+        bench_running_ = bench_running;
         if (dump_.running()) {
             if (m.pressed(PadButton::Triangle)) dump_.cancel();
             return;
         }
         build(app);
-        for (const Pointer& a : app.pointer()) {
-            if (a.kind != Pointer::Kind::Click) continue;
-            for (int i = 0; i < kPages; ++i)
-                if (tabs_[i].contains(a.x, a.y)) return turn_to(app, i);
+        if (!sub_page()) // (a sub-page: its own page, no tabs)
+            for (const Pointer& a : app.pointer()) {
+                if (a.kind != Pointer::Kind::Click) continue;
+                for (int i = 0; i < kPages; ++i)
+                    if (tabs_[i].contains(a.x, a.y)) return turn_to(app, i);
+            }
+        if (m.pressed(PadButton::Triangle)) {
+            back(app);
+            return build(app); // (the page it came back to, drawn this frame)
         }
-        if (m.pressed(PadButton::Triangle)) return back(app);
-        if (m.pressed(PadButton::L1) || m.pressed(PadButton::R1)) return turn_to(app, (page_ + (m.pressed(PadButton::R1) ? 1 : kPages - 1)) % kPages);
+        if (!sub_page() && (m.pressed(PadButton::L1) || m.pressed(PadButton::R1)))
+            return turn_to(app, (page_ + (m.pressed(PadButton::R1) ? 1 : kPages - 1)) % kPages);
         if (on_tabs_) {
             if (m.horizontal()) return turn_to(app, (page_ + m.horizontal() + kPages) % kPages, true);
             if (m.vertical() > 0 || m.pressed(PadButton::Cross)) on_tabs_ = false;
             return;
         }
         const PageRows::Done done = rows_.update(app);
-        if (done.above) on_tabs_ = true;
+        if (done.above && !sub_page()) on_tabs_ = true;
         build(app);
     }
 
     void render(App& app, Ui& ui) override {
-        if (naming_ && keys_.is_open()) {
+        if (name_field_.keyboard_open()) {
             page_header(app, ui, tr("SETTINGS", "系统设置", "系統設定", "設定"), tr("The camera's name", "视角名称", "視角名字", "カメラ名"));
-            return keys_.draw(ui, typed_text_);
+            return name_field_.draw(ui);
         }
-        page_header(app, ui, tr("SETTINGS", "系统设置", "系統設定", "設定"), "GT4 Revisited " GT4R_VERSION);
-        const char* kNames[kPages] = {
+        const char* tab_names[kPages] = {
             tr("Display", "画面显示", "畫面顯示", "表示"),
             tr("Audio", "音频音效", "音訊音效", "サウンド"),
             tr("Controls", "按键控制", "按鍵控制", "操作"),
@@ -170,21 +175,27 @@ public:
             tr("Disc & saves", "光盘与存档", "光碟與存檔", "ディスク・セーブ"),
             tr("Mods", "画质包/Mod", "畫質包/Mod", "Mod"),
         };
-        float x = 20;
-        for (int i = 0; i < kPages; ++i) {
-            tabs_[i] = {x, 25, ui.tab_width(kNames[i]), 17};
-            ui.tab(x, 25, 17, kNames[i], i == page_, on_tabs_ && i == page_);
-            x += tabs_[i].w + 6;
+        const bool sub = sub_page();
+        if (sub) { // a sub-page: its name in the title, back to its tab, and no tabs
+            page_header(app, ui, std::string(tr("SETTINGS", "系统设置", "系統設定", "設定")) + "  >  " + page_title_, "", std::string("< ") + tab_names[page_]);
+            for (gt3r::UiRect& t : tabs_) t = {};
+        } else {
+            page_header(app, ui, tr("SETTINGS", "系统设置", "系統設定", "設定"), "GT4 Revisited " GT4R_VERSION);
+            float x = 20;
+            for (int i = 0; i < kPages; ++i) {
+                tabs_[i] = {x, 25, ui.tab_width(tab_names[i]), 17};
+                ui.tab(x, 25, 17, tab_names[i], i == page_, on_tabs_ && i == page_);
+                x += tabs_[i].w + 6;
+            }
         }
         if (page_ == kMods && mod_.empty() && app.vfs() && app.vfs()->mods().empty())
             ui.text(30, 150, tr("No mods are installed.", "尚未安装任何 Mod / 画质包。", "尚未安裝任何 Mod / 畫質包。", "Mod はインストールされていません。"), colors::kDim);
-        rows_.render(ui, {20, 48, 600, 17 * 16 + 1}, !on_tabs_);
-        if (naming_) ui.text(24, 327, Ui::elide(std::string(tr("Type its name, then Enter: ", "输入名称后按回车：", "輸入名字後按 Enter：", "名前を入力してEnter：")) + typed_text_ + "_", 590), colors::kAccent);
+        rows_.render(ui, sub ? gt3r::UiRect{20, 28, 600, 17 * 17 + 1} : gt3r::UiRect{20, 48, 600, 17 * 16 + 1}, !on_tabs_);
+        if (name_field_.active()) ui.text(24, 327, Ui::elide(std::string(tr("Type its name, then Enter: ", "输入名称后按回车：", "輸入名字後按 Enter：", "名前を入力してEnter：")) + name_field_.text + "_", 590), colors::kAccent);
         else if (!message_.empty()) ui.text(24, 327, Ui::elide(message_, 590), message_bad_ ? colors::kBad : colors::kGood);
         std::string hint = on_tabs_ ? std::string(tr("{Left/Right}: page", "{Left/Right}: 切换分页", "{Left/Right}: 切換分頁", "{Left/Right}: ページ切替")) : rows_.hint();
-        hint += (hint.empty() ? "" : "  ") + std::string(on_tabs_ ? "" : tr("{L1} {R1}: page  ", "{L1} {R1}: 切换分页  ", "{L1} {R1}: 切換分頁  ", "{L1} {R1}: ページ切替  "))
-              + (mod_.empty() && !camera_page_ ? tr("{Triangle}: back", "{Triangle}: 返回", "{Triangle}: 返回", "{Triangle}: 戻る")
-                                               : tr("{Triangle}: the list", "{Triangle}: 返回列表", "{Triangle}: 返回列表", "{Triangle}: 一覧へ戻る"));
+        hint += (hint.empty() ? "" : "  ") + (sub ? std::string(tr("{Triangle}: back to ", "{Triangle}: 返回 ", "{Triangle}: 返回 ", "{Triangle}: 戻る: ")) + tab_names[page_]
+                                                  : std::string(on_tabs_ ? "" : tr("{L1} {R1}: page  ", "{L1} {R1}: 切换分页  ", "{L1} {R1}: 切換分頁  ", "{L1} {R1}: ページ切替  ")) + tr("{Triangle}: back", "{Triangle}: 返回", "{Triangle}: 返回", "{Triangle}: 戻る"));
         ui.footer(hint);
         if (job_ && (job_->stage() == InstallJob::Stage::Reading || job_->stage() == InstallJob::Stage::Installing)) work(ui, job_->stage() == InstallJob::Stage::Reading ? tr("Reading the archive", "正在读取压缩包", "正在讀取壓縮檔", "アーカイブを読込中") : tr("Installing", "正在安装", "正在安裝", "インストール中"), job_->progress());
         if (dump_.running()) work(ui, std::string(tr("Saving the textures (", "正在导出贴图 (", "正在匯出貼圖 (", "テクスチャを保存中 (")) + std::to_string(dump_.saved()) + ")", dump_.progress(), tr("{Triangle}: stop", "{Triangle}: 停止", "{Triangle}: 停止", "{Triangle}: 中止"));
@@ -192,10 +203,18 @@ public:
     }
 
 private:
+    static constexpr const char* kNames[kPages] = {"Display", "Audio", "Controls", "Views & replays", "Disc & saves", "Mods"};
+
+    // A sub-page (a camera's, the song list, the benchmark's results, a mod's): its own page under its tab, back one step to it.
+    bool sub_page() const {
+        return (page_ == kViews && camera_page_) || (page_ == kAudio && song_list_) || (page_ == kDisplay && bench_results_) ||
+               (page_ == kMods && !mod_.empty());
+    }
+
     void turn_to(App& app, int page, bool keep_tabs = false) {
         if (page == page_) return;
         stop_preview(app);
-        page_ = page, mod_.clear(), message_.clear(), song_list_ = false, camera_page_ = 0;
+        page_ = page, mod_.clear(), message_.clear(), song_list_ = false, bench_results_ = false, camera_page_ = 0;
         rows_.selected = 0, rows_.scroll.first = 0;
         on_tabs_ = keep_tabs;
         look_again_ = page == kMods || page == kDisc;
@@ -205,8 +224,12 @@ private:
             select_camera_ = std::exchange(camera_page_, 0);
             return;
         }
-        if (song_list_) {
-            song_list_ = false, rows_.selected = 0, rows_.scroll.first = 0;
+        if (song_list_) { // (back at its row)
+            song_list_ = false, rows_.selected = 0, rows_.scroll.first = 0, select_label_ = kSongListRow;
+            return;
+        }
+        if (bench_results_) {
+            bench_results_ = false, rows_.selected = 0, rows_.scroll.first = 0, select_label_ = kBenchRow;
             return;
         }
         if (!mod_.empty()) {
@@ -229,8 +252,18 @@ private:
 
     void build(App& app) {
         rows_.rows.clear();
+        page_title_.clear();
+        pages(app);
+        if (select_label_.empty()) return;
+        for (size_t i = 0; i < rows_.rows.size(); ++i) // (back from a sub-page: the row that opened it)
+            if (rows_.rows[i].label == select_label_) rows_.selected = int(i), rows_.scroll.keep(int(i), int(rows_.rows.size()), 16);
+        select_label_.clear();
+    }
+    void pages(App& app) {
         switch (page_) {
-        case kDisplay: return display(app), vr_display_rows(app, rows_); // (a headset's build: its rows first)
+        case kDisplay:
+            if (bench_results_) return bench_results(app);
+            return display(app), vr_display_rows(app, rows_); // (a headset's build: its rows first)
         case kAudio: return song_list_ ? song_list(app) : audio(app);
         case kControls: return controls(app);
         case kViews: return views(app);
@@ -301,6 +334,18 @@ private:
         gamma.other = [set] { set([](auto& n) { n.gamma = 1.0f; }); }, gamma.other_hint = tr("reset", "重置", "重設", "リセット");
         gamma.enabled = app.gpu() != nullptr;
 
+        // The device test (app/device_test.cpp): what Automatic means on this device for anti-aliasing, tire smoke, car detail
+        // and the 3D resolution, measured in a copy of the game.
+        if (gt3r::platform::device_test_available()) {
+            const App::DeviceTestStatus t = app.device_test_status();
+            const std::string value = t.running ? "Running" : t.done ? "Done" : t.failed ? "Failed" : "";
+            const bool results = app.device_test_result() != nullptr;
+            PageRow& r = rows_.action(kBenchRow, value, results ? "results" : "run", [this, &app, results] {
+                if (results) open_bench_results();
+                else app.start_device_test();
+            });
+            r.enabled = app.gpu() != nullptr && app.disc() && !t.running;
+        }
         const std::vector<int> levels = app.gpu() ? app.gpu()->msaa_levels() : std::vector<int>{1, 2, 4, 8};
         const int in_use = app.gpu() ? app.gpu()->msaa() : v.msaa;
         std::vector<std::string> names;
@@ -332,9 +377,46 @@ private:
         std::string lowered = tr("Lowered when the GPU is too slow", "开启（稳锁 60 FPS）", "開啟（穩鎖 60 FPS）", "オン（60fps維持）");
         if (const auto* d = app.dynamic_scale()) lowered += " (" + settings::percent(d->scale()) + ")";
         rows_.choice(tr("Dynamic resolution", "动态分辨率", "動態解析度", "動的解像度"), {tr("Never lowered", "关闭", "關閉", "オフ"), lowered}, v.dynamic_resolution, [set](size_t i) { set([&](auto& n) { n.dynamic_resolution = i == 1; }); }).enabled = app.gpu() != nullptr;
+        // The tire smoke on the courses whose data divides its picture: at the view's size (Full), or a quarter of its width and
+        // height (Reduced).
+        const std::string smoke_auto = settings::smaller_smoke(settings::SmokePicture::Automatic, gt3r::platform::is_mobile())
+                                           ? tr("Automatic (Reduced)", "自动（性能）", "自動（效能）", "自動（軽量）")
+                                           : tr("Automatic (Full)", "自动（完整）", "自動（完整）", "自動（高画質）");
+        rows_.choice(tr("Tire smoke quality", "轮胎烟雾画质", "輪胎煙霧畫質", "タイヤ煙品質"),
+                     {smoke_auto, tr("Full", "完整", "完整", "高画質"), tr("Reduced", "性能（推荐）", "效能（推薦）", "軽量（推奨）")}, size_t(v.smoke_picture),
+                     [set](size_t i) { set([&](auto& n) { n.smoke_picture = settings::SmokePicture(i); }); })
+            .enabled = app.gpu() != nullptr;
+        // The cars' reflections weighted per pixel or per triangle (render/car_reflections.h): the Automatic choice names what it
+        // draws here, the tag what Per pixel draws where that is not per pixel now.
+        {
+            const bool mobile = gt3r::platform::is_mobile();
+            const bool stencil = app.gpu() && app.gpu()->stencil(), supported = app.gpu() && app.gpu()->stencil_supported();
+            PageRow& r = rows_.choice(tr("Car reflection method", "车身反射计算", "車身反射計算", "車体反射方式"),
+                                      gt3r::render::car_reflections_choices(mobile, stencil, supported), size_t(v.car_reflections),
+                                      [set](size_t i) { set([&](auto& n) { n.car_reflections = settings::CarReflections(i); }); });
+            r.enabled = app.gpu() != nullptr;
+            if (const std::string note = gt3r::render::car_reflections_note(v.car_reflections, mobile, stencil, supported); !note.empty()) r.tag = note;
+        }
+        // The course's solid scenery drawn grouped (less GPU and driver time on phones and tablets) or in the game's order.
+        rows_.choice(tr("Scenery draw order", "场景绘制排序", "場景渲染排序", "背景描画順"),
+                     {gt3r::platform::is_mobile() ? tr("Automatic (grouped)", "自动（分组）", "自動（分組）", "自動（グループ）")
+                                                  : tr("Automatic (game's order)", "自动（原版顺序）", "自動（原版順序）", "自動（ゲーム順）"),
+                      tr("Grouped", "分组优化（推荐）", "分組優化（推薦）", "グループ化（推奨）"),
+                      tr("Game's order", "原版顺序", "原版順序", "ゲーム順")},
+                     size_t(v.scenery_sort), [set](size_t i) { set([&](auto& n) { n.scenery_sort = settings::ScenerySort(i); }); })
+            .enabled = app.gpu() != nullptr;
         rows_.choice(tr("Cars and prizes in menus", "菜单车辆清晰度", "選單車輛清晰度", "メニュー内3D解像度"),
                      {tr("640x448, as the console's", "原版 640x448", "原版 640x448", "オリジナル (640x448)"), tr("The 3D resolution", "跟随 3D 分辨率", "跟隨 3D 解析度", "3D解像度に合わせる")},
                      v.sharp_menu_models, [set](size_t i) { set([&](auto& n) { n.sharp_menu_models = i == 1; }); }).enabled = app.gpu() != nullptr;
+        // The car pages' floor reflection, stage shadow and Arcade backdrop: at the page's size with anti-aliasing (Enhanced), or
+        // at most 640x480 without it, the console's size and look (Original).
+        const std::string stage_auto = settings::smaller_menu_car_stage(settings::MenuCarStage::Automatic, gt3r::platform::is_mobile())
+                                           ? tr("Automatic (Original)", "自动（原版）", "自動（原版）", "自動（オリジナル）")
+                                           : tr("Automatic (Enhanced)", "自动（增强）", "自動（增強）", "自動（高品質）");
+        rows_.choice(tr("Menu car reflections", "菜单展台倒影", "選單展台倒影", "メニュー車体反射"),
+                     {stage_auto, tr("Enhanced", "增强", "增強", "高品質"), tr("Original", "原版（推荐）", "原版（推薦）", "オリジナル（推奨）")}, size_t(v.menu_car_stage),
+                     [set](size_t i) { set([&](auto& n) { n.menu_car_stage = settings::MenuCarStage(i); }); })
+            .enabled = app.gpu() != nullptr;
 
         rows_.choice(tr("Car detail in races", "比赛车辆细节", "比賽車輛細節", "レース車両ディテール"),
                      {tr("Original", "原版（推荐）", "原版（推薦）", "オリジナル（推奨）"), tr("High", "高", "高", "高"), tr("Full", "最高", "最高", "最高")}, size_t(v.car_detail),
@@ -347,10 +429,44 @@ private:
                      [set](size_t i) { set([&](auto& n) { n.draw_distance = settings::DrawDistance(i); }); });
         rows_.choice(tr("Showroom wheels in races", "比赛展厅轮毂模型", "比賽展廳輪圈模型", "レース中ショールームホイール"),
                      {tr("Off", "关闭（推荐）", "關閉（推薦）", "オフ（推奨）"), tr("On", "开启", "開啟", "オン")}, v.showroom_wheels, [set](size_t i) { set([&](auto& n) { n.showroom_wheels = i == 1; }); });
+        {
+            const bool active_vk = app.gpu() != nullptr && app.gpu()->cinema_supported();
+            const bool chosen_non_vk = v.gpu == settings::Gpu::Gles || v.gpu == settings::Gpu::GlesDriver || v.gpu == settings::Gpu::Off;
+            const bool cinema_ok = active_vk && !chosen_non_vk;
+            const std::string note = !active_vk ? tr("needs Vulkan or Metal", "需 Vulkan/Metal", "需 Vulkan/Metal", "Vulkan/Metal必須")
+                                   : chosen_non_vk ? tr("not on OpenGL ES", "OpenGL ES 不可用", "OpenGL ES 不可用", "GLES非対応")
+                                   : "";
+            // (without the player's own value: the performance benchmark's for this device, else the default)
+            const std::string ls_auto = app.device_value("lighting_shading").value_or("original");
+            const std::string rt_auto = app.device_value("ray_tracing").value_or("off");
+            config_row(app, tr("Lighting & shading", "光照与着色", "光照與著色", "ライティング"), "video", "lighting_shading",
+                       {{"original", tr("Original", "原版", "原版", "オリジナル")},
+                        {"hdr", tr("HDR & bloom", "HDR 与泛光", "HDR 與泛光", "HDR・ブルーム")},
+                        {"full", tr("Full", "完整增强", "完整增強", "フル")}}, ls_auto.c_str());
+            PageRow& ls = rows_.rows.back();
+            ls.enabled = cinema_ok;
+            if (!note.empty()) ls.tag = note;
+            const bool full_ls = app.effect_settings().use_full_lighting();
+            config_row(app, tr("Ray tracing", "光线追踪", "光線追踪", "レイトレーシング"), "video", "ray_tracing",
+                       {{"off", tr("Off", "关闭", "關閉", "オフ")},
+                        {"shadows", tr("Shadows only", "仅阴影", "僅陰影", "影のみ")},
+                        {"standard", tr("Standard", "标准", "標準", "標準")},
+                        {"full", tr("Full", "完整", "完整", "フル")}}, rt_auto.c_str());
+            PageRow& rt = rows_.rows.back();
+            rt.enabled = cinema_ok && full_ls;
+            if (!note.empty()) rt.tag = note;
+            else if (!full_ls) rt.tag = tr("needs Full lighting", "需开启完整光照", "需開啟完整光照", "フル照明が必要");
+            config_row(app, tr("Tire spray & dust", "胎雾与扬尘", "胎霧與揚塵", "水煙・砂埃"), "video", "tire_spray",
+                       {{"original", tr("Original", "原版", "原版", "オリジナル")},
+                        {"volumetric", tr("Volumetric", "体积雾", "體積霧", "ボリューム")}}, "original");
+            PageRow& ts = rows_.rows.back();
+            ts.enabled = cinema_ok;
+            if (!note.empty()) ts.tag = note;
+        }
         rows_.choice(tr("Loading pages", "加载页面速度", "載入頁面速度", "ロード画面"),
                      {tr("Quick", "快速", "快速", "高速"), tr("Original", "原版", "原版", "オリジナル")}, !v.quick_loading, [set](size_t i) { set([&](auto& n) { n.quick_loading = i == 0; }); });
 
-        std::vector<std::pair<std::string, std::string>> gpus{{"0", tr("Automatic", "自动", "自動", "自動")}};
+        std::vector<std::pair<std::string, std::string>> gpus{{"0", automatic_renderer(app)}};
 #if GT3R_GLES
 #ifdef SDL_PLATFORM_WINDOWS
         gpus.emplace_back("1", "OpenGL ES (ANGLE)"), gpus.emplace_back("2", "OpenGL ES (Driver)");
@@ -366,6 +482,13 @@ private:
         else
 #endif
             rows_.info(tr("Graphics driver", "图形驱动", "圖形驅動", "グラフィックスドライバ"), driver_name(app));
+    }
+
+    // "Automatic" with what it took at this start. Another choice was running: not known until the restart.
+    static std::string automatic_renderer(App& app) {
+        if (app.video().gpu != settings::Gpu::Automatic || app.renderer_needs_restart()) return "Automatic";
+        if (!app.gpu()) return "Automatic (2D pages only)";
+        return "Automatic (" + (app.gpu()->gles() ? std::string("OpenGL ES") : driver_name(app)) + ")";
     }
 
     static std::string driver_name(App& app) {
@@ -460,15 +583,68 @@ private:
         rows_.action("Songs", songs, "look for new songs", [a] { a->your_music().rescan(); });
         if (lib.has_songs()) {
             const std::string checked = std::to_string(music.playlist().checked_count()) + " of " + std::to_string(lib.songs().size()) + " on the list";
-            rows_.action("Your songs' list", checked, "check or uncheck songs", [this] { song_list_ = true, rows_.selected = 0, rows_.scroll.first = 0; });
+            rows_.action(kSongListRow, checked, "check or uncheck songs", [this] { song_list_ = true, rows_.selected = 0, rows_.scroll.first = 0; });
         }
         rows_.choice("Song on the race's pause", {"Not shown", "Its title, and {L1} {R1} to skip"}, app.show_song(), [keep](size_t i) { keep("show_song", i ? "on" : "off"); });
     }
 
     // The player's songs, each checked (on the list) or not.
+    // The performance benchmark's results (app/device_test.cpp): what it measured and what each Automatic setting is now.
+    static constexpr const char* kBenchRow = "Performance benchmark";
+    void open_bench_results() { bench_results_ = true, page_ = kDisplay, on_tabs_ = false, rows_.selected = 0, rows_.scroll.first = 0; }
+    void bench_results(App& app) {
+        const App::DeviceTestStatus t = app.device_test_status();
+        const gt3r::render::device_test::FileState* f = app.device_test_result();
+        page_title_ = kBenchRow;
+        if (t.running) rows_.info("Running", "");
+        else if (t.failed) rows_.info("The benchmark could not finish.", "");
+        if (f && !t.running) {
+            const gt3r::render::device_test::Result& r = *f->result;
+            rows_.info("Graphics", app.device_test_gpu());
+            for (const gt3r::render::device_test::ResultRow& row : gt3r::render::device_test::measured_rows(*f, "Ray tracing")) {
+                if (row.heading) rows_.heading(row.label);
+                else rows_.info(row.label, row.value);
+            }
+            rows_.heading("Automatic settings");
+            const auto value = [&](const char* key) {
+                for (const auto& [k, v] : r.values)
+                    if (k == key) return v;
+                return std::string();
+            };
+            // (a setting chosen by hand keeps its value: shown beside the benchmark's)
+            const auto row = [&](const char* label, const char* key, const std::string& shown) {
+                PageRow& p = rows_.info(label, shown);
+                if (app.config().get("video", key)) p.tag = "set by you";
+            };
+            const std::string msaa = value("msaa");
+            row("Anti-aliasing", "msaa", msaa.empty() || msaa == "1" ? "None" : msaa + "x MSAA");
+            const std::string detail = value("car_detail");
+            row("Car detail in races", "car_detail", detail == "full" ? "Full" : detail == "high" ? "High" : "Original");
+            row("Tire smoke quality", "smoke_picture", value("smoke_picture") == "smaller" ? "Reduced" : "Full");
+            // Lighting and ray tracing: tried where the passes run, when the highest settings hold 60 fps.
+            const std::string lighting = value("lighting_shading"), rt = value("ray_tracing");
+            if (lighting.empty()) {
+                rows_.info("Lighting & shading", "Original").tag = "ray tracing needs Vulkan or Metal";
+                rows_.info("Ray tracing", "Not tried");
+            } else {
+                row("Lighting & shading", "lighting_shading", lighting == "full" ? "Full" : lighting == "hdr" ? "HDR & bloom" : "Original");
+                row("Ray tracing", "ray_tracing", rt == "full" ? "Full" : rt == "standard" ? "Standard" : rt == "shadows" ? "Shadows only" : "Off");
+                PageRow& p = rows_.rows.back();
+                if (p.tag.empty()) p.tag = r.trials.empty() ? "tried at 60 fps only" : r.trial < 0 ? "no tier held 60 fps" : "";
+            }
+            // (the 3D resolution is dynamic resolution's to move; the benchmark only lets it go lower)
+            row("3D resolution", "render_scale", "Automatic");
+            if (app.video().dynamic_resolution)
+                rows_.info("Dynamic resolution's lowest", settings::percent(r.low_floor ? gt3r::platform::kMinRenderScale : gt3r::render::DynamicScale::kMin));
+        }
+        rows_.action("Run again", "", "run", [&app] { app.start_device_test(); }).enabled = app.gpu() != nullptr && app.disc() && !t.running;
+    }
+
+    static constexpr const char* kSongListRow = "Your songs' list";
     void song_list(App& app) {
         App* a = &app;
         audio::YourMusic& music = app.your_music();
+        page_title_ = "Your songs";
         rows_.heading("Your songs: checked songs play (in the game's list's order, or shuffled as it is)");
         for (const gt3r::race::CustomSong& song : music.library().songs()) {
             const bool on = music.playlist().checked(song.id);
@@ -594,6 +770,7 @@ private:
         rows_.pick(label, options, now, [a, section, key](const std::string& v) {
             a->config().set(section, key, v);
             a->save_config();
+            a->prepare_rendering_passes();
             a->log_display(); // (the replays' passes are among its settings)
         });
     }
@@ -614,12 +791,27 @@ private:
                    {{"off", tr("Steady", "平稳", "平穩", "安定")}, {"on", tr("Shakes as the game's", "与原版一致", "與原版一致", "オリジナル通り")}}, "on");
         your_cameras(app, cams);
         rows_.heading(tr("Replays", "回放特效", "重播特效", "リプレイ"));
+        // (screen_race.cpp: on, the Replay Theater's and the photo drive's Select opens Gran Turismo 4's own photo pause, as the
+        // original; off, it holds the replay still as every other replay's does, with our photo mode and the video export.)
+        config_row(app, tr("GT4 photo pause", "GT4 原版拍照暂停", "GT4 原版拍照暫停", "GT4フォト一時停止"), "replays", "gt4_photo_pause",
+                   {{"on", tr("As the original game", "原版拍照模式", "原版拍照模式", "オリジナル通り")},
+                    {"off", tr("Our photo mode and video export", "自由拍照模式", "自由拍照模式", "フリーフォトモード")}}, "on");
         const std::vector<std::pair<std::string, std::string>> drawn{{"off", tr("Not drawn", "关闭", "關閉", "オフ")}, {"on", tr("As the game draws it", "开启", "開啟", "オン")}};
+        const bool full_lighting = app.effect_settings().use_full_lighting() &&
+                                   app.gpu() && app.gpu()->cinema_supported() &&
+                                   app.video().gpu == settings::Gpu::Automatic;
         config_row(app, tr("Heat haze", "热浪扭曲", "熱浪扭曲", "陽炎エフェクト"), "video", "heat_haze", drawn, "off");
         config_row(app, tr("Vignette", "暗角效果", "暗角效果", "ビネット"), "video", "replay_vignette", drawn, "on");
-        config_row(app, tr("Motion trail", "动态残影", "動態殘影", "モーショントレイル"), "video", "replay_trail", drawn, "on");
+        config_row(app, tr("Motion blur", "动态残影/模糊", "動態殘影/模糊", "モーションブラー"), "video", "replay_trail",
+                   {{"off", tr("Not drawn", "关闭", "關閉", "オフ")},
+                    {"trail", tr("Original trail", "原版残影", "原版殘影", "オリジナル残像")},
+                    {"on", tr("Shutter blur", "快门模糊", "快門模糊", "シャッターブラー")}}, "on");
+        if (!full_lighting && gt3r::to_lower(app.config().get("video", "replay_trail").value_or("on")) == "on")
+            rows_.rows.back().tag = tr("original trail until Full lighting", "需完整光照", "需完整光照", "フル照明が必要");
         config_row(app, tr("Depth of field", "景深模糊", "景深模糊", "被写界深度"), "video", "depth_of_field",
                    {{"off", tr("Not drawn", "关闭", "關閉", "オフ")}, {"standard", tr("Standard", "标准", "標準", "標準")}, {"high", tr("High", "高", "高", "高")}}, "high");
+        if (full_lighting && gt3r::to_lower(app.config().get("video", "depth_of_field").value_or("high")) != "off")
+            rows_.rows.back().tag = tr("optical bokeh", "光学散景", "光學散景", "光学ボケ");
         if (!app.gpu())
             for (PageRow& r : rows_.rows) r.enabled = false;
     }
@@ -664,10 +856,10 @@ private:
             gt3r::race::save_custom_cameras(a->config(), v);
             a->save_config();
         };
-        rows_.heading("Your cameras  >  " + c.name);
-        rows_.action("Name", c.name, "type a new one", [this, c] {
-            naming_ = true, naming_started_ = false, naming_id_ = c.id, typed_text_ = c.name, typed_ = gt3r::TextKeyboard::Result::None;
-            if (!Ui::prompts_keyboard()) keys_.open("Camera name", "OK", false);
+        page_title_ = c.name;
+        rows_.action("Name", c.name, "type a new one", [this, a, c] {
+            naming_id_ = c.id;
+            name_field_.open(*a, "Camera name", "OK", c.name);
         });
         rows_.choice("Status", {"Disabled", "Enabled"}, c.enabled ? 1 : 0, [cams, i, store](size_t v) {
             std::vector<gt3r::race::CustomCamera> n = cams;
@@ -747,21 +939,10 @@ private:
 
     // A camera's name: a real keyboard's typing, or ours on a pad.
     void name_camera(App& app) {
-        if (!naming_started_) {
-            naming_started_ = true;
-            window_ = SDL_GetRenderWindow(app.renderer());
-            if (window_) SDL_StartTextInput(window_);
-            return; // (the press that opened it is not its first key)
-        }
-        gt3r::TextKeyboard::Result r = std::exchange(typed_, gt3r::TextKeyboard::Result::None);
-        if (keys_.is_open())
-            if (const gt3r::TextKeyboard::Result pressed = keys_.update(app.menu(), {}, typed_text_); pressed != gt3r::TextKeyboard::Result::None) r = pressed;
-        if (r == gt3r::TextKeyboard::Result::None) return;
-        naming_ = false;
-        keys_.close();
-        if (window_) SDL_StopTextInput(window_), window_ = nullptr;
-        std::string name(gt3r::trim(typed_text_));
-        if (r != gt3r::TextKeyboard::Result::Done || name.empty()) return;
+        const TextField::Result r = name_field_.update(app);
+        if (r == TextField::Result::None) return;
+        std::string name(gt3r::trim(name_field_.text));
+        if (r != TextField::Result::Done || name.empty()) return;
         std::vector<gt3r::race::CustomCamera> cams = gt3r::race::load_custom_cameras(app.config());
         for (gt3r::race::CustomCamera& c : cams)
             if (c.id == naming_id_) c.name = name.substr(0, gt3r::race::CustomCamera::kMaxName);
@@ -1111,6 +1292,7 @@ private:
             mod_.clear();
             return mods(app);
         }
+        page_title_ = m->name;
         rows_.heading(m->version.empty() ? m->name : m->name + "  " + m->version);
         const std::string id = m->id;
         if (m->for_disc) rows_.choice("In the game", {"Not used", "Used"}, m->enabled, [a, id](size_t i) { a->set_mod_enabled(id, i == 1); });
@@ -1156,15 +1338,22 @@ private:
             return;
         }
         const db::ModEvents& events = sdb->mod_events();
+        // A dealer's maker as the disc names it ("Ford"), for a one-make event's line.
+        std::map<std::string, std::string> makers;
+        try {
+            for (const auto& car : CarCatalog::of(app)->cars())
+                if (!car.maker_key.empty() && !car.maker.empty()) makers.emplace(car.maker_key, car.maker);
+        } catch (const std::exception&) {
+        }
         for (const db::ModEventStatus& e : events.statuses()) {
             if (e.mod != m.id) continue;
             const db::ModEventSeries* s = e.loaded() ? events.series_of(e.series + "_0000") : nullptr;
             std::string name = s ? s->title : e.file.substr(e.file.find_last_of("/\\") + 1);
             std::string where = e.error;
             if (s) {
-                const db::ModEventHall h = db::mod_event_hall(s->league);
-                where = std::string("in the ") + (h == db::ModEventHall::Extreme ? "Extreme" : h == db::ModEventHall::Professional ? "Professional" : "Beginner") +
-                        " Hall, " + count_text(s->races.size(), "race", "races");
+                const auto maker = makers.find(db::mod_event_dealer(s->league));
+                where = db::mod_event_destination(s->league, maker != makers.end() ? maker->second : std::string()) + ", " +
+                        count_text(s->races.size(), "race", "races");
             }
             rows_.info(name, e.loaded() && !e.warnings.empty() ? where + "; " + e.warnings.front() : where);
             if (e.loaded())
@@ -1330,6 +1519,8 @@ private:
     bool scripted_ = false;
     int page_ = 0, list_row_ = 0, list_first_ = 0;
     bool on_tabs_ = false, look_again_ = true, discs_known_ = false, message_bad_ = false, previewing_ = false, asked_ = false;
+    bool bench_results_ = false, bench_running_ = false; // (the benchmark's results page; a run seen going)
+    std::string page_title_, select_label_; // a sub-page's name in the title; the row to select when the page is built next
     bool song_list_ = false, music_picking_ = false, music_refused_ = false; // (Your music)
     PageRows rows_;
     UiRect tabs_[kPages];
@@ -1351,12 +1542,8 @@ private:
     FileWindow camera_file_;
     bool camera_import_ = false;
     std::vector<gt3r::race::CustomCamera> camera_export_;
-    bool naming_ = false, naming_started_ = false;
     int naming_id_ = 0;
-    std::string typed_text_;
-    gt3r::TextKeyboard keys_;
-    gt3r::TextKeyboard::Result typed_ = gt3r::TextKeyboard::Result::None;
-    SDL_Window* window_ = nullptr;
+    TextField name_field_;
 };
 
 } // namespace

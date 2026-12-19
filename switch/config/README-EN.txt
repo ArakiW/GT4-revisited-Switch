@@ -1,16 +1,16 @@
 ================================================================
-  GT4 Revisited v0.2.1 (Nintendo Switch Port - Locked 60 FPS)
+  GT4 Revisited v0.2.2 (Nintendo Switch Port - Locked 60 FPS)
   FAT32-Native Release: 1 Base + 2 Standard DLC NSPs (All < 4 GiB)
   Maintainer: ArakiW  GitHub: https://github.com/ArakiW/GT4-revisited-Switch
 ================================================================
 
 [Package List (Every .nsp is standalone & strictly < 4 GiB for FAT32!)]
-  1. 01_GT4R_v0.2.1_Base.nsp             (~3.38 GiB) [Required - Base Game]
-     Executable + icon + 3 disc manifests + first half of deduplicated pool
+  1. 01_GT4R_v0.2.2_Base.nsp             (~3.38 GiB) [Required - Base Game v0.2.2]
+     Executable (v0.2.2 / gt3r v0.9.7) + icon + 3 disc manifests + pool first half
   2. 02_GT4R_v0.2.1_DataPack_DLC1.nsp    (~3.40 GiB) [Required - DataPack DLC]
-     Second half of deduplicated pool (unlocks all 3 built-in PS2 discs)
+     Second half of deduplicated pool (unchanged from v0.2.1 — no redownload needed)
   3. 03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp   (~1.60 GiB) [Optional - HD Tracks DLC]
-     15,763 Switch 60FPS HD track retextures (replacements.gt4tpk)
+     15,763 Switch 60FPS HD track retextures (unchanged from v0.2.1)
 
 [Installation (Zero PC / Zero Splitting / Zero Archive-Bit Needed!)]
   1. Download directly on Switch, copy via phone, or copy onto a FAT32 SD
@@ -40,7 +40,36 @@
      Spec II!) and "Minimal bar" (clean 1-line readout, applies live mid-race).
 
 ----------------------------------------------------------------
-[Highlights in v0.2.1-switch-r6]
+[Highlights in v0.2.2-switch-r1]
+  - Upgraded to upstream GT4 Revisited v0.2.2 (engine gt3r v0.9.7) + Switch Wave 16:
+    * Tile-GPU rendering boosts on top of Wave 16: Switch defaults to quarter-res
+      off-screen tire smoke (huge boost on Wet Tsukuba & Gion), 1-sample env cube
+      with pre-placed transforms, opaque-texture no-discard Early-Z promotion,
+      wet-road frustum skip, lighter menu car stage reflections, and async menu
+      car/music/results loading (zero menu hitches).
+    * Replay timeline scrubbing & speed control: press Minus (-) in a replay to
+      pause, step frames (ZL/ZR), jump -10s/+5s (L/R), cycle speed 0.25x-4x (B),
+      or drag on touch screen; press R3 to switch GT4 Photo Pause vs. Free Photo.
+    * Clutch pedal & H-pattern shifter (Gears 1-7 & R) bindings for manual gearbox.
+    * Pit stop overhead camera, touch buttons & full B-Spec pit view, wrong-way
+      sign, Driving Missions 25-34 countdown, B-Spec latest lap readout, saved
+      championship opponent/color preservation, all-hall Mod events (timed races
+      & full entry limits), built-in Switch sdmc:/ file browser, safe top-down
+      screen close, and crash flight recorder — all translated in 4 languages
+      with 0 missing UI glyphs.
+  - Exhaustive 3-Disc + Switch UI Zero-Missing-Glyph Audit & Fixes:
+    * Built-in NotoSansCJK-Subset.otf last-resort rasterizer for KNJI fonts
+      (22x22 native cell proportions with matching outlined/plain palettes),
+      restoring glyphs absent from every disc .kf file (e.g. '萤' in Spec II
+      SC '宽萤幕(16：9)') across all 3 discs and future mods.
+    * Fixed < U+0300 symbols missing from Latin .fnt fonts (e.g. U+02C7 'ˇ' in
+      Spec II TC) falling through to blank instead of checking the active .kf.
+    * Fixed GT4 Prologue (SCAJ-20066) in-race HUD messages (28 TC / 22 JP
+      strings like '自動駕駛中', '犯規減速 %d 秒') dropping all CJK characters,
+      and enabled big5.kf + unicode.kf (8,473 glyphs) fallback merge in PrologueHud.
+    * Per-fallback palette preservation in KanjiFont::merge_fallback, UTF-8-safe
+      menu ellipsis truncation (abbreviate), and 100% (767/767) Switch UI glyph
+      coverage (fixed TC '完整錶盤' -> '完整表盤').
   - Fixed 4 real-hardware Switch issues (r6):
     * Spec II (PSP Cars MOD) car names, buying, & BuyCarDialog button clipping:
       fixed Adhoc VM LIST_ASSIGN scalar unpacking (purchasing now works for all
@@ -80,8 +109,9 @@
   - Native Switch 3D Stereo HD Rumble + seamless Pro / BT / GameCube / PS5
     DualSense / PS4 / Xbox hot-plug via MissionControl / sys-con.
   - Fixed Spec II NAME ENTRY softlock and unified 2,836-glyph SC+TC race font.
-  * Upgrading from r1 ~ r5: only reinstall 01_GT4R_v0.2.1_Base.nsp —
-    DLC1 & DLC2 are 100% unchanged!
+  * Upgrading from v0.2.1 (r1 ~ r7): ONLY install the new 01_GT4R_v0.2.2_Base.nsp!
+    02_GT4R_v0.2.1_DataPack_DLC1.nsp and 03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp are
+    100% compatible and unchanged; all saves carry over automatically!
 
 ----------------------------------------------------------------
 [Default Switch Controls]

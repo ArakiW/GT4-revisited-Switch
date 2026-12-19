@@ -4,12 +4,12 @@
 
 **简体中文** | [English](README_EN.md) | [Upstream README](README_UPSTREAM.md)
 
-将《跑车浪漫旅 4》（Gran Turismo 4）C++ 原生重制引擎 **GT4 Revisited `v0.2.1`**（底层共享引擎 `gt3r v0.9.6`）移植并深度优化至 **Nintendo Switch**，支持全程稳定 **60 FPS**、**《GT4》国行简体中文正式版**、**《GT4 Spec II》繁简中文 + PSP 车辆 MOD 原生支持**、**《GT4 序章》官方中文配音教学盘热切**、**FAT32 免电脑直装原生三包架构（1 本体 + 2 标准 AddOnContent DLC，全部严格 `< 4 GiB`）**以及 **4 语种额外菜单**。
+将《跑车浪漫旅 4》（Gran Turismo 4）C++ 原生重制引擎 **GT4 Revisited `v0.2.2`**（底层共享引擎 `gt3r v0.9.7`）移植并深度优化至 **Nintendo Switch**，支持全程稳定 **60 FPS**、**《GT4》国行简体中文正式版**、**《GT4 Spec II》繁简中文 + PSP 车辆 MOD 原生支持**、**《GT4 序章》官方中文配音教学盘热切**、**FAT32 免电脑直装原生三包架构（1 本体 + 2 标准 AddOnContent DLC，全部严格 `< 4 GiB`）**以及 **4 语种额外菜单**。
 
 > **免责声明**：本仓库及 GitHub Releases **仅包含开源引擎移植层、Switch 60 FPS 优化代码、多盘去重重组工具（`gt4tool repack-discs` / `pack-texmod`）、原生 DLC 打包脚本与不含游戏数据的纯程序本体（`gt4r.nsp` / `gt4r.nro`）**，**不包含任何 PlayStation 2 游戏光盘镜像（`.iso` / `.chd` / `.gt4d`）、高清贴图包、版权资产、主机密钥或官方 SDK 文件**。游戏数据须由玩家自行提取自合法拥有的原版光盘。上游原项目文档见 [README_UPSTREAM.md](README_UPSTREAM.md)。
 
 ![Platform](https://img.shields.io/badge/platform-Nintendo%20Switch-red)
-![Version](https://img.shields.io/badge/upstream-v0.2.1%20(gt3r%200.9.6)-blue)
+![Version](https://img.shields.io/badge/upstream-v0.2.2%20(gt3r%200.9.7)-blue)
 ![FPS](https://img.shields.io/badge/performance-Locked%2060%20FPS-brightgreen)
 ![FAT32](https://img.shields.io/badge/FAT32-Native%203xNSP%20%3C4GiB-blueviolet)
 ![Graphics](https://img.shields.io/badge/graphics-SDL3%20%2F%20OpenGL%20ES%203.2%20Mesa-orange)
@@ -17,11 +17,12 @@
 
 ---
 
-## v0.2.1-switch-r7 核心特性一览
+## v0.2.2-switch-r1 核心特性一览
 
 | 功能特性 | 状态与说明 |
 |---|---|
-| **① 全三张光盘 + Switch UI 零缺字彻底体检与修复 (`r7` 最新)** | ✅ 对全部 3 张内置光盘（国行原版 `SCCS-60002`、Spec II 繁简中文+PSP 车辆 MOD `SCUS-97436`、序章中文配音版 `SCAJ-20066`）的所有 `rtext/*.rt2`、`projects/*/*/rtext.rt2`、`description/*.gpb`、`textdata/`、`specdb/`、`.adc`、`.mproject`、`.strb` 及 Switch 附加 UI 完成全量逐字审计并彻底根治所有遗留缺字：<br>• **内置 `NotoSansCJK-Subset.otf` 作为 KNJI 字库终极兜底渲染器**：凡是光盘全部 `.kf` 文件均未收录的汉字（如 Spec II 简体中文 `FR` 画面设置中的「宽**萤**幕(16：9)」及未来任意汉化 Mod 缺字），运行时按原版 `22×22` 比例与 8 邻域描边/无描边双色板自动光栅化补全并缓存至 GPU 图集，0 帧率开销<br>• **修复 `< U+0300` 符号漏查 CJK 字库**：`text_layout.cpp` 在拉丁 `.fnt` 缺失字符时追加回退至 `st.kanji`，修复 Spec II 繁体中文 `US` 中的「`ˇ`（`U+02C7`）」等符号变空白<br>• **修复《GT4 序章》赛中 HUD 中文提示全空白**：`PrologueHud::draw_message()` 此前走纯 ASCII 路径直接丢弃全部中文/日文字符，导致《序章》`raceTW.rt2` 全部 **28 条繁体中文** / `raceJP.rt2` **22 条日文**赛中提示（如「自動駕駛中」「距離合格還剩下 %d 秒」「犯規減速 %d 秒」）全部变空白；现已路由至 `text_wide()` 居中渲染并为 `PrologueHud` 补全 `big5.kf + unicode.kf`（8,473 字）多表合并<br>• **多表色板隔离 + 菜单省略号截断防乱码 + Switch UI 100% 全覆盖**：`KanjiFont::merge_fallback` 为各回退字库保留独立色板（防止跨日文字库错色）；修复 `PageDrawer` 长文本 `abbreviate` 逐字节 `pop_back()` 截断中文 UTF-8 产生乱码；统一 Switch 繁体中文设置项「完整錶盤 → 完整表盤」，767 个 UI 非 ASCII 字符 **100% 零缺字** |
+| **① 同步上游 `v0.2.2`（引擎 `gt3r v0.9.7`）叠加 Wave 16 稳锁 60 FPS (`最新`)** | ✅ 完整合并上游 **`GT4 Revisited v0.2.2` + `gt3r v0.9.7`** 全部新功能、渲染加速与百余项修复，并 100% 保留 Switch 全部独占增强：<br>• **移动/瓦片 GPU 渲染再提速（叠加 Wave 16）**：Switch 默认启用 **四分之一分辨率离屏胎烟**（筑波雨战等赛道显著提速）、**单采样环境立方体 + 预放置（零重复变换）**、**不透明贴图自动晋升零 `discard` Early-Z 管线**、**湿滑路面视锥跳过**、**菜单展车轻量反射** 与 **异步菜单/音乐/结算加载**（选车切页告别卡顿），5 号高速夜赛（SSR5）6 车满编 + 高清贴图包依然稳锁 60 FPS<br>• **回放拖拽变速 & 自由拍照 & 离合器/H 档**：回放中按 **`-`（Select）** 调出进度条支持 **暂停、ZL/ZR 逐帧步进、L/R 快退快进、B 键 0.25x–4x 变速与触屏拖拽**；**R3** 一键切换 GT4 原版拍照暂停与自由拍照模式；新增手动挡 **离合器踏板与 1–7/R 挡位映射**<br>• **赛事、维修站与系统体验大修**：新增 **维修站俯拍镜头 / 触屏按钮 / B-Spec 完整进站展示**、**逆行警告标志**、**驾驶任务 25–34 倒计时**、**B-Spec 比赛监视器显示最新圈速**、**锦标赛读档保留原对手/配色**、**自定义赛事拓展至全部赛馆（含限时赛与轮胎/马力/车重/车长/国家限制）**、**Switch 内置文件浏览器直通 `sdmc:/switch/gt4r/`**、**安全自顶向下切盘退出** 与 **崩溃飞行记录仪**；所有新增设置项完成 **四语翻译且 0 缺字** |
+| **② 全三张光盘 + Switch UI 零缺字彻底体检与修复** | ✅ 对全部 3 张内置光盘（国行原版 `SCCS-60002`、Spec II 繁简中文+PSP 车辆 MOD `SCUS-97436`、序章中文配音版 `SCAJ-20066`）的所有 `rtext/*.rt2`、`projects/*/*/rtext.rt2`、`description/*.gpb`、`textdata/`、`specdb/`、`.adc`、`.mproject`、`.strb` 及 Switch 附加 UI 完成全量逐字审计并彻底根治所有遗留缺字：<br>• **内置 `NotoSansCJK-Subset.otf` 作为 KNJI 字库终极兜底渲染器**：凡是光盘全部 `.kf` 文件均未收录的汉字（如 Spec II 简体中文 `FR` 画面设置中的「宽**萤**幕(16：9)」及未来任意汉化 Mod 缺字），运行时按原版 `22×22` 比例与 8 邻域描边/无描边双色板自动光栅化补全并缓存至 GPU 图集，0 帧率开销<br>• **修复 `< U+0300` 符号漏查 CJK 字库**：`text_layout.cpp` 在拉丁 `.fnt` 缺失字符时追加回退至 `st.kanji`，修复 Spec II 繁体中文 `US` 中的「`ˇ`（`U+02C7`）」等符号变空白<br>• **修复《GT4 序章》赛中 HUD 中文提示全空白**：`PrologueHud::draw_message()` 路由至 `text_wide()` 居中渲染并为 `PrologueHud` 补全 `big5.kf + unicode.kf`（8,473 字）多表合并，恢复全部 **28 条繁体中文** / **22 条日文**赛中提示<br>• **多表色板隔离 + UTF-8 安全省略号截断 + Switch 四语 UI 100% 零缺字** |
 | **② Spec II 购车 / 车名 / 按钮裁切 + 震动 + 原版字库 + 熄屏变糊四项实机痛点修复 (`r6`)** | ✅ 根据 Switch 实机深度测试反馈，一次根治四大核心问题：<br>• **Spec II（PSP 车辆 MOD）车名不显示 & 无法购车 & 按钮裁切彻底修复**：修复 Adhoc 虚拟机 `LIST_ASSIGN` 标量解包导致 `[res, debug_free] = BuyCarDialog::open(...)` 恒为 `nil` 从而全车无法购买的致命 Bug；修复 Spec II 简体中文（`FR`）因 `specdb/` 缺少 `CAR_NAME_french` 导致所有车辆名称空白与色表缺失（自动回退至完整 `CAR_NAME_american`，含全部 PSP 移植超跑）；补齐 GT4 Online / Spec II（`SCUS_974.36`）的 `packable` / `pack_children` / `pack_type_x/y` / `inner_pad_*` 布局规则，彻底消除 `BuyCarDialog` 底部「取消 / 购入」按钮被裁切的问题<br>• **按键油门 / 刹车不再无差别持续震动**：移除了 Switch 3D HD 震动中混入的原版连续油门/刹车底座震动，并抬高颠簸、ABS 与打滑死区，使平整柏油路正常按按键加速/巡航时手柄保持安静，仅在**压路肩、砂石草地、真实颠簸、急弯侧滑、重刹 ABS 脉冲、重度烧胎打滑、换挡顿挫、红线断油与方向性碰撞**时输出清晰立体的 3D 触感<br>• **原版 GT4 国行 & Spec II 缺字全量根治**：`KanjiFont` 升级为**按字形多表自动回退链**（`cn_menu.kf → cn_race.kf → tw_menu.kf → tw_race.kf → unicode.kf → big5.kf`），并同步应用于菜单、赛中 HUD 与附加界面；GT4 国行 `rtext/CN.rt2` 原先缺失的 **261 个汉字**（存档/设置/快速赛/B-Spec 等）降至 **0 缺字**<br>• **Switch 熄屏唤醒后画面与高清贴图不再变糊**：修复动态分辨率在 Switch 熄屏唤醒后因 Tegra 频率爬坡暴跌至 60%（432p）并锁死低上限长达 6 分钟的问题（唤醒即时恢复 100% + 5 秒防抖缓冲，下限提升至 75%）；同时为 `replacements.gt4tpk` 缓存句柄新增失效自动重开与唤醒自动校验/重挂载 `dlc1:/`、`dlc2:/` 机制，熄屏休眠再久也能保持锐利高清 |
 | **② GT4 Spec II 全特性 C++ 原生实现 + `SCUS_974.36` 深度适配 (`r5`)** | ✅ **彻底解除 PS2 MIPS 汇编钩子限制！** 将 Spec II 全部补丁与 `SCUS_974.36`（Online Public Beta）底层结构差异完整重写为原生 C++ 实现：<br>• **全部 Spec II 视角与镜头**：原生支持 **引擎盖（Bonnet 6）、Spec II 车顶（Roof 7）、驾驶舱/车内（Interior 18）、抬高追尾（Raised 20）、GT3 宽松追尾（Loose Chase）** 及 Spec II 镜头防俯仰晃动补丁<br>• **Spec II 原生表盘模式 + 设置持久化**：`Options → Spec II Settings` 完整生效（含 **Default / Always Analog / Always Digital** 仪表模式、视角开关、随机化器、全局 ASM/TCS 等），原生读写 `entrance_addr` 并写入 PS2 真实存档偏移 `0x39C6C`（与 PCSX2 存档互通）<br>• **Spec II 音效大修与直齿变速箱音量**：自动加载重制排气库 `carsound/exh0..3/{id}`，支持 **变速箱啸叫音量 4 档（Off / Low / Med / High）**，完整解析 `SCUS_974.36` 增益/回火/麦克风/64 字节参数表<br>• **全部玩法/物理/回放扩展**：支持 **自定义圈数覆盖（`overrideLaps`）**、**跨组别 AI（`toggleMultiCategoryAI`）**、**线性扳机灵敏度（`toggleTriggerSensitivity`）**、**性能指数（`getPerformanceIndex`）**、**`SCUS_974.36` 弯道物理表（去油门锁死）** 及 **Spec II Dive Replay 电影级回放镜头**<br>• **全库模型 0 缺陷审计**：新增 `gt4tool model-audit`，全量校验 Spec II **4,867 文件 / 914 台车 / 911 车手**（含 350Z Roadster、F2007 等）与 GT4 国行 **4,477 文件 / 784 台车** 全部 **0 异常** |
 | **② Spec II 敞篷/F1 车手与维修站技师炸模彻底修复 (`r4`)** | ✅ 逆向补齐 **GT4 Spec II (`SCUS_974.36`)** 独有的 **PS2 VU0-DMA `0xFD` 压缩骨骼蒙皮格式**（`V3-16` 顶点 + `V3-8` 法线 + `V4-5` RGB5A1 权重 + `V3-8` 无符号骨骼索引），彻底根治 **Ferrari F2007、Formula GT、350Z Roadster 等敞篷跑车、老爷车及维修站/GT Auto 技师** 炸裂三角面问题 |
@@ -30,7 +31,7 @@
 | **⑤ Spec II 昵称输入卡死 & 简体中文缺字彻底根治** | ✅ 修复切换《GT4 Spec II》首次建档进入 `NAME ENTRY` 时因 Switch 文本输入锁死手柄导致按键失灵 + Adhoc 虚拟机数组字符串下标回退 `<stub (array)...>` 的双重 Bug；同时将简/繁中文赛中字体切换至 Spec II 内置 **2,836 字全量简繁合一字库**（`cn_menu.kf` / `tw_menu.kf`），彻底修复《GT4 国行》与《GT4 Spec II》B-Spec / 赛中 HUD（如「行驶步调 / 超车 / 进入维修站 / 变更视点 / 选择车辆 / 比赛监视器 / 画面显示 / 自我步调」）大面积缺字问题 |
 | **⑥ FAT32 免电脑直装原生三包（`Base + DLC1 + DLC2`）** | ✅ 彻底告别旧版散落 ISO、零碎散图与电脑切分 `+A` 归档位！新增 `gt4tool repack-discs`、`gt4tool pack-texmod` 与 `Pack-Gt4SwitchDlc.ps1`：将三张完整光盘跨盘 SHA-256 去重重组，并拆分为 **3 个独立标准 `< 4 GiB` `.nsp`（1 个本体 + 2 个官方 `AllOnLaunch` AddOnContent DLC）**。纯 Switch 端直接下载后用 DBI / Tinfoil / Awoo / Goldleaf **不限顺序直接安装**，桌面仅显示 **1 个图标**；漏装 DLC1 时自动弹出四语防呆提醒不闪退！ |
 | **⑦ 《GT4 Spec II》（繁简中文 + PSP 车辆 MOD）完整原生支持** | ✅ 完整支持 `SCUS_974.36`（Spec II）的全部特性与结构：`ADCH007` 音频容器、直读主程序 ELF、`.mproject` 放宽校验、脚本 `Module::element`/`Module[nil]`、`carsound/exh0..3` 重制排气、全部 12 项 Spec II 脚本钩子、完整经典表盘、Dive 回放、VU0-DMA `0xFD` 骨骼蒙皮与 **MDLS/GTM1 无符号 `0x08` 跳转 Bug 根治**（全库 **914 台车 / 4,867 模型文件 100% 审计通过**，含法拉利 F2007 / 恩佐 / 布加迪威龙 / 马自达风籁 Furai / 科尔维特 ZR1 C6 等 PSP 移植车型）。进游戏选 **US = 繁体中文**，**FR = 简体中文** |
-| **⑧ 同步上游 `v0.2.1`（引擎 `gt3r v0.9.6`）+ Wave 16 稳锁 60 FPS** | ✅ 完整合入上游赛事编辑器（Event Creator）、视角与物理修复、画质/音频/联机设置项，并保留 16 轮 Switch Tegra X1 / Mesa GLES 深度优化（Early-Z `no_discard`、GPU 顶点变形、2D 纹理数组合批、材质调色板 UBO、动态 CLUT 桶、`prepare_encode()` 批处理及 GLES 深度预通道 `tex_array` 步长修复），**5 号高速夜赛（SSR5）6 车满编 + 高清贴图包实测稳锁 60 FPS** |
+| **⑧ Wave 16 Switch Tegra X1 / Mesa GLES 60 FPS 深度优化** | ✅ 完整保留 16 轮 Switch Tegra X1 / Mesa 20.1 GLES 底层优化（Early-Z `no_discard`、GPU 顶点变形、2D 纹理数组合批、材质调色板 UBO、动态 CLUT 桶、`prepare_encode()` 批处理及 GLES 深度预通道 `tex_array` 步长修复），叠加 `gt3r v0.9.7` 瓦片 GPU 优化，**5 号高速夜赛（SSR5）6 车满编 + 高清贴图包实测稳锁 60 FPS** |
 | **⑨ 额外菜单四语实时切换 + 单文件 33ms 高清贴图 + NSP 防崩溃加固** | ✅ 标题页或世界地图按 **`-`（减号键 / Select）** 进入 **GT4R 额外菜单**，实时切换 **简体中文 / 繁體中文 / 日本語 / English** 并一键热切内置三盘；15,763 张高清赛道贴图打包为单一 `replacements.gt4tpk`（开机 **33 ms** 加载）拆作可选 **DLC2**；桌面 NSP 关闭录像缓冲（`VideoCapture = 0`）、主线程栈 **4 MiB**、独占完整 **3.28 GB** 内存，内置 4K 超采样 1080p《由 ArakiW 敬献》启动封面 |
 
 ---
@@ -43,9 +44,9 @@
 
 | 序号 | 包名（示例） | Title ID | 约占体积 | 类型 | 说明 |
 |---|---|---|---|---|---|
-| 01 | `01_GT4R_v0.2.1_Base.nsp` | `0100673400048000` | ~3.38 GiB | **必装本体** | 主程序 + 高清图标/封面 + 三盘 `.gt4d` 索引 + 去重数据池前半（`pool.00`、`pool.01`） |
-| 02 | `02_GT4R_v0.2.1_DataPack_DLC1.nsp` | `0100673400049001` | ~3.40 GiB | **必装数据 DLC1** | 去重数据池后半（`pool.02`、`pool.03`），装完即完整解锁全部 3 张光盘 |
-| 03 | `03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp` | `0100673400049002` | ~1.60 GiB | **可选高清 DLC2** | 15,763 张赛道高清贴图合一包（`replacements.gt4tpk`），空间紧张可不装，随时补装 |
+| 01 | `01_GT4R_v0.2.2_Base.nsp` | `0100673400048000` | ~3.38 GiB | **必装本体** | 主程序（v0.2.2）+ 高清图标/封面 + 三盘 `.gt4d` 索引 + 去重数据池前半（`pool.00`、`pool.01`） |
+| 02 | `02_GT4R_v0.2.1_DataPack_DLC1.nsp` | `0100673400049001` | ~3.40 GiB | **必装数据 DLC1** | 去重数据池后半（`pool.02`、`pool.03`），装完即完整解锁全部 3 张光盘（`v0.2.1` 老用户无需重下） |
+| 03 | `03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp` | `0100673400049002` | ~1.60 GiB | **可选高清 DLC2** | 15,763 张赛道高清贴图合一包（`replacements.gt4tpk`），空间紧张可不装，随时补装（`v0.2.1` 老用户无需重下） |
 
 - **安装步骤**：无论 **FAT32** 还是 **exFAT**，直接把 2 个必装包（或全部 3 个包）拷入 SD 卡或直接在 Switch 端下载，使用 **DBI / Tinfoil / Awoo / Goldleaf** **不限安装顺序**依次安装即可，Switch 主界面仅显示 **1 个图标**！
 - **存档继承**：所有存档、`config.ini` 与日志均保存在 `sdmc:/switch/gt4r/`，老版本升级覆盖安装直接继承存档，SD 卡中旧的散落 ISO 与散图目录可直接清空！
@@ -91,7 +92,7 @@
 ## 从源码构建与自行打包 FAT32 原生三包（Base + DLC1 + DLC2）
 
 ```bash
-# 1. 克隆仓库并拉取 engine/gt3r 子模块 (v0.9.6)
+# 1. 克隆仓库并拉取 engine/gt3r 子模块 (v0.9.7)
 git clone --recursive https://github.com/ArakiW/GT4-revisited-Switch.git
 cd GT4-revisited-Switch
 
@@ -128,7 +129,7 @@ gt4tool pack-texmod ./mods/gt4_retexture ./staging/dlc2_romfs/mods/gt4_retexture
 
 # 4. 打包 01 本体 Base NSP（AddOnContentBaseId=0x0100673400049000, AllOnLaunch）
 powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchNsp.ps1 `
-  -Out 01_GT4R_v0.2.1_Base.nsp -RomfsDir ./staging/base_romfs
+  -Out 01_GT4R_v0.2.2_Base.nsp -RomfsDir ./staging/base_romfs
 
 # 5. 打包 02 核心数据包 DLC1（TitleId=0100673400049001）
 powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchDlc.ps1 `

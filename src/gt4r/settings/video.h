@@ -18,6 +18,16 @@
 //   texture_compression = off ; on: GPU block-compress large (>= 512x512) static model textures (BC7 / ASTC 4x4 / BC3)
 //   render_scale = auto      ; auto | 0.5 .. 4.0, the 3D views' size beside the screen's
 //   dynamic_resolution = off ; on: lowered to keep the frame rate (phones and tablets: on)
+//   smoke_picture = auto     ; auto (phones and tablets: smaller) | full | smaller (Tire smoke quality): the tire smoke on the
+//                            ; courses whose data divides its picture (course::smoke_picture_division), at the view's size or a
+//                            ; quarter of its width and height
+//   menu_car_stage = auto    ; auto (phones and tablets: smaller) | full | smaller (Menu car reflections): the car pages' floor
+//                            ; reflection, stage shadow and Arcade backdrop at the page's size with MSAA, or at most 640x480, one sample
+//   car_reflection_method = auto ; auto (phones and tablets: triangle) | pixel | triangle: the cars' reflections weighted by
+//                            ; the frame alpha per pixel (a stencil) or per triangle (render/car_reflections.h)
+//   scenery_sort = auto      ; auto (phones and tablets: on) | on | off (Scenery draw order): the color pass draws runs of solid
+//                            ; scenery grouped (surfaces without cutouts first, then by model, pipeline and texture) or in the
+//                            ; model's order (render/video_settings.h)
 //   gamma = 1.00             ; 0.50 .. 2.00, above 1 lighter
 //   menu_models = screen     ; screen (the 3D resolution, render_scale) | console (640x448): the cars and prizes in the menus
 //   gpu = auto               ; auto | gles | gles_driver | off (the 2D pages only); taken at the start
@@ -35,7 +45,9 @@
 //   splash = on              ; on | off: the picture the game starts with (the splash)
 
 #include "platform/aspect.h"
+#include "render/car_reflections.h"
 #include "render/detail_budget.h"
+#include "render/video_settings.h"
 #include "platform/render_scale.h"
 
 #include <optional>
@@ -54,6 +66,27 @@ enum class Stretch { Automatic, On, Off };
 // The race cars' models: the game's choice by their size on screen, more than that while the frame rate holds, or every car's
 // nearest model in every view (the shared engine's render::CarDetail, render/detail_budget.h).
 using CarDetail = gt3r::render::CarDetail;
+// The tire smoke's picture on the courses whose data divides it (Env0 +0x914 / +0x91C over 1, course::smoke_picture_division), shown
+// as Tire smoke quality: drawn straight into the view (Full), or off screen at a quarter of the view's width and height (Smaller,
+// shown as Reduced: less work for the GPU where the smoke covers the picture). Automatic: Smaller on phones and tablets, Full
+// elsewhere (smaller_smoke).
+enum class SmokePicture { Automatic, Full, Smaller };
+bool smaller_smoke(SmokePicture s, bool mobile);
+// The car pages' stage pictures (the floor's reflection of the car, the stage's shadow, the Arcade stage's backdrop before its
+// soft focus), shown as Menu car reflections: at the page's size with MSAA, the shadow drawn with the car (Full, shown as
+// Enhanced), or each at most 640 x 480, one sample, the shadow in a picture of its own (Smaller, shown as Original: the console's
+// frame is 640 x 448 without anti-aliasing; less work for the GPU). Automatic: Smaller on phones and tablets, Full elsewhere
+// (smaller_menu_car_stage).
+enum class MenuCarStage { Automatic, Full, Smaller };
+bool smaller_menu_car_stage(MenuCarStage s, bool mobile);
+
+// The cars' reflections weighted by the frame alpha per pixel or per triangle (the shared engine's render::CarReflections,
+// render/car_reflections.h). Automatic: per pixel on computers, per triangle on phones and tablets; without a stencil
+// (OpenGL ES) per triangle.
+using CarReflections = gt3r::render::CarReflections;
+// The solid scenery drawn grouped or in the model's order (the shared engine's render::ScenerySort, GpuContext::scenery_sort).
+// Automatic: grouped on phones and tablets.
+using ScenerySort = gt3r::render::ScenerySort;
 // Course draw distance in races: Original follows the disc's Vls0 visibility lists and far plane;
 // Unlimited draws all active-course static scenery nodes (with mutually exclusive LOD proxies
 // suppressed) and raises the far plane and gadget cull distance.
@@ -86,7 +119,7 @@ struct Video {
     // The cars' reflection map (the course around the car the view is about, drawn into a cube the paint reads): off leaves
     // the paint with a sky / scenery-colour gradient instead; env_cube_faces is how many of the cube's six faces a frame
     // redraws (the rest the frames after).
-    bool car_reflections = true;
+    bool car_env_map = true;
 #ifdef __SWITCH__
     int env_cube_faces = 1;
 #else
@@ -107,6 +140,19 @@ struct Video {
     // The picture the game starts with (the splash, packaging/splash.png): off starts the game without it.
     bool splash = true;
     std::optional<float> render_scale; // none: automatic
+#ifdef __SWITCH__
+    SmokePicture smoke_picture = SmokePicture::Smaller; // (taken at each picture)
+    // (taken as cars load; the GPU context's stencil at the start: App::per_pixel_reflections)
+    CarReflections car_reflections = CarReflections::Automatic;
+    ScenerySort scenery_sort = ScenerySort::On; // (taken at the next frame)
+    MenuCarStage menu_car_stage = MenuCarStage::Smaller; // (taken at each picture)
+#else
+    SmokePicture smoke_picture = SmokePicture::Automatic; // (taken at each picture)
+    // (taken as cars load; the GPU context's stencil at the start: App::per_pixel_reflections)
+    CarReflections car_reflections = CarReflections::Automatic;
+    ScenerySort scenery_sort = ScenerySort::Automatic; // (taken at the next frame)
+    MenuCarStage menu_car_stage = MenuCarStage::Automatic; // (taken at each picture)
+#endif
     float gamma = 1.0f;
     gt3r::platform::Aspect aspect = gt3r::platform::Aspect::Fill; // (16:9 and 4:3 are the player's choices)
     // A two-player race's halves: one above the other, or side by side (a picture narrower than 16:9: above each other all the same).

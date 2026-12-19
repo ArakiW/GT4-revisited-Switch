@@ -103,6 +103,10 @@ bool parse_spec2_entrance_addr(const std::string& addr, GameState::Spec2State& o
     return found;
 }
 
+std::string dealer_lists_file(const std::string& region) {
+    return "projects/gtmode/" + game_zone_of(region) + "_carlist.adc";
+}
+
 void GameState::option_defaults(const std::string& region) {
     options.clear();
     for (const Default& d : kDefaults) options[d.name] = d.value;

@@ -12,6 +12,7 @@
 #include "formats/model/gtm1.h"
 #include "gt4r/formats/model/model_script.h"
 #include "gt4r/race/simulation.h"
+#include "render/gpu_model.h"
 #include "scene/model.h"
 
 #include <array>

@@ -2,6 +2,7 @@
 
 #include "gt4r/app/app.h"
 
+#include "platform/file_window.h"
 #include "platform/ios_files.h"
 #include "platform/music_folder.h"
 
@@ -363,13 +364,18 @@ struct FileWindow::Slot {
 
 namespace {
 
-// (The window may answer from another thread and after the page is gone: the callback holds its own reference.)
-template <class Slot> void SDLCALL on_answer(void* user, const char* const* files, int) {
-    std::unique_ptr<std::shared_ptr<Slot>> held(static_cast<std::shared_ptr<Slot>*>(user));
-    const std::lock_guard<std::mutex> lock((*held)->lock);
-    if (!files) (*held)->error = SDL_GetError();
-    else if (files[0]) (*held)->path = files[0];
-    (*held)->answered = true;
+// SDL's window or the game's own browser (the engine's platform/file_window.h). (The window may answer from another thread and
+// after the page is gone: the answer holds its own reference.)
+template <class Slot>
+void show(App& app, const std::shared_ptr<Slot>& slot, gt3r::platform::FileWindowRequest::Kind kind, const SDL_DialogFileFilter* filters,
+          int count, const std::string& name = {}) {
+    gt3r::platform::FileWindowRequest request;
+    request.kind = kind, request.name = name;
+    request.extensions = gt3r::platform::filter_extensions(filters, count);
+    gt3r::platform::show_file_window(app.window(), request, filters, count, [slot](std::string path, std::string error) {
+        const std::lock_guard<std::mutex> lock(slot->lock);
+        slot->path = std::move(path), slot->error = std::move(error), slot->answered = true;
+    });
 }
 
 } // namespace
@@ -378,7 +384,7 @@ template <class Slot> void SDLCALL on_answer(void* user, const char* const* file
 bool FileWindow::scripted(App& app) {
     slot_ = std::make_shared<Slot>();
     const char* path = std::getenv("GT4R_DIALOG");
-    if (!path && !app.scripted()) return false;
+    if (gt3r::platform::game_file_browser_first() || (!path && !app.scripted())) return false; // (GT4R_DIALOG=browser: the game's)
     slot_->path = path ? path : "", slot_->answered = true;
     return true;
 }
@@ -401,7 +407,7 @@ void FileWindow::open_file(App& app, const SDL_DialogFileFilter* filters, int co
 #if defined(SDL_PLATFORM_IOS)
     if (gt3r::platform::show_document_picker(app.window(), filters, count, answer_slot(slot_))) return;
 #endif
-    SDL_ShowOpenFileDialog(&on_answer<Slot>, new std::shared_ptr<Slot>(slot_), app.window(), filters, count, nullptr, false);
+    show(app, slot_, gt3r::platform::FileWindowRequest::Kind::OpenFile, filters, count);
 }
 
 void FileWindow::open_folder(App& app) {
@@ -415,7 +421,7 @@ void FileWindow::open_folder(App& app) {
     else folder_pick_ = true;
     return;
 #endif
-    SDL_ShowOpenFolderDialog(&on_answer<Slot>, new std::shared_ptr<Slot>(slot_), app.window(), nullptr, false);
+    show(app, slot_, gt3r::platform::FileWindowRequest::Kind::OpenFolder, nullptr, 0);
 }
 
 void FileWindow::save_file(App& app, const SDL_DialogFileFilter* filters, int count, const std::string& name) {
@@ -426,7 +432,7 @@ void FileWindow::save_file(App& app, const SDL_DialogFileFilter* filters, int co
     slot_->path = dir + name, slot_->answered = true;
     return;
 #endif
-    SDL_ShowSaveFileDialog(&on_answer<Slot>, new std::shared_ptr<Slot>(slot_), app.window(), filters, count, name.c_str());
+    show(app, slot_, gt3r::platform::FileWindowRequest::Kind::SaveFile, filters, count, name);
 }
 
 bool FileWindow::take(std::string& path, std::string& error) {
