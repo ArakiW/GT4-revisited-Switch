@@ -681,7 +681,7 @@ bool MenuCars::stage_camera(const menu::FaceView& v, Mat4& view, Mat4& proj, Vec
     menu::FaceView sv = v;
     sv.view_angle = (camera_motion_->fov ? camera_motion_->at(*camera_motion_->fov, stage_time_) : 0.45f) / kDeg;
     sv.near = 0.1f, sv.far = 100;
-    proj = menu_face3d::projection_of(sv, {0, 0, 640, 480}, {0, 0, 640, 480});
+    proj = menu_face3d::projection_of(sv, {0, 0, 640, 480}, {-beside_, 0, 640 + 2 * beside_, 480});
     return true;
 }
 
@@ -720,7 +720,8 @@ bool MenuCars::draw_backdrops(const std::vector<render::DrawItem>& backdrops, co
     constexpr int kW = 320, kH = 224;
     const int rw = std::max(1, int(page_rect.w + 0.5f));
     const int rh = std::max(1, int(page_rect.h + 0.5f));
-    const int sw = smaller ? std::min(rw, 640) : rw;
+    const int max_w = std::max(640, int(std::lround(480.0f * page_rect.w / std::max(page_rect.h, 1.0f))));
+    const int sw = smaller ? std::min(rw, max_w) : rw;
     const int sh = smaller ? std::min(rh, 480) : rh;
     if (!ensure_target(stage_target_, sw, sh, true) || !ensure_target(focus_targets_[0], kW, kH, true) ||
         !ensure_target(focus_targets_[1], kW, kH, false))
@@ -788,7 +789,7 @@ void MenuCars::draw(const menu::LiveWidget& face, menu::Project* project, const 
         Mat4 view, proj;
         Vec3 eye;
         if (s.advanced && !stage_.empty() && stage_camera(s.view, view, proj, eye))
-            draw_backdrops(backdrops(), view, proj, eye, menu_face3d::on_screen({0, 0, 640, 480}, at, dst), opacity);
+            draw_backdrops(backdrops(), view, proj, eye, menu_face3d::on_screen({-beside_, 0, 640 + 2 * beside_, 480}, at, dst), opacity);
         return;
     }
 
@@ -817,8 +818,8 @@ void MenuCars::draw(const menu::LiveWidget& face, menu::Project* project, const 
     for (int n = 0; !still_ && f.stepped < frame_ && n < 10; ++n, ++f.stepped) m.step();
     f.stepped = frame_;
 
-    // The camera's picture covers the whole page.
-    const menu::Rect page_part{0, 0, 640, 480};
+    // The camera's picture covers the whole page (and widescreen wings when active).
+    const menu::Rect page_part{-beside_, 0, 640 + 2 * beside_, 480};
     const SDL_FRect page_rect = menu_face3d::on_screen(page_part, at, dst);
     const menu::FaceView& v = s.view;
     Mat4 proj = menu_face3d::projection_of(v, at, page_part);
@@ -1012,7 +1013,8 @@ void MenuCars::draw(const menu::LiveWidget& face, menu::Project* project, const 
         const bool smaller = settings::smaller_menu_car_stage(app_.video().menu_car_stage, gt3r::platform::is_mobile());
         const int rw = std::max(1, int(page_rect.w / page_scale_ * px + 0.5f));
         const int rh = std::max(1, int(page_rect.h / page_scale_ * py + 0.5f));
-        const int tw = smaller ? std::min(rw, 640) : rw;
+        const int max_w = std::max(640, int(std::lround(480.0f * page_rect.w / std::max(page_rect.h, 1.0f))));
+        const int tw = smaller ? std::min(rw, max_w) : rw;
         const int th = smaller ? std::min(rh, 480) : rh;
         mo.clear[0] = mo.clear[1] = mo.clear[2] = 0, mo.clear[3] = 1;
         if (ensure_target(mirror_target_, tw, th, true) &&
@@ -1114,7 +1116,8 @@ void MenuCars::draw(const menu::LiveWidget& face, menu::Project* project, const 
         // With [video] menu_car_stage smaller (automatic: on phones and tablets) the layers are drawn every frame into a
         // 640 x 480 picture of their own, one sample (in stage_cmd), then laid behind the car inside v3->draw so the car
         // occludes its shadow cleanly while fading in and never switches shadow methods mid-fade.
-        constexpr int kShadowW = 640, kShadowH = 480;
+        const int kShadowW = std::max(640, int(std::lround(480.0f * page_rect.w / std::max(page_rect.h, 1.0f))));
+        constexpr int kShadowH = 480;
         bool shadow_drawn = false;
         if (settings::smaller_menu_car_stage(app_.video().menu_car_stage, gt3r::platform::is_mobile()) &&
             !shadow_items_.empty() && ensure_target(shadow_target_, kShadowW, kShadowH, false)) {
@@ -1193,7 +1196,7 @@ void MenuCars::draw(const menu::LiveWidget& face, menu::Project* project, const 
     v3->draw(app_.renderer(), page_rect, view, proj, eye, items_, o);
     if (lay_behind) {
         constexpr float kBehindX = 2.5f, kBehindY = 5.0f * 480 / 448; // (page units)
-        const SDL_FRect back{kBehindX * page_rect.w / 640, kBehindY * page_rect.h / 480, float(behind_->w), float(behind_->h)};
+        const SDL_FRect back{kBehindX * page_rect.w / page_part.w, kBehindY * page_rect.h / page_part.h, float(behind_->w), float(behind_->h)};
         SDL_SetTextureBlendMode(behind_, SDL_BLENDMODE_BLEND);
         SDL_SetTextureAlphaModFloat(behind_, 1 - car_alpha);
         SDL_RenderTexture(r2d, behind_, nullptr, &back);

@@ -98,6 +98,10 @@ public:
     }
     ~PageDrawer() {
         for (auto& [image, t] : textures_) SDL_DestroyTexture(t.texture);
+        for (auto& [k, w] : wide_wings_) {
+            if (w.left_tex) SDL_DestroyTexture(w.left_tex);
+            if (w.right_tex) SDL_DestroyTexture(w.right_tex);
+        }
         for (auto& [font, t] : atlases_) SDL_DestroyTexture(t);
         for (auto& [k, f] : flashes_)
             for (SDL_Texture* t : f.textures)
@@ -107,6 +111,9 @@ public:
     // How far the picture behind the pages reaches past them on each side (page units): a colour as wide as the page goes on
     // to the screen's edges (the race's menus' shades and strips over a wide picture).
     float beside = 0;
+    // When true (and beside > 0), full-width menu backdrops, scrollable maps and 3D stages extend across [-beside, 640 + beside]
+    // while keeping 2D menu widgets centered and unstretched inside [0, 640].
+    bool wide_backdrop = false;
     int widgets_drawn = 0;
     // Where each widget was drawn (the page's 640 x 480, through its transforms, cut to its clip), in drawing order, when
     // set: what the mouse and fingers are over (menu/pointer.h). The caller empties it.
@@ -202,10 +209,17 @@ public:
     void draw(menu::Project& project, const LiveWidget& page, float x, float y, float scale, int state, const Affine& base = {}, float opacity = 1) {
         use(project);
         ox_ = x, oy_ = y, scale_ = scale, page_ = page.name, widgets_drawn = 0, m_ = base;
-        if (menu_frame % 60 == 0)
+        if (menu_frame % 60 == 0) {
             for (auto it = textures_.begin(); it != textures_.end();)
                 if (menu_frame > it->second.used + 600) SDL_DestroyTexture(it->second.texture), it = textures_.erase(it);
                 else ++it;
+            for (auto it = wide_wings_.begin(); it != wide_wings_.end();)
+                if (menu_frame > it->second.used + 600) {
+                    if (it->second.left_tex) SDL_DestroyTexture(it->second.left_tex);
+                    if (it->second.right_tex) SDL_DestroyTexture(it->second.right_tex);
+                    it = wide_wings_.erase(it);
+                } else ++it;
+        }
         for (auto it = tips_.begin(); it != tips_.end();) // tips not shown for ten seconds
             if (menu_frame > it->second.seen + 600) it = tips_.erase(it);
             else ++it;
@@ -281,10 +295,23 @@ private:
         if (widen) shape::render_geometry(r_, t, v, 4, index, 6, layout_width);
         else SDL_RenderGeometry(r_, t, v, 4, index, 6);
     }
+    bool wide_on() const { return wide_backdrop && beside > 0.5f; }
+    bool axis_aligned_full() const {
+        return m_.identity() || (std::fabs(m_.b) < 1e-4f && std::fabs(m_.c) < 1e-4f && m_.a >= 0.99f && m_.d >= 0.99f);
+    }
     // A clip of the page (the stack's: each cut by the one before, 0x231A50) on the screen: the program's
     // scissor is in whole lines (menu::scissor; ❓ Prologue's is not read and kept as it is).
     void set_clip(const Rect& r) {
-        const SDL_FRect f = to_screen(fonts_.count("hn_14") ? menu::scissor(r) : r);
+        Rect cr = r;
+        if (fonts_.count("hn_14")) {
+            if (wide_on() && r.x <= -beside + 0.5f && r.x + r.w >= 640.0f + beside - 0.5f) {
+                const Rect s = menu::scissor({0, r.y, 640, r.h});
+                cr = {r.x, s.y, r.w, s.h};
+            } else {
+                cr = menu::scissor(r);
+            }
+        }
+        const SDL_FRect f = to_screen(cr);
         const int x0 = int(std::lround(f.x)), y0 = int(std::lround(f.y));
         const SDL_Rect c{x0, y0, int(std::lround(f.x + f.w)) - x0, int(std::lround(f.y + f.h)) - y0};
         SDL_SetRenderClipRect(r_, &c);
@@ -353,6 +380,361 @@ private:
             c[i] = {k[0], k[1], k[2], k[3]};
         }
         quad(t, at, uv ? uv : whole, c, blend, layout_w, widen);
+    }
+
+    struct WideWings {
+        enum class Mode { Transparent, EdgeClamp, TiledEdge, BlurredWings };
+        Mode mode = Mode::EdgeClamp;
+        float u_left = 0.0f, u_right = 1.0f;
+        float tile_left_w = 0.0f, tile_right_w = 0.0f; // pixel width of left_tex / right_tex in source-image pixels
+        SDL_Texture* left_tex = nullptr;
+        SDL_Texture* right_tex = nullptr;
+        u64 used = 0;
+    };
+
+    SDL_Texture* make_tiled_wing(const gt3r::Tex1::Image& img, int edge_col, int period, bool left_side, float& src_span_px) {
+        const int w = int(img.width), h = int(img.height);
+        const u32* px = img.rgba.data();
+        const int target_w = std::max(period, int(std::ceil(float(w) * 0.30f)));
+        const int reps = std::max(1, (target_w + period - 1) / period);
+        const int out_w = reps * period;
+        src_span_px = float(out_w);
+        std::vector<u32> out(size_t(out_w) * size_t(h));
+        for (int y = 0; y < h; ++y) {
+            const u32* row = px + size_t(y) * size_t(w);
+            u32* dst = out.data() + size_t(y) * size_t(out_w);
+            if (left_side) {
+                // Rightmost column of left wing (out_w - 1) sits immediately left of edge_col, matching periodic phase seamlessly.
+                for (int x = 0; x < out_w; ++x) {
+                    const int d = (out_w - x) % period;
+                    const int src_off = (period - d) % period;
+                    const int sx = std::clamp(edge_col + src_off, 0, w - 1);
+                    dst[x] = row[sx];
+                }
+            } else {
+                // Leftmost column of right wing (0) sits immediately right of edge_col, continuing period seamlessly.
+                const int base = std::max(0, edge_col - period + 1);
+                for (int x = 0; x < out_w; ++x) {
+                    const int sx = std::clamp(base + (x % period), 0, w - 1);
+                    dst[x] = row[sx];
+                }
+            }
+        }
+        SDL_Texture* tex = SDL_CreateTexture(r_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, out_w, h);
+        if (tex) {
+            SDL_UpdateTexture(tex, nullptr, out.data(), out_w * 4);
+            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+        }
+        return tex;
+    }
+
+    SDL_Texture* make_blurred_wing(const gt3r::Tex1::Image& img, int edge_col, bool left_side) {
+        const int w = int(img.width), h = int(img.height);
+        const u8* px = reinterpret_cast<const u8*>(img.rgba.data());
+        constexpr int kW = 64;
+        const int kH = std::clamp(h / 4, 64, 160);
+        const int band = std::clamp(w / 10, 8, std::max(8, w / 3));
+        std::vector<float> src(size_t(kW) * size_t(kH) * 4, 0.0f);
+        auto sample = [&](int x, int y, int ch) -> float {
+            const int cx = std::clamp(x, 0, w - 1), cy = std::clamp(y, 0, h - 1);
+            return float(px[(size_t(cy) * size_t(w) + size_t(cx)) * 4 + size_t(ch)]);
+        };
+        for (int y = 0; y < kH; ++y) {
+            const int sy = h > 1 ? int(std::lround(float(y) * float(h - 1) / float(kH - 1))) : 0;
+            for (int x = 0; x < kW; ++x) {
+                // t = 0 at the seam touching the 4:3 page, t = 1 at the far 16:9 edge.
+                const float t = left_side ? float(kW - 1 - x) / float(kW - 1) : float(x) / float(kW - 1);
+                const int dx = int(std::lround(t * float(band - 1)));
+                const int sx = left_side ? std::clamp(edge_col + dx, 0, w - 1) : std::clamp(edge_col - dx, 0, w - 1);
+                const size_t idx = (size_t(y) * size_t(kW) + size_t(x)) * 4;
+                for (int c = 0; c < 4; ++c) src[idx + size_t(c)] = sample(sx, sy, c);
+            }
+        }
+        // Three-pass separable box blur produces a silky wide Gaussian-like ambient fill with zero mirrored chevrons.
+        std::vector<float> blurred = src, tmp(src.size(), 0.0f);
+        auto blur_pass = [&](int rx, int ry) {
+            for (int y = 0; y < kH; ++y) {
+                for (int x = 0; x < kW; ++x) {
+                    float sum[4] = {};
+                    const int x0 = std::max(0, x - rx), x1 = std::min(kW - 1, x + rx);
+                    const float inv = 1.0f / float(x1 - x0 + 1);
+                    for (int k = x0; k <= x1; ++k) {
+                        const size_t i = (size_t(y) * size_t(kW) + size_t(k)) * 4;
+                        for (int c = 0; c < 4; ++c) sum[c] += blurred[i + size_t(c)];
+                    }
+                    const size_t o = (size_t(y) * size_t(kW) + size_t(x)) * 4;
+                    for (int c = 0; c < 4; ++c) tmp[o + size_t(c)] = sum[c] * inv;
+                }
+            }
+            for (int y = 0; y < kH; ++y) {
+                const int y0 = std::max(0, y - ry), y1 = std::min(kH - 1, y + ry);
+                const float inv = 1.0f / float(y1 - y0 + 1);
+                for (int x = 0; x < kW; ++x) {
+                    float sum[4] = {};
+                    for (int k = y0; k <= y1; ++k) {
+                        const size_t i = (size_t(k) * size_t(kW) + size_t(x)) * 4;
+                        for (int c = 0; c < 4; ++c) sum[c] += tmp[i + size_t(c)];
+                    }
+                    const size_t o = (size_t(y) * size_t(kW) + size_t(x)) * 4;
+                    for (int c = 0; c < 4; ++c) blurred[o + size_t(c)] = sum[c] * inv;
+                }
+            }
+        };
+        blur_pass(11, 10);
+        blur_pass(11, 10);
+        blur_pass(9, 8);
+        std::vector<u8> out(size_t(kW) * size_t(kH) * 4, 255);
+        for (int y = 0; y < kH; ++y) {
+            for (int x = 0; x < kW; ++x) {
+                const float t = left_side ? float(kW - 1 - x) / float(kW - 1) : float(x) / float(kW - 1);
+                const float bm = std::clamp(t * 3.5f, 0.0f, 1.0f);
+                const float s = bm * bm * (3.0f - 2.0f * bm);
+                const float vig = 1.0f - 0.14f * t * t;
+                const size_t idx = (size_t(y) * size_t(kW) + size_t(x)) * 4;
+                for (int c = 0; c < 3; ++c) {
+                    const float v = (src[idx + size_t(c)] * (1.0f - s) + blurred[idx + size_t(c)] * s) * vig;
+                    out[idx + size_t(c)] = u8(std::clamp(std::lround(v), 0l, 255l));
+                }
+                const float a = src[idx + 3] * (1.0f - s) + blurred[idx + 3] * s;
+                out[idx + 3] = u8(std::clamp(std::lround(a), 0l, 255l));
+            }
+        }
+        SDL_Texture* tex = SDL_CreateTexture(r_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, kW, kH);
+        if (tex) {
+            SDL_UpdateTexture(tex, nullptr, out.data(), kW * 4);
+            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+        }
+        return tex;
+    }
+
+    WideWings& analyze_wide_wings(const gt3r::Tex1::Image& img, bool tall_backdrop) {
+        const u64 key = image_key(img) ^ (tall_backdrop ? 0x9E3779B97F4A7C15ull : 0ull);
+        auto it = wide_wings_.find(key);
+        if (it != wide_wings_.end()) {
+            it->second.used = menu_frame;
+            return it->second;
+        }
+        WideWings& ww = wide_wings_[key];
+        ww.used = menu_frame;
+        const int w = int(img.width), h = int(img.height);
+        if (w <= 0 || h <= 0 || img.rgba.size() < size_t(w) * size_t(h)) {
+            ww.mode = WideWings::Mode::Transparent;
+            return ww;
+        }
+        const u8* px = reinterpret_cast<const u8*>(img.rgba.data());
+        const int rows = std::min(h, 32);
+        auto col_stats = [&](int col, float& avg_a, float& avg_luma) {
+            col = std::clamp(col, 0, w - 1);
+            double sa = 0, sl = 0;
+            for (int i = 0; i < rows; ++i) {
+                const int y = rows > 1 ? i * (h - 1) / (rows - 1) : 0;
+                const u8* p = px + (size_t(y) * size_t(w) + size_t(col)) * 4;
+                sa += p[3];
+                sl += 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+            }
+            avg_a = float(sa / rows);
+            avg_luma = float(sl / rows);
+        };
+        auto pick_edge = [&](bool left_side) {
+            const int c0 = left_side ? 0 : w - 1;
+            if (w < 16) return c0;
+            const int c1 = left_side ? 1 : w - 2;
+            const int c2 = left_side ? 2 : w - 3;
+            float a0, l0, a1, l1, a2, l2;
+            col_stats(c0, a0, l0), col_stats(c1, a1, l1), col_stats(c2, a2, l2);
+            if ((a0 < 128.0f && a2 > 200.0f) || (a0 > 200.0f && a2 > 200.0f && l0 < 16.0f && l2 - l0 > 28.0f)) return c2;
+            if ((a0 < 128.0f && a1 > 200.0f) || (a0 > 200.0f && a1 > 200.0f && l0 < 16.0f && l1 - l0 > 28.0f)) return c1;
+            return c0;
+        };
+        const int lc = pick_edge(true), rc = pick_edge(false);
+        float la = 0, ll = 0, ra = 0, rl = 0;
+        col_stats(lc, la, ll), col_stats(rc, ra, rl);
+        ww.u_left = (float(lc) + 0.5f) / float(w);
+        ww.u_right = (float(rc) + 0.5f) / float(w);
+        if (la < 12.0f && ra < 12.0f) {
+            ww.mode = WideWings::Mode::Transparent;
+            return ww;
+        }
+        if (!tall_backdrop || w < 64 || h < 64) {
+            ww.mode = WideWings::Mode::EdgeClamp;
+            return ww;
+        }
+        // Detect pre-baked periodic checkerboard/grid patterns (e.g. opt_bg_4.png, lang_bg2.png) along edges so they tile
+        // pixel-for-pixel across 16:9 instead of streaking into zebra stripes.
+        auto detect_period = [&](int edge_col, int dir) -> int {
+            const int max_p = std::min(48, w / 6);
+            if (max_p < 4) return 0;
+            const int ystep = std::max(1, h / 24);
+            auto mean_diff = [&](int shift, int span) {
+                double sum = 0;
+                int n = 0;
+                for (int y = h / 8; y < h * 7 / 8; y += ystep) {
+                    for (int k = 0; k < span; ++k) {
+                        const int x0 = edge_col + dir * k;
+                        const int x1 = edge_col + dir * (k + shift);
+                        if (x0 < 0 || x0 >= w || x1 < 0 || x1 >= w) continue;
+                        const u8* a = px + (size_t(y) * size_t(w) + size_t(x0)) * 4;
+                        const u8* b = px + (size_t(y) * size_t(w) + size_t(x1)) * 4;
+                        sum += (std::abs(int(a[0]) - int(b[0])) + std::abs(int(a[1]) - int(b[1])) + std::abs(int(a[2]) - int(b[2]))) / 3.0;
+                        ++n;
+                    }
+                }
+                return n > 0 ? float(sum / n) : 999.0f;
+            };
+            int best_p = 0;
+            float best_score = 999.0f;
+            for (int p = 4; p <= max_p; ++p) {
+                const int span = std::min(p * 2, std::max(p, w / 8));
+                const float d_half = mean_diff(p / 2, span);
+                if (d_half < 4.5f) continue; // flat / smooth region, not a periodic tile
+                const float d_full = mean_diff(p, span);
+                if (d_full < 4.5f && d_full < d_half * 0.35f && d_full < best_score) {
+                    best_score = d_full;
+                    best_p = p;
+                    if (d_full < 1.0f) break; // exact smallest period found
+                }
+            }
+            return best_p;
+        };
+        const int pl = detect_period(lc, 1), pr = detect_period(rc, -1);
+        if (pl >= 4 && pr >= 4) {
+            ww.mode = WideWings::Mode::TiledEdge;
+            ww.left_tex = make_tiled_wing(img, lc, pl, true, ww.tile_left_w);
+            ww.right_tex = make_tiled_wing(img, rc, pr, false, ww.tile_right_w);
+            return ww;
+        }
+        // Distinguish smooth studio/gradient backdrops (crisp edge clamp) from detailed photographs (soft blurred ambient wings).
+        auto edge_detail = [&](int edge_col, int dir) {
+            double vdiff = 0, hdiff = 0;
+            int vn = 0, hn = 0;
+            const int ystep = std::max(1, h / 48);
+            const int span = std::max(4, w / 10);
+            const int hstep = std::max(1, span / 6);
+            for (int y = 0; y + ystep < h; y += ystep) {
+                const u8* p0 = px + (size_t(y) * size_t(w) + size_t(edge_col)) * 4;
+                const u8* p1 = px + (size_t(y + ystep) * size_t(w) + size_t(edge_col)) * 4;
+                vdiff += (std::abs(int(p0[0]) - int(p1[0])) + std::abs(int(p0[1]) - int(p1[1])) + std::abs(int(p0[2]) - int(p1[2]))) / 3.0;
+                ++vn;
+                for (int d = hstep; d <= span; d += hstep) {
+                    const int x = std::clamp(edge_col + dir * d, 0, w - 1);
+                    const u8* q = px + (size_t(y) * size_t(w) + size_t(x)) * 4;
+                    hdiff += (std::abs(int(p0[0]) - int(q[0])) + std::abs(int(p0[1]) - int(q[1])) + std::abs(int(p0[2]) - int(q[2]))) / 3.0;
+                    ++hn;
+                }
+            }
+            const float vd = vn > 0 ? float(vdiff / vn) : 0.0f;
+            const float hd = hn > 0 ? float(hdiff / hn) : 0.0f;
+            return std::max(vd, hd);
+        };
+        const float detail = std::max(edge_detail(lc, 1), edge_detail(rc, -1));
+        if (detail < 10.0f) {
+            ww.mode = WideWings::Mode::EdgeClamp;
+            return ww;
+        }
+        ww.mode = WideWings::Mode::BlurredWings;
+        ww.left_tex = make_blurred_wing(img, lc, true);
+        ww.right_tex = make_blurred_wing(img, rc, false);
+        return ww;
+    }
+
+    // Draws a full-width or edge-anchored backdrop ImageFace extending left and/or right into [-beside, 640 + beside]
+    // while keeping the center [0, 640] unstretched.
+    void wide_image(const std::string& path, Rect at, const std::vector<Rgba>& colors, float opacity, bool add, const SDL_FPoint* uv,
+                    bool from_disk, const gt3r::Tex1::Image* held, float base_w, bool widen, bool extend_left, bool extend_right) {
+        const gt3r::Tex1::Image* img = held ? held : path.empty() ? nullptr : from_disk ? disk_image(path) : pack_image(path);
+        SDL_Texture* t = texture(img, path);
+        if (!t || !img) return;
+        const float left_w = extend_left ? std::max(0.0f, at.x + beside) : 0.0f;
+        const float right_w = extend_right ? std::max(0.0f, 640.0f + beside - (at.x + at.w)) : 0.0f;
+        const bool corners = colors.size() >= 4;
+        const SDL_BlendMode blend = add ? SDL_BLENDMODE_ADD : SDL_BLENDMODE_BLEND;
+        auto make_cols = [&](const std::vector<Rgba>& cols, SDL_FColor out[4]) {
+            const bool c4 = cols.size() >= 4;
+            const Rgba ct = cols.empty() ? Rgba{} : cols[0];
+            for (size_t i = 0; i < 4; ++i) {
+                const std::array<float, 4> k = menu::corner_color(c4 ? cols[i] : ct, opacity, c4);
+                out[i] = {k[0], k[1], k[2], k[3]};
+            }
+        };
+        // Case 1: Tiled / repeating background (`texcoord` repeats horizontally beyond 1.0): extrapolate UVs seamlessly.
+        if (uv && std::fabs(uv[1].x - uv[0].x) > 1.05f && std::fabs(uv[0].x - uv[3].x) < 1e-3f && std::fabs(uv[1].x - uv[2].x) < 1e-3f && at.w > 1.0f) {
+            const float du = (uv[1].x - uv[0].x) / at.w;
+            const float u_left = uv[0].x - du * left_w;
+            const float u_right = uv[1].x + du * right_w;
+            const float min_u = std::min(u_left, u_right);
+            const float shift = min_u < 0.0f ? std::ceil(-min_u) : 0.0f;
+            SDL_SetTextureColorMod(t, 255, 255, 255);
+            SDL_SetTextureAlphaMod(t, 255);
+            if (!corners) {
+                SDL_FColor c[4];
+                make_cols(colors, c);
+                const SDL_FPoint qv[4] = {{u_left + shift, uv[0].y}, {u_right + shift, uv[1].y}, {u_right + shift, uv[2].y}, {u_left + shift, uv[3].y}};
+                quad(t, {at.x - left_w, at.y, left_w + at.w + right_w, at.h}, qv, c, blend, -1.0f, false);
+            } else {
+                SDL_FColor cc[4], cl[4], cr[4];
+                make_cols(colors, cc);
+                make_cols({colors[0], colors[0], colors[3], colors[3]}, cl);
+                make_cols({colors[1], colors[1], colors[2], colors[2]}, cr);
+                if (left_w > 0.1f) {
+                    const SDL_FPoint ql[4] = {{u_left + shift, uv[0].y}, {uv[0].x + shift, uv[0].y}, {uv[3].x + shift, uv[3].y}, {u_left + shift, uv[3].y}};
+                    quad(t, {at.x - left_w, at.y, left_w, at.h}, ql, cl, blend, -1.0f, false);
+                }
+                const SDL_FPoint qc[4] = {{uv[0].x + shift, uv[0].y}, {uv[1].x + shift, uv[1].y}, {uv[2].x + shift, uv[2].y}, {uv[3].x + shift, uv[3].y}};
+                quad(t, at, qc, cc, blend, -1.0f, false);
+                if (right_w > 0.1f) {
+                    const SDL_FPoint qr[4] = {{uv[1].x + shift, uv[1].y}, {u_right + shift, uv[1].y}, {u_right + shift, uv[2].y}, {uv[2].x + shift, uv[2].y}};
+                    quad(t, {at.x + at.w, at.y, right_w, at.h}, qr, cr, blend, -1.0f, false);
+                }
+            }
+            return;
+        }
+        // Case 2: Non-tiled image: draw the center 4:3 page 1:1 untouched, then seamlessly fill left/right wings.
+        image(path, at, colors, opacity, add, uv, from_disk, held, base_w, widen);
+        if (left_w <= 0.1f && right_w <= 0.1f) return;
+        const bool tall_backdrop = at.h >= 200.0f && img->width >= 128 && img->height >= 128;
+        WideWings& ww = analyze_wide_wings(*img, tall_backdrop);
+        if (ww.mode == WideWings::Mode::Transparent) return;
+        const float v0 = uv ? uv[0].y : 0.0f, v1 = uv ? uv[1].y : 0.0f, v2 = uv ? uv[2].y : 1.0f, v3 = uv ? uv[3].y : 1.0f;
+        const float u0 = uv ? std::clamp(uv[0].x, ww.u_left, ww.u_right) : ww.u_left;
+        const float u1 = uv ? std::clamp(uv[1].x, ww.u_left, ww.u_right) : ww.u_right;
+        SDL_FColor cl[4], cr[4];
+        if (corners) {
+            make_cols({colors[0], colors[0], colors[3], colors[3]}, cl);
+            make_cols({colors[1], colors[1], colors[2], colors[2]}, cr);
+        } else {
+            make_cols(colors, cl);
+            make_cols(colors, cr);
+        }
+        if (ww.mode == WideWings::Mode::TiledEdge && !uv && ww.left_tex && ww.right_tex && img->width > 0 && at.w > 1.0f) {
+            const float px_per_page = float(img->width) / at.w;
+            if (left_w > 0.1f && ww.tile_left_w > 0) {
+                SDL_SetTextureColorMod(ww.left_tex, 255, 255, 255), SDL_SetTextureAlphaMod(ww.left_tex, 255);
+                const float frac = std::clamp((left_w * px_per_page) / ww.tile_left_w, 0.01f, 1.0f);
+                const SDL_FPoint ql[4] = {{1.0f - frac, v0}, {1.0f, v0}, {1.0f, v3}, {1.0f - frac, v3}};
+                quad(ww.left_tex, {at.x - left_w, at.y, left_w, at.h}, ql, cl, blend, -1.0f, false);
+            }
+            if (right_w > 0.1f && ww.tile_right_w > 0) {
+                SDL_SetTextureColorMod(ww.right_tex, 255, 255, 255), SDL_SetTextureAlphaMod(ww.right_tex, 255);
+                const float frac = std::clamp((right_w * px_per_page) / ww.tile_right_w, 0.01f, 1.0f);
+                const SDL_FPoint qr[4] = {{0.0f, v1}, {frac, v1}, {frac, v2}, {0.0f, v2}};
+                quad(ww.right_tex, {at.x + at.w, at.y, right_w, at.h}, qr, cr, blend, -1.0f, false);
+            }
+        } else if (ww.mode == WideWings::Mode::BlurredWings && !uv && ww.left_tex && ww.right_tex) {
+            SDL_SetTextureColorMod(ww.left_tex, 255, 255, 255), SDL_SetTextureAlphaMod(ww.left_tex, 255);
+            SDL_SetTextureColorMod(ww.right_tex, 255, 255, 255), SDL_SetTextureAlphaMod(ww.right_tex, 255);
+            const SDL_FPoint ql[4] = {{0, v0}, {1, v0}, {1, v3}, {0, v3}};
+            const SDL_FPoint qr[4] = {{0, v1}, {1, v1}, {1, v2}, {0, v2}};
+            if (left_w > 0.1f) quad(ww.left_tex, {at.x - left_w, at.y, left_w, at.h}, ql, cl, blend, -1.0f, false);
+            if (right_w > 0.1f) quad(ww.right_tex, {at.x + at.w, at.y, right_w, at.h}, qr, cr, blend, -1.0f, false);
+        } else {
+            SDL_SetTextureColorMod(t, 255, 255, 255), SDL_SetTextureAlphaMod(t, 255);
+            const SDL_FPoint ql[4] = {{u0, v0}, {u0, v0}, {u0, v3}, {u0, v3}};
+            const SDL_FPoint qr[4] = {{u1, v1}, {u1, v1}, {u1, v2}, {u1, v2}};
+            if (left_w > 0.1f) quad(t, {at.x - left_w, at.y, left_w, at.h}, ql, cl, blend, -1.0f, false);
+            if (right_w > 0.1f) quad(t, {at.x + at.w, at.y, right_w, at.h}, qr, cr, blend, -1.0f, false);
+        }
     }
     // A picture of the page's packs; a mod car's stands in by its body car's, a mod maker's is its own (mod_car_pictures.h).
     const gt3r::Tex1::Image* pack_image(const std::string& path) {
@@ -943,7 +1325,7 @@ private:
     }
 
     // A face is drawn in its parent's state, any other widget in its own (0x231508), shown by its condition (0x265DC8).
-    void widget(const LiveWidget& live, const Rect& parent, float opacity, const Rect& clip, int parent_state, bool on_plate = false) {
+    void widget(const LiveWidget& live, const Rect& parent, float opacity, const Rect& clip, int parent_state, bool on_plate = false, bool wide_map = false) {
         const Widget& w = live.data;
         const int state = menu::drawn_state(live, parent_state) | forced_;
         if (w.has("visible") && w.number("visible") == 0) return;
@@ -979,14 +1361,32 @@ private:
         }
         const bool add = w.number("blend") != 0;
         if (t == "ColorFace") {
-            if (beside > 0 && m_.identity() && w.number("round") == 0 && at.x <= 0.5f && at.x + at.w >= 639.5f && clip.x <= 0 && clip.x + clip.w >= 640) {
+            const bool can_wide_col = beside > 0 && axis_aligned_full() && w.number("round") == 0;
+            const bool full_span = can_wide_col && at.x <= 1.5f && at.x + at.w >= 638.5f && clip.x <= 1.5f && clip.x + clip.w >= 638.5f;
+            const bool side_left = !full_span && wide_on() && can_wide_col && at.x <= 1.5f && clip.x <= 1.5f &&
+                                   (at.h >= 200.0f || (live.name == "bg" && at.y < 80.0f && at.w >= 200.0f));
+            const bool side_right = !full_span && wide_on() && can_wide_col && at.x + at.w >= 638.5f && clip.x + clip.w >= 638.5f && at.h >= 200.0f;
+            if (full_span) {
                 // (Over a picture wider than the page: on to the screen's edges in the colors it has at its own.)
                 set_clip({-beside, clip.y, 640 + 2 * beside, clip.h});
                 if (colors.size() < 4) fill({-beside, at.y, 640 + 2 * beside, at.h}, colors, face, add);
                 else {
                     fill(at, colors, face, add);
-                    fill({-beside, at.y, at.x + beside, at.h}, {colors[0], colors[0], colors[3], colors[3]}, face, add);
-                    fill({at.x + at.w, at.y, 640 + beside - at.x - at.w, at.h}, {colors[1], colors[1], colors[2], colors[2]}, face, add);
+                    const float lw = std::max(0.0f, at.x + beside), rw = std::max(0.0f, 640 + beside - at.x - at.w);
+                    if (lw > 0.1f) fill({-beside, at.y, lw, at.h}, {colors[0], colors[0], colors[3], colors[3]}, face, add);
+                    if (rw > 0.1f) fill({at.x + at.w, at.y, rw, at.h}, {colors[1], colors[1], colors[2], colors[2]}, face, add);
+                }
+                set_clip(clip);
+            } else if (side_left || side_right) {
+                set_clip({side_left ? -beside : clip.x, clip.y, (side_right ? 640 + beside : clip.x + clip.w) - (side_left ? -beside : clip.x), clip.h});
+                fill(at, colors, face, add);
+                if (side_left) {
+                    const float lw = std::max(0.0f, at.x + beside);
+                    if (lw > 0.1f) fill({-beside, at.y, lw, at.h}, colors.size() >= 4 ? std::vector<Rgba>{colors[0], colors[0], colors[3], colors[3]} : colors, face, add);
+                }
+                if (side_right) {
+                    const float rw = std::max(0.0f, 640 + beside - at.x - at.w);
+                    if (rw > 0.1f) fill({at.x + at.w, at.y, rw, at.h}, colors.size() >= 4 ? std::vector<Rgba>{colors[1], colors[1], colors[2], colors[2]} : colors, face, add);
                 }
                 set_clip(clip);
             } else fill(at, colors, face, add, w.number("round"));
@@ -1006,17 +1406,30 @@ private:
                 const auto& held = live.runtime->game().chunk_pictures;
                 if (const auto it = held.find(w.text("image_chunk")); it != held.end()) chunk = &it->second;
             }
-            if (beside > 0 && t == "ImageFace" && m_.identity() && !add && at.x <= 0.5f && at.x + at.w >= 639.5f && at.y <= 0.5f && at.y + at.h >= 447.5f &&
-                clip.x <= 0 && clip.x + clip.w >= 640) {
-                // (A picture over the whole page, a whole-screen page's (the prize page's `bg`): over a picture wider than the
-                // page the sides are black, as beside the menus' own pages, not what is under the page.)
-                set_clip({-beside, clip.y, 640 + 2 * beside, clip.h});
-                const std::vector<Rgba> black{Rgba{0, 0, 0, 255}};
-                fill({-beside, at.y, beside, at.h}, black, face, false);
-                fill({640, at.y, beside, at.h}, black, face, false);
+            const bool is_bg_name = live.name == "bg" || live.name == "bg0" || live.name == "bg1" || live.name == "bg2";
+            const bool full_img = wide_on() && t == "ImageFace" && axis_aligned_full() && at.x <= 1.5f && at.x + at.w >= 638.5f && clip.x <= 1.5f && clip.x + clip.w >= 638.5f;
+            const bool edge_img_l = !full_img && wide_on() && t == "ImageFace" && axis_aligned_full() && is_bg_name && at.h >= 200.0f && at.x <= 1.5f && clip.x <= 1.5f;
+            const bool edge_img_r = !full_img && wide_on() && t == "ImageFace" && axis_aligned_full() && is_bg_name && at.h >= 200.0f && at.x + at.w >= 638.5f && clip.x + clip.w >= 638.5f;
+            if (full_img || edge_img_l || edge_img_r) {
+                const bool ex_l = full_img || edge_img_l, ex_r = full_img || edge_img_r;
+                const float cx0 = ex_l ? -beside : clip.x;
+                const float cx1 = ex_r ? 640.0f + beside : clip.x + clip.w;
+                set_clip({cx0, clip.y, cx1 - cx0, clip.h});
+                wide_image(w.text("image_path"), at, colors, face, add, has_uv ? uv : nullptr, w.number("from_disk") != 0, chunk, base_at.w, !on_plate, ex_l, ex_r);
                 set_clip(clip);
+            } else {
+                if (beside > 0 && !wide_backdrop && t == "ImageFace" && m_.identity() && !add && at.x <= 0.5f && at.x + at.w >= 639.5f && at.y <= 0.5f && at.y + at.h >= 447.5f &&
+                    clip.x <= 0 && clip.x + clip.w >= 640) {
+                    // (A picture over the whole page, a whole-screen page's (the prize page's `bg`): over a picture wider than the
+                    // page the sides are black, as beside the menus' own pages, not what is under the page.)
+                    set_clip({-beside, clip.y, 640 + 2 * beside, clip.h});
+                    const std::vector<Rgba> black{Rgba{0, 0, 0, 255}};
+                    fill({-beside, at.y, beside, at.h}, black, face, false);
+                    fill({640, at.y, beside, at.h}, black, face, false);
+                    set_clip(clip);
+                }
+                image(w.text("image_path"), at, colors, face, add, has_uv ? uv : nullptr, w.number("from_disk") != 0, chunk, base_at.w, !on_plate);
             }
-            image(w.text("image_path"), at, colors, face, add, has_uv ? uv : nullptr, w.number("from_disk") != 0, chunk, base_at.w, !on_plate);
         }
         else if (t == "FrameImageFace") frame(w, at, colors, face, add);
         else if (t == "ToolTipFace" && w.number("detached") == 0 && w.text("value").empty() && w.text("text").empty() && !w.has("key")) {
@@ -1051,15 +1464,38 @@ private:
                 set_clip(clip);
             }
         }
-        else if (draw_live) draw_live(live, project_, page_, at, to_screen(bounds(at)), face);
+        else if (draw_live) {
+            const bool wide_3d = wide_on() && (live.is("CarFace") || live.is("ModelFace")) && clip.x <= 1.5f && clip.x + clip.w >= 638.5f;
+            const bool wide_movie = wide_on() && live.is("MovieFace") && axis_aligned_full() &&
+                                    at.x <= 1.5f && at.x + at.w >= 638.5f && at.y <= 1.5f && at.y + at.h >= 380.0f &&
+                                    w.number("repeat", 1) != 0 && clip.x <= 1.5f && clip.x + clip.w >= 638.5f;
+            if (wide_3d || wide_movie) set_clip({-beside, clip.y, 640 + 2 * beside, clip.h});
+            draw_live(live, project_, page_, at, to_screen(bounds(at)), face);
+            if (wide_3d || wide_movie) set_clip(clip);
+        }
 
         Rect inner = clip;
         const bool clips = w.has("clip") ? w.number("clip") != 0 : menu::clips_by_default(t);
-        if (clips) {
-            inner = menu::cut(clip, bounds(at));
+        const Rect b = bounds(at);
+        const bool start_wide_map = wide_on() && axis_aligned_full() && (t == "ScrollWindow" || t == "PhotoMapWindow") &&
+                                    b.x <= 0.5f && b.x + b.w >= 639.5f && b.y <= 0.5f && b.y + b.h >= 380.0f &&
+                                    clip.x <= 0.5f && clip.x + clip.w >= 639.5f;
+        const bool keep_wide_map = wide_map && wide_on() && live.name == "clip" && b.x <= 0.5f && b.x + b.w >= 639.5f;
+        bool clip_changed = false;
+        if (start_wide_map || keep_wide_map) {
+            const float y0 = std::max(clip.y, b.y);
+            const float y1 = std::min(clip.y + clip.h, b.y + b.h);
+            inner = {-beside, y0, 640 + 2 * beside, std::max(y1 - y0, 0.0f)};
             if (inner.w <= 0 || inner.h <= 0) return;
             set_clip(inner);
+            clip_changed = true;
+        } else if (clips) {
+            inner = menu::cut(clip, b);
+            if (inner.w <= 0 || inner.h <= 0) return;
+            set_clip(inner);
+            clip_changed = true;
         }
+        const bool child_wide_map = start_wide_map;
         const bool open_menu = t == "OptionMenu" && w.number("is_popuped") != 0;
         // A texture pack's plate (a picture that fills its box, not drawn wider): the pictures over it are drawn to match it, the
         // A-spec and B-spec over an event ticket's. Not the whole page's background.
@@ -1077,9 +1513,9 @@ private:
                 if (const std::string path = c->data.text("image_path"); !path.empty() && c->data.number("from_disk") == 0 && r.w < 640)
                     if (const menu::PicturePlace* place = project_->place(project_->image(page_, path)); place && !place->narrow) plate = r;
             }
-            widget(*c, at, opacity, inner, state, over);
+            widget(*c, at, opacity, inner, state, over, child_wide_map);
         }
-        if (clips) set_clip(clip);
+        if (clip_changed) set_clip(clip);
     }
 
     struct Over {
@@ -1116,6 +1552,7 @@ private:
         u64 used = 0; // the menus' picture it was last drawn in
     };
     std::map<u64, Cached> textures_; // by image_key; one not drawn for ten seconds is let go
+    std::map<u64, WideWings> wide_wings_; // cached widescreen wing analysis / ambient blur textures
     std::map<std::pair<const gt3r::text::LatinFont*, int>, SDL_Texture*> atlases_;
     std::map<std::string, std::optional<menu::KanjiFont>> kanji_fonts_; // by language
     const menu::KanjiFont* kanji_ = nullptr;                           // the drawn project's

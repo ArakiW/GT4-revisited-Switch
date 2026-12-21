@@ -405,8 +405,21 @@ private:
             photos->picture = [this]() { return runtime_ ? runtime_->photo_picture.get() : nullptr; };
             slides->card_list = [this]() { return runtime_ ? menu::slide_folders(*runtime_) : std::vector<std::string>{}; };
             slides->card_photo = [this](const std::string& folder) { return runtime_ ? menu::slide_photo(*runtime_, folder) : std::nullopt; };
-            drawer->draw_live = [movies, cars, models, slides, photos](const LiveWidget& face, menu::Project* project, const std::string& page, const Rect& at, const SDL_FRect& dst, float opacity) {
-                if (face.is("MovieFace")) movies->draw(face, dst, opacity);
+            drawer->draw_live = [drawer, movies, cars, models, slides, photos](const LiveWidget& face, menu::Project* project, const std::string& page, const Rect& at, const SDL_FRect& dst, float opacity) {
+                if (face.is("MovieFace")) {
+                    SDL_FRect mdst = dst;
+                    const bool film = movies->expand_alpha && movies->expand_alpha();
+                    if (!film && drawer->wide_backdrop && drawer->beside > 0.5f &&
+                        at.x <= 1.5f && at.x + at.w >= 638.5f && at.y <= 1.5f && at.y + at.h >= 380.0f &&
+                        face.data.number("repeat", 1) != 0) {
+                        // Full-screen looping menu background video (Title Ford GT, Course previews, Category): uniform
+                        // aspect-fill ("cover") across the 16:9 viewport with zero stretching and zero black bars.
+                        const float k = (640.0f + 2.0f * drawer->beside) / 640.0f;
+                        const float cx = dst.x + dst.w * 0.5f, cy = dst.y + dst.h * 0.5f;
+                        mdst = {cx - dst.w * k * 0.5f, cy - dst.h * k * 0.5f, dst.w * k, dst.h * k};
+                    }
+                    movies->draw(face, mdst, opacity);
+                }
                 else if (face.is("CarFace")) cars->draw(face, project, page, at, dst, opacity);
                 else if (face.is("ModelFace")) models->draw(face, project, page, at, dst, opacity);
                 else if (face.is("SlideShowFace")) slides->draw(face, at, dst, opacity);
@@ -859,14 +872,20 @@ private:
                 slides_->set_options(option("album_slide_play_time", 8), option("album_slide_transition_time", 4), option("album_slide_effect", 1) != 0);
                 slides_->begin_frame(runtime_->frame());
             }
+            const bool wide_menu = app_->video().menu_aspect == settings::MenuAspect::Wide && x > 0.5f;
+            const float wide_b = wide_menu && scale > 0 ? x / scale : 0.0f;
+            const float full_w = 640.0f + 2.0f * wide_b;
+            const float full_x = x - wide_b * scale;
             const menu::TransitionPicture tp = menu::transition_picture(runtime_->vm().attribute(runtime_->context(), "transition"));
-            if (cars_) cars_->set_still(tp.trail), cars_->set_page_scale(tp.page_scale); // (a cross transition running: the cars fade in once their page is in)
-            if (models_) models_->set_page_scale(tp.page_scale);
+            if (cars_) cars_->set_still(tp.trail), cars_->set_page_scale(tp.page_scale), cars_->set_beside(wide_b); // (a cross transition running: the cars fade in once their page is in)
+            if (models_) models_->set_page_scale(tp.page_scale), models_->set_beside(wide_b);
             // A cross transition coming in: the pages grown about the screen's middle.
             Affine grown;
             grown.a = grown.d = tp.page_scale, grown.e = 320 * (1 - tp.page_scale), grown.f = 240 * (1 - tp.page_scale);
             live_drawer_->menu_frame = runtime_->frame();
             live_drawer_->tip_hold = (runtime_->pad().buttons & menu::Runtime::Pad::kL3) != 0;
+            live_drawer_->beside = wide_b;
+            live_drawer_->wide_backdrop = wide_menu;
             // A transition that shows an earlier picture (blocks, a trail), the capture loading page and a car fading in (its
             // face reads what is behind it: MenuCars::draw) need the pages as a picture: then they are drawn into one of their
             // own, in the screen's pixels.
@@ -874,10 +893,11 @@ private:
             SDL_Renderer* r = app_->renderer();
             SDL_FRect shown{};
             const float pixels = SDL_GetRenderLogicalPresentationRect(r, &shown) && shown.w > 0 ? shown.w / float(Ui::kWidth) : 1.0f;
-            const int tw = std::max(1, int(640 * scale * pixels + 0.5f)), th = std::max(1, int(480 * scale * pixels + 0.5f));
+            const int tw = std::max(1, int(full_w * scale * pixels + 0.5f)), th = std::max(1, int(480 * scale * pixels + 0.5f));
             const bool own = (hold || tp.trail || tp.blocks || (cars_ && cars_->fading())) && page_target(page_picture_, tw, th);
             SDL_Texture* before = SDL_GetRenderTarget(r);
-            const float ox = own ? 0 : x, ps = own ? float(tw) / 640 : scale;
+            const float ps = own ? float(th) / 480.0f : scale;
+            const float ox = own ? wide_b * ps : x;
             if (own) {
                 SDL_SetRenderTarget(r, page_picture_);
                 SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
@@ -887,7 +907,7 @@ private:
             // Going out and waiting (a cross transition's frozen phase) the pages are not drawn: the last picture trails
             // alone (draw_trail). The first picture of it is the pages as they stand.
             const bool frozen = own && tp.frozen && trail_;
-            build_next_page(tw, th, grown, own && tp.frozen, tp.trail && !tp.frozen && tp.page_opacity == 0);
+            build_next_page(tw, th, grown, own && tp.frozen, tp.trail && !tp.frozen && tp.page_opacity == 0, wide_b);
             boxes_.clear(), live_drawer_->boxes = &boxes_, page_x_ = x, page_scale_ = scale; // (what the pointer is over)
             if (!frozen)
                 for (const auto& page : runtime_->open_pages())
@@ -903,16 +923,16 @@ private:
             const bool cursor_trails = cursor && own && tp.trail;
             if (own) {
                 draw_trail(tp, ps, frozen);
-                if (cursor_trails) draw_cursor(0, ps);
+                if (cursor_trails) draw_cursor(ox, ps);
                 SDL_SetRenderTarget(r, before);
-                const SDL_FRect dst{x, 0, 640 * scale, 480 * scale};
+                const SDL_FRect dst{full_x, 0, full_w * scale, 480 * scale};
                 SDL_SetTextureBlendMode(page_picture_, SDL_BLENDMODE_NONE);
                 SDL_SetTextureAlphaMod(page_picture_, 255);
                 SDL_RenderTexture(r, page_picture_, nullptr, &dst);
                 if (hold) loading_->keep(page_picture_);
             }
             if (cursor && !cursor_trails) draw_cursor(x, scale);
-            draw_blocks(tp, x, scale);
+            draw_blocks(tp, full_x, full_w * scale, 480 * scale);
             if (tp.trail && own) std::swap(page_picture_, trail_);
             else if (trail_) SDL_DestroyTexture(trail_), trail_ = nullptr;
             if (!own && page_picture_ && !(cars_ && cars_->has_faces())) SDL_DestroyTexture(page_picture_), page_picture_ = nullptr; // (kept for the next car's fade: MenuCars::has_faces)
@@ -932,8 +952,8 @@ private:
                     timed_ = 0, draw_ms_ = frame_ms_ = frame_max_ = 0, last_frame_ = 0, uneven_ = 0;
                 }
             }
-            if (const float cover = runtime_->fade_cover(); cover > 0) ui.fill(x, 0, 640 * scale, 480 * scale, Color{0, 0, 0, u8(std::clamp(cover, 0.0f, 1.0f) * 255.0f)});
-            if (loading_) loading_->draw(x, scale);
+            if (const float cover = runtime_->fade_cover(); cover > 0) ui.fill(full_x, 0, full_w * scale, 480 * scale, Color{0, 0, 0, u8(std::clamp(cover, 0.0f, 1.0f) * 255.0f)});
+            if (loading_) loading_->draw(x, scale, wide_b);
         }
         // What the scripts did, beside the page (the game itself: only what stopped them).
         const std::deque<std::string>& log = runtime_->log();
@@ -1249,8 +1269,8 @@ private:
     }
 
     // A block transition: the screen held when it started, in blocks that fade by their timers
-    // (32 x 24 of 20 x 20 page pixels).
-    void draw_blocks(const menu::TransitionPicture& tp, float x, float scale) {
+    // (32 x 24 of 20 x 20 page pixels, scaled across the full menu viewport in widescreen).
+    void draw_blocks(const menu::TransitionPicture& tp, float full_x, float full_w, float full_h) {
         if (!tp.blocks) {
             if (held_) SDL_DestroyTexture(held_), held_ = nullptr;
             return;
@@ -1267,13 +1287,14 @@ private:
         float tw = 1, th = 1;
         SDL_GetTextureSize(held_, &tw, &th);
         SDL_SetTextureBlendMode(held_, SDL_BLENDMODE_BLEND);
+        const float bw = full_w / 32.0f, bh = full_h / 24.0f;
         for (int row = 0; row < 24; ++row)
             for (int col = 0; col < 32; ++col) {
                 const float timer = (*tp.blocks)[size_t(row * 32 + col)];
                 if (timer <= 0) continue;
                 SDL_SetTextureAlphaMod(held_, u8(std::min(timer, 1.0f) * 255));
                 const SDL_FRect src{tw * float(col) / 32, th * float(row) / 24, tw / 32, th / 24};
-                const SDL_FRect dst{x + float(col) * 20 * scale, float(row) * 20 * scale, 20 * scale, 20 * scale};
+                const SDL_FRect dst{full_x + float(col) * bw, float(row) * bh, bw, bh};
                 SDL_RenderTexture(r, held_, &src, &dst);
             }
     }
@@ -1318,7 +1339,7 @@ private:
     // pictures and movies are read under the cover rather than while it comes in; until then the runtime holds the
     // transition (menu::Runtime::transition_ready). `frozen`: a cross transition's frozen picture is on the screen;
     // `covered_in`: one started covered (panIn), whose page is the one open already.
-    void build_next_page(int tw, int th, const Affine& grown, bool frozen, bool covered_in) {
+    void build_next_page(int tw, int th, const Affine& grown, bool frozen, bool covered_in, float wide_b) {
         const int phase = menu::transition_phase(runtime_->vm().attribute(runtime_->context(), "transition"));
         drawn_frame_ = runtime_->frame();
         std::vector<const LiveWidget*> pages;
@@ -1340,8 +1361,9 @@ private:
         SDL_Renderer* r = app_->renderer();
         SDL_Texture* before = SDL_GetRenderTarget(r);
         SDL_SetRenderTarget(r, built_);
+        const float ps = float(th) / 480.0f;
         for (const auto& page : runtime_->open_pages())
-            if (menu::Project* project = runtime_->project_of(*page)) live_drawer_->draw(*project, *page, 0, 0, float(tw) / 640, 0, grown, 1);
+            if (menu::Project* project = runtime_->project_of(*page)) live_drawer_->draw(*project, *page, wide_b * ps, 0, ps, 0, grown, 1);
         SDL_SetRenderTarget(r, before);
         gate_built_ = true;
     }
@@ -1490,7 +1512,7 @@ namespace {
 
 class RuntimePainter : public MenuPainter {
 public:
-    explicit RuntimePainter(App& app) : drawer_(app), cars_(app), models_(app), photos_(app) {
+    explicit RuntimePainter(App& app) : app_(app), drawer_(app), cars_(app), models_(app), photos_(app) {
         drawer_.draw_live = [this](const LiveWidget& face, menu::Project* project, const std::string& page, const Rect& at, const SDL_FRect& dst, float opacity) {
             if (face.is("CarFace")) cars_.draw(face, project, page, at, dst, opacity);
             else if (face.is("ModelFace")) models_.draw(face, project, page, at, dst, opacity);
@@ -1516,7 +1538,12 @@ public:
         grown.a = grown.d = tp.page_scale, grown.e = 320 * (1 - tp.page_scale), grown.f = 240 * (1 - tp.page_scale);
         drawer_.menu_frame = rt.frame();
         drawer_.tip_hold = (rt.pad().buttons & menu::Runtime::Pad::kL3) != 0;
-        drawer_.beside = scale > 0 ? x / scale : 0;
+        const bool wide_menu = app_.video().menu_aspect == settings::MenuAspect::Wide && x > 0.5f;
+        const float beside = scale > 0 ? x / scale : 0;
+        drawer_.beside = beside;
+        drawer_.wide_backdrop = wide_menu;
+        cars_.set_beside(wide_menu ? beside : 0);
+        models_.set_beside(wide_menu ? beside : 0);
         cars_.begin_frame(rt.frame(), rt.motion_frame()), models_.begin_frame();
         boxes_.clear(), drawer_.boxes = &boxes_, x_ = x, scale_ = scale; // (what the pointer is over)
         for (const auto& page : rt.open_pages())
@@ -1534,6 +1561,7 @@ public:
     }
 
 private:
+    App& app_;
     PageDrawer drawer_;
     std::vector<menu::DrawnBox> boxes_; // the pages' widgets as last drawn, and where
     menu::PointerDrag drag_;

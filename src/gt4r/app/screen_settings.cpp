@@ -291,6 +291,13 @@ private:
             const size_t at = v.aspect == Aspect::Wide ? 1 : v.aspect == Aspect::Classic ? 2 : 0;
             rows_.choice(tr("Aspect ratio", "画面比例", "畫面比例", "アスペクト比"),
                          {tr("Fill the screen", "铺满屏幕", "填滿螢幕", "画面に合わせる"), "16:9", "4:3"}, at, [set](size_t i) { set([&](auto& n) { n.aspect = kShapes[std::min<size_t>(i, 2)]; }); });
+            PageRow& mr = rows_.choice(tr("Menu aspect", "菜单画面比例", "選單畫面比例", "メニュー画面比率"),
+                                       {tr("16:9 Widescreen", "16:9 宽屏（推荐）", "16:9 寬螢幕（推薦）", "16:9 ワイド（推奨）"),
+                                        tr("4:3 Classic", "4:3 原版", "4:3 原版", "4:3 クラシック")},
+                                       v.menu_aspect == settings::MenuAspect::Classic ? 1 : 0,
+                                       [set](size_t i) { set([&](auto& n) { n.menu_aspect = i == 1 ? settings::MenuAspect::Classic : settings::MenuAspect::Wide; }); });
+            if (v.menu_aspect == settings::MenuAspect::Wide && v.aspect == Aspect::Classic)
+                mr.tag = tr("4:3 when aspect is 4:3", "画面比例为 4:3 时保持 4:3", "畫面比例為 4:3 時保持 4:3", "画面比率4:3時は4:3");
             // (Side by side needs a picture of 16:9 or wider: at 4:3 the halves are one above the other.)
             PageRow& r = rows_.choice(tr("Two-player split", "双人分屏", "雙人分割畫面", "2P画面分割"),
                                       {tr("Top and bottom", "上下分屏", "上下分割", "上下分割"), tr("Side by side", "左右分屏", "左右分割", "左右分割")}, v.split_side_by_side,

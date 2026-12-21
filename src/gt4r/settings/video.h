@@ -6,6 +6,7 @@
 //   [video]
 //   fullscreen = off         ; on | off (F11 changes it too)
 //   aspect = fill            ; fill | 16:9 | 4:3 (a config without it, or with another word: fill)
+//   menu_aspect = wide       ; wide (16:9 widescreen backdrop + true-16:9 3D stage + centered unstretched UI) | classic (4:3)
 //   stretch_images_to_16_9 = auto ; auto (on while an enabled mod has pictures squeezed for it) | on | off: a mod's pictures
 //                            ; drawn narrow for a TV that stretches the console's picture to 16:9, each drawn 4/3 wider
 //   split_screen = stacked   ; stacked | side_by_side: a two-player race's halves (side by side needs a picture of 16:9 or wider)
@@ -63,6 +64,9 @@ class IniDocument;
 namespace gt4r::settings {
 
 enum class Gpu { Automatic, Gles, GlesDriver, Off };
+// Menu presentation on widescreen displays: Wide extends backdrops, maps and 3D showroom stages across 16:9 while keeping 2D UI
+// centered and unstretched; Classic draws the original 4:3 pages with black sidebars.
+enum class MenuAspect { Wide, Classic };
 // Stretch images to 16:9: Automatic while an enabled mod has pictures squeezed for a 16:9 TV (squeezed_for_16_9).
 enum class Stretch { Automatic, On, Off };
 // The race cars' models: the game's choice by their size on screen, more than that while the frame rate holds, or every car's
@@ -165,6 +169,7 @@ struct Video {
 #endif
     float gamma = 1.0f;
     gt3r::platform::Aspect aspect = gt3r::platform::Aspect::Fill; // (16:9 and 4:3 are the player's choices)
+    MenuAspect menu_aspect = MenuAspect::Wide;
     // A two-player race's halves: one above the other, or side by side (a picture narrower than 16:9: above each other all the same).
     bool split_side_by_side = false;
     Gpu gpu = Gpu::Automatic;

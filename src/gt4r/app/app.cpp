@@ -1620,13 +1620,16 @@ void App::draw_parting() {
         SDL_DestroyTexture(parting_), parting_ = nullptr;
         return;
     }
-    const float scale = float(Ui::kHeight) / 480.0f, x = (ui_->width() - 640 * scale) / 2;
+    const float scale = float(Ui::kHeight) / 480.0f;
+    const float ph = 480 * scale;
+    const float pw = parting_->h > 0 ? ph * float(parting_->w) / float(parting_->h) : 640 * scale;
+    const float x = (ui_->width() - pw) / 2;
     const float a = std::clamp(parting_left_ / parting_seconds_, 0.0f, 1.0f);
-    const SDL_FRect whole{x, 0, 640 * scale, 480 * scale};
+    const SDL_FRect whole{x, 0, pw, ph};
     // The menus' 4:3 page had black beside it: a wider screen's sides (16:9, filled) fade the same way, the race's picture
     // behind them not seen before the page's.
-    if (x > 0) {
-        const SDL_FRect sides[2] = {{0, 0, x, 480 * scale}, {x + 640 * scale, 0, ui_->width() - (x + 640 * scale), 480 * scale}};
+    if (x > 0.5f) {
+        const SDL_FRect sides[2] = {{0, 0, x, ph}, {x + pw, 0, ui_->width() - (x + pw), ph}};
         SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
         SDL_SetRenderDrawColor(renderer_, 0, 0, 0, u8(a * 255));
         SDL_RenderFillRects(renderer_, sides, 2);

@@ -38,9 +38,27 @@
   5. Race HUD Style: Switch anytime under Settings -> Views & Replays -> Race
      HUD style between "Full gauges" (classic GT4 analog dials, now working on
      Spec II!) and "Minimal bar" (clean 1-line readout, applies live mid-race).
+  6. Menu Aspect: Defaults to "16:9 Widescreen" (widescreen backdrops, native
+     16:9 GT World Map & 3D car showrooms with centered unstretched 2D UI across
+     all 3 discs); switch back anytime under Settings -> Display -> Menu aspect.
 
 ----------------------------------------------------------------
-[Highlights in v0.2.2-switch-r2]
+[Highlights in v0.2.2-switch-r3]
+  - 16:9 Widescreen Menu Backdrops, World Map & True-16:9 3D Car Stages (r3):
+    * Eliminates 4:3 black sidebars across GT4 Spec II, Retail GT4 CN, and GT4
+      Prologue menus while keeping all 2D buttons, labels, logos, dialogs, and
+      touch/pointer hitboxes 100% centered and unstretched.
+    * True-16:9 3D showroom stages (Arcade, Dealership, Prize cars) with widened
+      asymmetric camera frustums, reflections, and shadows — zero distortion.
+    * Native 16:9 GT Mode World Map & Photo Travel Map showing real map scenery
+      all the way to the widescreen edges.
+    * Smart seamless backgrounds: looping background videos (Title Ford GT, Mode
+      Selection, Course Categories, Track Previews) aspect-fill 16:9 edge-to-edge;
+      checkerboard menus (Language Select, Options) auto-tile seamlessly; side
+      panels (Maker Grid), gradients (Used Car), and hero photos (Dealership,
+      Prologue) smoothly extend or softly feather into ambient wings.
+    * Live 4-language toggle in Settings -> Display -> Menu aspect (16:9
+      Widescreen default / 4:3 Classic).
   - Switch Camera Drift Fix + Latest Upstream v0.2.2 + 100% 4-Language UI (r2):
     * Fixed Switch race camera drifting/snapping right when steering slightly
       downward or using the right stick for throttle/brake: removed RY=pad.lefty

@@ -125,6 +125,25 @@ TEST(settings_stretch_images_to_16_9) {
     CHECK(Video::load(gt3r::IniDocument::parse("[video]\nstretch_images_to_16_9 = off\n")).stretch_16_9 == Stretch::Off);
 }
 
+// Menu aspect: Wide (16:9 widescreen backdrop + true-16:9 3D stage) by default, or Classic (4:3).
+TEST(settings_menu_aspect) {
+    CHECK(Video{}.menu_aspect == MenuAspect::Wide);
+    CHECK(Video::load(gt3r::IniDocument::parse("[video]\nmenu_aspect = classic\n")).menu_aspect == MenuAspect::Classic);
+    CHECK(Video::load(gt3r::IniDocument::parse("[video]\nmenu_aspect = 4:3\n")).menu_aspect == MenuAspect::Classic);
+    CHECK(Video::load(gt3r::IniDocument::parse("[video]\nmenu_aspect = wide\n")).menu_aspect == MenuAspect::Wide);
+    CHECK(Video::load(gt3r::IniDocument::parse("[video]\nmenu_aspect = 16:9\n")).menu_aspect == MenuAspect::Wide);
+    gt3r::IniDocument ini;
+    Video v;
+    v.menu_aspect = MenuAspect::Classic;
+    v.save(ini);
+    CHECK(ini.get("video", "menu_aspect") == std::optional<std::string>("classic"));
+    CHECK(Video::load(ini).menu_aspect == MenuAspect::Classic);
+    CHECK(describe(v).find("menu_aspect classic") != std::string::npos);
+    Video{}.save(ini);
+    CHECK(ini.get("video", "menu_aspect") == std::optional<std::string>("wide"));
+    CHECK(Video::load(ini) == Video{});
+}
+
 // A mod's pictures squeezed for a 16:9 TV: 4/3 wider in shape than the disc's textures their names give. Twenty or more and a
 // tenth of those sized turn Stretch images to 16:9's automatic on; pictures only made larger do not.
 TEST(settings_mod_squeezed_for_16_9) {
@@ -260,7 +279,7 @@ TEST(settings_video_round_trip) {
     // The log's words for it: config.ini's.
     CHECK_EQ(describe(v), std::string("fullscreen on, vsync off, limit_60fps on, msaa 8, anisotropy 16, texture_compression on, render_scale 1.25, smoke_picture smaller, car_reflection_method triangle, scenery_sort off, menu_car_stage full, weather_effects auto, dynamic_resolution on, "
                                       "menu_models console, texture_packs off, car_detail high, generate_mod_lods on, draw_distance unlimited, showroom_wheels " + std::string(v.showroom_wheels ? "on" : "off") +
-                                      ", aspect 4:3, stretch_images_to_16_9 off, split_screen side_by_side, gamma 1.15, gpu gles, splash on"));
+                                      ", aspect 4:3, menu_aspect wide, stretch_images_to_16_9 off, split_screen side_by_side, gamma 1.15, gpu gles, splash on"));
     // Back to the defaults: the same again (gamma's line goes).
     Video{}.save(ini);
     CHECK(Video::load(ini) == Video{});

@@ -53,6 +53,7 @@ const char* word(DrawDistance d) { return d == DrawDistance::Unlimited ? "unlimi
 const char* word(CarReflections r) { return gt3r::render::car_reflections_word(r); }
 const char* word(SmokePicture s) { return s == SmokePicture::Full ? "full" : s == SmokePicture::Smaller ? "smaller" : "auto"; }
 const char* word(MenuCarStage s) { return s == MenuCarStage::Full ? "full" : s == MenuCarStage::Smaller ? "smaller" : "auto"; }
+const char* word(MenuAspect a) { return a == MenuAspect::Classic ? "classic" : "wide"; }
 } // namespace
 
 bool smaller_smoke(SmokePicture s, bool mobile) { return s == SmokePicture::Smaller || (s == SmokePicture::Automatic && mobile); }
@@ -119,6 +120,10 @@ Video Video::load(const gt3r::IniDocument& c) {
         const std::string t = gt3r::to_lower(gt3r::trim(*a));
         v.aspect = t == "16:9" ? gt3r::platform::Aspect::Wide : t == "4:3" ? gt3r::platform::Aspect::Classic : gt3r::platform::Aspect::Fill;
     }
+    if (const auto a = c.get(kSection, "menu_aspect")) {
+        const std::string t = gt3r::to_lower(gt3r::trim(*a));
+        v.menu_aspect = (t == "classic" || t == "4:3") ? MenuAspect::Classic : MenuAspect::Wide;
+    }
     v.split_side_by_side = gt3r::to_lower(gt3r::trim(c.get(kSection, "split_screen").value_or("stacked"))) == "side_by_side";
     const std::string gpu = gt3r::to_lower(c.get(kSection, "gpu").value_or("auto"));
     v.gpu = gpu == "gles" ? Gpu::Gles : gpu == "gles_driver" ? Gpu::GlesDriver : gpu == "off" || gpu == "0" ? Gpu::Off : Gpu::Automatic;
@@ -162,6 +167,7 @@ void Video::save(gt3r::IniDocument& c) const {
         else c.remove(kSection, "gamma");
     }
     if (aspect != was.aspect) c.set(kSection, "aspect", gt3r::platform::aspect_value(aspect));
+    if (menu_aspect != was.menu_aspect) c.set(kSection, "menu_aspect", word(menu_aspect));
     if (split_side_by_side != was.split_side_by_side) c.set(kSection, "split_screen", split_side_by_side ? "side_by_side" : "stacked");
     if (gpu != was.gpu) c.set(kSection, "gpu", gpu_value(gpu));
 }
@@ -172,11 +178,11 @@ std::string describe(const Video& v) {
     char b[896];
     std::snprintf(b, sizeof b,
                   "fullscreen %s, vsync %s, limit_60fps %s, msaa %d, anisotropy %d, texture_compression %s, render_scale %s, smoke_picture %s, car_reflection_method %s, scenery_sort %s, menu_car_stage %s, weather_effects %s, dynamic_resolution %s, menu_models %s, "
-                  "texture_packs %s, car_detail %s, generate_mod_lods %s, draw_distance %s, showroom_wheels %s, aspect %s, stretch_images_to_16_9 %s, split_screen %s, gamma %s, gpu %s, splash %s",
+                  "texture_packs %s, car_detail %s, generate_mod_lods %s, draw_distance %s, showroom_wheels %s, aspect %s, menu_aspect %s, stretch_images_to_16_9 %s, split_screen %s, gamma %s, gpu %s, splash %s",
                   on(v.fullscreen), on(v.vsync), on(v.limit_60fps), v.msaa.value_or(gt3r::platform::default_msaa(gt3r::platform::is_mobile())), v.anisotropy, on(v.texture_compression), v.render_scale ? two_digits(*v.render_scale).c_str() : "auto", word(v.smoke_picture), word(v.car_reflections), gt3r::render::scenery_sort_word(v.scenery_sort), word(v.menu_car_stage),
                   gt3r::render::weather_effects_word(v.weather_effects),
                   on(v.dynamic_resolution), v.sharp_menu_models ? "screen" : "console", on(v.texture_packs), word(v.car_detail.value_or(CarDetail::Original)), on(v.generate_mod_lods), word(v.draw_distance), on(v.showroom_wheels),
-                  gt3r::platform::aspect_value(v.aspect), stretch, v.split_side_by_side ? "side_by_side" : "stacked", two_digits(v.gamma).c_str(), gpu_value(v.gpu), on(v.splash));
+                  gt3r::platform::aspect_value(v.aspect), word(v.menu_aspect), stretch, v.split_side_by_side ? "side_by_side" : "stacked", two_digits(v.gamma).c_str(), gpu_value(v.gpu), on(v.splash));
     return b;
 }
 
