@@ -1,6 +1,7 @@
 // App's settings: what the Settings page changes, applied to the window, the 3D device, the sound, the discs and the mods.
 
 #include "gt4r/app/app.h"
+#include "gt4r/app/ui_lang.h"
 #include "gt4r/app/game_area.h"
 #include "gt4r/app/picture_shape.h"
 #include "gt4r/race/replay_effects.h"
@@ -461,13 +462,13 @@ std::string App::set_save_dir(const std::string& path, bool* has_its_own) {
     const std::string from = save_dir(), target = to.empty() ? data_dir_ : to;
     if (from == target || gt3r::game::same_save_folder(from, target)) return {};
     // (Android: a folder picked in the system's picker, its tree URI: read and written through its provider, save/host_files.h.)
-    const std::string shown = gt3r::platform::is_document_tree_path(target) ? std::string("the folder chosen") : target;
+    const std::string shown = gt3r::platform::is_document_tree_path(target) ? std::string(tr("the folder chosen", "所选目录", "所選目錄", "選択したフォルダ")) : target;
     host::make_dirs(target);
     // It can be written in: a file made and taken away again.
     {
         const std::string probe = target + ".gt4r-folder-check";
         const u8 byte = 0;
-        if (!host::write(probe, gt3r::ByteSpan(&byte, 1))) return "The folder cannot be written in: " + shown;
+        if (!host::write(probe, gt3r::ByteSpan(&byte, 1))) return std::string(tr("The folder cannot be written in: ", "无法写入该目录：", "無法寫入該目錄：", "フォルダに書き込めません：")) + shown;
         host::remove(probe);
     }
     if (has_its_own) *has_its_own = host::exists(target + "memorycard") || host::exists(target + "games");

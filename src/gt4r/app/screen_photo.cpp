@@ -4,6 +4,7 @@
 
 #include "gt4r/app/app.h"
 #include "gt4r/app/menu_cursor.h"
+#include "gt4r/app/ui_lang.h"
 #include "gt4r/app/menu_page_drawer.h"
 #include "gt4r/app/menu_pointer.h"
 #include "gt4r/app/menu_painter.h"
@@ -154,8 +155,8 @@ public:
     void render(App&, Ui& ui) override {
         ui.fill(0, 0, ui.width(), Ui::kHeight, {0, 0, 0});
         if (!error_.empty()) {
-            ui.text_center(Ui::kHeight / 2 - 10, "The photo shoot could not start: " + error_, colors::kBad);
-            ui.footer("{Cross}: back");
+            ui.text_center(Ui::kHeight / 2 - 10, std::string(tr("The photo shoot could not start: ", "无法启动拍照场景：", "無法啟動拍照場景：", "フォトトラベルを開始できませんでした：")) + error_, colors::kBad);
+            ui.footer(tr("{Cross}: back", "{Cross}: 返回", "{Cross}: 返回", "{Cross}: 戻る"));
             return;
         }
         if (rt_.photo && rt_.photo->rendering) expose(ui);

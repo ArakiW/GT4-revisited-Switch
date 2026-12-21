@@ -4,6 +4,7 @@
 // pad (update), typed keys (key) and clicks on what it drew (click, with the area's id and argument of its HitList).
 
 #include "gt4r/app/app.h"
+#include "gt4r/app/ui_lang.h"
 
 #include <algorithm>
 #include <cctype>
@@ -129,7 +130,10 @@ struct ChoicePopup {
             hits.add({r.x + 8, y - 3, r.w - 20, 17}, kPopupItem, i);
         }
         if (int(items.size()) > kRows) ui.scrollbar({r.x, r.y + 25, r.w - 2, kRows * 17.0f}, float(items.size()) * 17, float(top) * 17);
-        ui.footer("{Up/Down}: select  {Left/Right}: a page  {Cross}: choose  {Triangle}: cancel");
+        ui.footer(tr("{Up/Down}: select  {Left/Right}: a page  {Cross}: choose  {Triangle}: cancel",
+                     "{Up/Down}: 选择  {Left/Right}: 翻页  {Cross}: 确认  {Triangle}: 取消",
+                     "{Up/Down}: 選擇  {Left/Right}: 翻頁  {Cross}: 確認  {Triangle}: 取消",
+                     "{Up/Down}: 選択  {Left/Right}: ページ  {Cross}: 決定  {Triangle}: キャンセル"));
     }
 };
 
@@ -198,13 +202,17 @@ struct NumberPopup {
         const gt3r::UiRect r = popup_panel(ui, hits, 220, 176, title);
         ui.fill_round(r.x + 12, r.y + 26, r.w - 24, 20, 3, colors::kPanel);
         ui.text_right(r.x + r.w - 20, r.y + 32, text(value()), fits() ? digits.empty() ? colors::kDim : colors::kText : colors::kBad);
-        ui.text(r.x + 12, r.y + 52, text(lo) + " to " + text(hi), colors::kDim);
+        ui.text(r.x + 12, r.y + 52, text(lo) + tr(" to ", " 至 ", " 至 ", " ～ ") + text(hi), colors::kDim);
         for (int i = 0; i < 12; ++i) {
             const gt3r::UiRect b{r.x + 12 + float(i % 3) * 66, r.y + 68 + float(i / 3) * 25, 62, 21};
-            ui.button(b, kKeys[i], i == focus, false, i == 11);
+            const char* label = i == 9 ? tr("Delete", "退格", "退格", "削除") : i == 11 ? tr("OK", "确定", "確定", "決定") : kKeys[i];
+            ui.button(b, label, i == focus, false, i == 11);
             hits.add(b, kPopupKey, i);
         }
-        ui.footer("{Cross}: press  {Square}: delete  {Start}: OK  {Triangle}: cancel");
+        ui.footer(tr("{Cross}: press  {Square}: delete  {Start}: OK  {Triangle}: cancel",
+                     "{Cross}: 输入  {Square}: 退格  {Start}: 确定  {Triangle}: 取消",
+                     "{Cross}: 輸入  {Square}: 退格  {Start}: 確定  {Triangle}: 取消",
+                     "{Cross}: 入力  {Square}: 削除  {Start}: 決定  {Triangle}: キャンセル"));
     }
 
 private:
@@ -267,10 +275,14 @@ struct TextPopup {
         ui.text(r.x + 20, r.y + 32, value + "_", value.empty() ? colors::kBad : colors::kText);
         for (int i = 0; i < kCount; ++i) {
             const gt3r::UiRect b{r.x + 12 + float(i % kColumns) * 39, r.y + 56 + float(i / kColumns) * 25, 35, 21};
-            ui.button(b, key_name(i, upper), i == focus, false, i == kCount - 1);
+            const std::string label = i == 27 ? std::string(tr("Del", "删", "刪", "消")) : i == 28 ? std::string(tr("OK", "定", "定", "OK")) : key_name(i, upper);
+            ui.button(b, label, i == focus, false, i == kCount - 1);
             hits.add(b, kPopupKey, i);
         }
-        ui.footer("{Cross}: press  {Square}: delete  {Start}: OK  {Triangle}: cancel");
+        ui.footer(tr("{Cross}: press  {Square}: delete  {Start}: OK  {Triangle}: cancel",
+                     "{Cross}: 输入  {Square}: 退格  {Start}: 确定  {Triangle}: 取消",
+                     "{Cross}: 輸入  {Square}: 退格  {Start}: 確定  {Triangle}: 取消",
+                     "{Cross}: 入力  {Square}: 削除  {Start}: 決定  {Triangle}: キャンセル"));
     }
 };
 
@@ -302,7 +314,10 @@ struct QuestionPopup {
             ui.button(b, answers[size_t(i)].first, i == focus, false, i == 0);
             hits.add(b, kPopupAnswer, i);
         }
-        ui.footer("{Up/Down}: select  {Cross}: choose  {Triangle}: cancel");
+        ui.footer(tr("{Up/Down}: select  {Cross}: choose  {Triangle}: cancel",
+                     "{Up/Down}: 选择  {Cross}: 确认  {Triangle}: 取消",
+                     "{Up/Down}: 選擇  {Cross}: 確認  {Triangle}: 取消",
+                     "{Up/Down}: 選択  {Cross}: 決定  {Triangle}: キャンセル"));
     }
 };
 

@@ -8,6 +8,7 @@
 #include "app/ui.h"
 #include "audio/audio_engine.h"
 #include "base/config.h"
+#include "gt4r/app/benchmark.h"
 #include "gt4r/app/boot_splash.h"
 #include "gt4r/app/performance_hint.h"
 #include "gt4r/app/pipeline_warm.h"
@@ -64,6 +65,8 @@ public:
     virtual void update(App& app, double dt) = 0;
     virtual void render(App& app, Ui& ui) = 0;
     virtual void on_event(App&, const SDL_Event&) {} // pointer coordinates in UI units
+    // Desktop window close / SDL_EVENT_QUIT: best-effort quiet save hook before the app exits.
+    virtual void on_quit(App&) {}
     // The game's own pictures (its menus, its races): laid out over the picture of Settings > Display > Aspect ratio (Ui::width() is
     // 640 at 16:9, 480 at 4:3, the window's shape with fill; 360 tall). The app's own pages keep 640 x 360.
     virtual bool follows_aspect() const { return false; }
@@ -147,15 +150,20 @@ public:
     // this device; a hand-set value always wins.
     void start_device_test();
     struct DeviceTestStatus {
-        bool running = false, done = false, failed = false;
+        bool running = false, done = false, failed = false, stopped = false;
         std::string text; // what it chose (beside the row's value)
     };
     DeviceTestStatus device_test_status() const;
     // The last result for this GPU (null: none), and the GPU it names ("Apple M1 Max"; the driver's word left out).
     const gt3r::render::device_test::FileState* device_test_result() const;
     std::string device_test_gpu() const;
+    // The result's settings the player chose by hand, which win over it: how many, and using the result's instead.
+    int device_test_hand_set() const;
+    void use_device_result();
     // The test's value for a setting of [video] the player has not set (none: the setting's own Automatic).
     std::optional<std::string> device_value(const std::string& key) const;
+    // What a setting's Automatic is on this device, chosen or not: the test's value, else `otherwise`.
+    std::string automatic_value(const std::string& key, const std::string& otherwise) const;
     // The settings the test may choose, as the race and the GPU take them.
     int msaa() const;
     settings::CarDetail car_detail() const;
@@ -326,6 +334,7 @@ public:
     SDL_Renderer* renderer() { return renderer_; }
     // The 3D device; null when the system has none (the 2D screens still work).
     gt3r::render::GpuContext* gpu() { return gpu_.get(); }
+    bool windowless() const { return run_.windowless; }
     // The cars are built with their reflections per pixel (CarVisual::Options::frame_alpha): [video] car_reflection_method asks
     // for it and the GPU context has a stencil (render/car_reflections.h). Taken as cars load, a race's and the menus'.
     bool per_pixel_reflections() const {
@@ -501,6 +510,8 @@ private:
     std::string stats_path_;            // --stats: frame times and memory, a line a second
     double stats_ms_ = 0, stats_max_ = 0, stats_wait_ms_ = 0;
     double gpu_wait_ms_ = 0;            // a windowless run's last frame: the wait for what it drew
+    bool profile_report_on_exit_ = false; // GT4R_PROFILE=1: log the frame profiler's report on shutdown
+    std::unique_ptr<BenchmarkSession> benchmark_; // --benchmark: deterministic replay measurement
     // The device test: the copy's result file and window size, its runner and the values it is trying (the copy); the
     // game's copy launcher and the last result read.
     std::string device_test_file_;
@@ -591,6 +602,9 @@ struct RaceRequest;
 namespace net {
 struct OnlineRace;
 }
+namespace race::suspend {
+struct Checkpoint;
+}
 
 struct RaceStart {
     std::string course; // a course file's name ("tsukuba")
@@ -614,8 +628,16 @@ struct RaceStart {
     std::shared_ptr<audio::RacePlaylist> playlist;
     // Each entry's start place (0 the front) by the entry's number, 0 the player's (Quick race's custom race); empty: the race's own.
     std::vector<int> grid_slots;
+    // Launched from Quick race: nothing goes into the saved game (GLCH.is_quick_race = 1, never career_linked).
+    bool quick_race = false;
 };
 std::unique_ptr<Screen> make_race_screen(App& app, const RaceStart& start);
+// Deterministic replay benchmark (--benchmark): plays a host GT4RRPL2 replay forward with locked input.
+std::unique_ptr<Screen> make_benchmark_race_screen(App& app, BenchmarkSession* benchmark);
+// Replacement-shell resume: builds a fresh RaceScreen from a parsed GT4SUSP1 checkpoint, installs state paused at
+// tick T, verifies the snapshot hash, and leaves the normal launch/result pipeline intact.
+std::unique_ptr<Screen> make_suspended_race_screen(App& app, race::suspend::Checkpoint&& cp, menu::Runtime* menus = nullptr,
+                                                   std::unique_ptr<menu::Runtime> owned_menus = nullptr);
 // Settings -> Cameras: the camera editor (engine app/camera_editor.h) over a moment of a race on the course and with the car of
 // the player's last race, through `camera` ([custom_camera<n>]): Save writes it to config.ini (its id's replaced, or added last
 // when `is_new`); either way the screen closes.

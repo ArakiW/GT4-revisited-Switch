@@ -2,6 +2,7 @@
 
 #include "gt4r/app/app.h"
 #include "gt4r/app/online.h"
+#include "gt4r/app/ui_lang.h"
 
 #include "base/log.h"
 #include "base/config.h"
@@ -129,15 +130,15 @@ gt3r::net::UpdateLinks Updates::links() const { return rv::update_links(url_, ne
 
 std::string Updates::status_text() const {
     switch (state_) {
-    case State::Checking: return "checking...";
-    case State::Failed: return "could not check (" + error_ + ")";
+    case State::Checking: return tr("checking...", "正在检查...", "正在檢查...", "確認中...");
+    case State::Failed: return std::string(tr("could not check (", "检查失败（", "檢查失敗（", "確認失敗（")) + error_ + tr(")", "）", "）", "）");
     default: break;
     }
-    if (!known()) return checked_.empty() ? "not checked yet" : "no release announced";
-    if (required()) return "update required to play online: version " + latest_.number();
-    if (started_by_launcher()) return "up to date for online play";
-    if (available()) return "version " + latest_.number() + " is available";
-    return "up to date";
+    if (!known()) return checked_.empty() ? tr("not checked yet", "尚未检查", "尚未檢查", "未確認") : tr("no release announced", "暂无新版本发布", "暫無新版本發佈", "リリース情報なし");
+    if (required()) return std::string(tr("update required to play online: version ", "联机需更新至版本 ", "連線需更新至版本 ", "オンラインには更新が必要：")) + latest_.number();
+    if (started_by_launcher()) return tr("up to date for online play", "已满足联机版本要求", "已符合連線版本需求", "オンライン対応済み");
+    if (available()) return std::string(tr("version ", "新版本 ", "新版本 ", "バージョン ")) + latest_.number() + tr(" is available", " 可用", " 可用", " が利用可能");
+    return tr("up to date", "已是最新", "已是最新", "最新です");
 }
 
 namespace {
@@ -156,17 +157,15 @@ bool scripted_run = false; // (set by App each frame: a scripted run opens no br
 
 } // namespace
 
-bool Updates::open_download() const {
-    if (!scripted_run) return open_url(links().download);
-    LOG_INFO("Scripted run: not opening %s", links().download.c_str());
+bool open_web_page(const std::string& url) {
+    if (!scripted_run) return open_url(url);
+    LOG_INFO("Scripted run: not opening %s", url.c_str());
     return true;
 }
 
-bool Updates::open_notes() const {
-    if (!scripted_run) return open_url(links().notes);
-    LOG_INFO("Scripted run: not opening %s", links().notes.c_str());
-    return true;
-}
+bool Updates::open_download() const { return open_web_page(links().download); }
+
+bool Updates::open_notes() const { return open_web_page(links().notes); }
 
 // --- the dialog ---
 
@@ -241,10 +240,18 @@ void Updates::dialog_render(Ui& ui) {
     if (!dialog_.open) return;
     const bool req = dialog_.kind == Prompt::Required;
     const std::string mine = ours().to_string();
-    const std::string title = req ? "Update required to play online" : "Update available";
+    const std::string title = req ? tr("Update required to play online", "联机需要更新版本", "連線需要更新版本", "オンラインには更新が必要です")
+                                  : tr("Update available", "发现新版本", "發現新版本", "アップデートがあります");
     const net::GameVersion need = min_online_.known() ? min_online_ : latest_;
-    const std::string body = req ? "Online play needs GT4 Revisited " + need.number() + " or newer. You have " + mine + ". Offline play is not affected."
-                                 : "GT4 Revisited " + latest_.number() + " is available. You have " + mine + ".";
+    const std::string body =
+        req ? (ui_lang() == UiLang::ZhCn ? "联机游玩需要 GT4 Revisited " + need.number() + " 或更新版本。当前版本为 " + mine + "。离线游玩不受影响。"
+               : ui_lang() == UiLang::ZhTw ? "連線遊玩需要 GT4 Revisited " + need.number() + " 或更新版本。目前版本為 " + mine + "。離線遊玩不受影響。"
+               : ui_lang() == UiLang::Ja ? "オンライン対戦には GT4 Revisited " + need.number() + " 以降が必要です（現在 " + mine + "）。オフラインには影響しません。"
+                                         : "Online play needs GT4 Revisited " + need.number() + " or newer. You have " + mine + ". Offline play is not affected.")
+            : (ui_lang() == UiLang::ZhCn ? "GT4 Revisited " + latest_.number() + " 已发布。当前版本为 " + mine + "。"
+               : ui_lang() == UiLang::ZhTw ? "GT4 Revisited " + latest_.number() + " 已發佈。目前版本為 " + mine + "。"
+               : ui_lang() == UiLang::Ja ? "GT4 Revisited " + latest_.number() + " が利用可能です（現在 " + mine + "）。"
+                                         : "GT4 Revisited " + latest_.number() + " is available. You have " + mine + ".");
     const gt3r::net::UpdateLinks l = links();
     const bool launcher = started_by_launcher(); // (a launcher installs the releases: OK alone)
     const bool notes = !launcher && !l.notes.empty() && l.notes != l.download;
@@ -267,16 +274,16 @@ void Updates::dialog_render(Ui& ui) {
     ty += 12 - 11 + Ui::kChar;
     if (launcher) {
         dialog_.items[0] = {x + pad, ty, w - 2 * pad, bh};
-        ui.button(dialog_.items[0], "OK", true, false, true);
+        ui.button(dialog_.items[0], tr("OK", "确定", "確定", "OK"), true, false, true);
         return;
     }
     const float bw = std::floor((w - 2 * pad - 8) / 2);
     dialog_.items[0] = {x + pad, ty, bw, bh};
     dialog_.items[1] = {x + pad + bw + 8, ty, bw, bh};
-    ui.button(dialog_.items[0], "Download update", dialog_.focus == 0, false, true);
-    ui.button(dialog_.items[1], "Later", dialog_.focus == 1, false);
+    ui.button(dialog_.items[0], tr("Download update", "下载更新", "下載更新", "更新をダウンロード"), dialog_.focus == 0, false, true);
+    ui.button(dialog_.items[1], tr("Later", "稍后", "稍後", "あとで"), dialog_.focus == 1, false);
     if (notes) {
-        const char* label = "Release notes";
+        const char* label = tr("Release notes", "更新说明", "更新說明", "リリースノート");
         const float tw = Ui::text_width(label) + 16;
         dialog_.items[2] = {std::floor(x + (w - tw) / 2), ty + bh + 8, tw, lh};
         const gt3r::UiRect& r = dialog_.items[2];
@@ -290,8 +297,8 @@ void Updates::dialog_render(Ui& ui) {
 
 std::string Updates::badge_text() const {
     switch (prompt()) {
-    case Prompt::Required: return "Update required for online";
-    case Prompt::Available: return "Update available";
+    case Prompt::Required: return tr("Update required for online", "联机需要更新", "連線需要更新", "オンライン要更新");
+    case Prompt::Available: return tr("Update available", "有可用更新", "有可用更新", "更新あり");
     default: return "";
     }
 }

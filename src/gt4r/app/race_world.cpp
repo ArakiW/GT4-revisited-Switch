@@ -18,6 +18,8 @@
 #include "audio/audio_engine.h"
 #include "gt4r/formats/course/course_file.h"
 #include "gt4r/formats/db/car_parts.h"
+#include "gt4r/formats/db/mod_wheels.h"
+#include "base/file.h"
 #include "gt4r/menu/game_bspec.h"
 #include "gt4r/sim/ai/bspec_skill.h"
 #include "gt4r/sim/ai/pit_tire_change.h"
@@ -52,6 +54,7 @@
 #include "race/tyre_smoke.h"
 #include "race/cinema_scene.h"
 #include "race/volumetric_spray.h"
+#include "race/weather.h"
 #include "render/detail_plan.h"
 #include "render/view3d.h"
 
@@ -90,7 +93,7 @@ constexpr float kPi = 3.14159265f;
 // A car being made for the race: what it is made from, and its shapes once decoded.
 struct CarJob {
     std::string key, label;
-    std::optional<Bytes> file, pat, wing, wheel, showroom_car, showroom_wheel; // (showroom_*: Options::showroom_car, showroom_wheel)
+    std::optional<Bytes> file, pat, wing, wheel, wheel_blur, showroom_car, showroom_wheel; // (showroom_*: Options::showroom_car, showroom_wheel)
     race::CarSpec spec;
     race::CarVisual::Options options;
     std::promise<std::unique_ptr<race::CarVisual>> made;
@@ -238,6 +241,24 @@ struct RaceWorld::Impl {
     std::unordered_map<const render::View3D*, gt3r::race::OcclusionHistory> occlusion;
     gt3r::race::TyreSmoke smoke;
     gt3r::race::VolumetricSpray vol_spray;
+    // A mod course's weather (the shared engine's race/weather.h): what its [weather] asks for at the player's level
+    // ([video] weather_effects), the lightning's schedule from the course's label, the rain's streaks, the sounds made for it.
+    // weather_steps is its clock (Animations::weather_steps), weather_heard where its thunder has been played to; the views'
+    // eyes, for the streaks' slant by the camera's movement.
+    gt3r::course::CourseWeather weather;
+    gt3r::render::WeatherEffects weather_level = gt3r::render::WeatherEffects::Off;
+    mutable gt3r::race::LightningSchedule lightning;
+    gt3r::race::Rain rain;
+    gt3r::race::WeatherSound weather_sound;
+    u32 weather_steps = 0;
+    double weather_heard = 0;
+    struct WeatherEye {
+        RVec eye, velocity;
+        bool known = false;
+        u32 step = 0;
+    };
+    std::array<WeatherEye, 2> weather_eyes;
+    bool weather_on() const { return weather_level != gt3r::render::WeatherEffects::Off && weather.any(); }
     render::CinemaFluidFrame fluid_frame;
     bool smoke_fog = false; // the course's fog thins the smoke (Env0 +0x10 bit 18)
     std::unique_ptr<race::RaceParticles> particles; // the sparks and the leaves
@@ -409,6 +430,7 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
             o.paint = paints.empty() ? e.paint : paints[e.paint % paints.size()];
             o.lamp_level = lamp_level;
             o.hood_profile = true; // (a custom camera on the bonnet: the car's own shape)
+            o.clamp_rim_highlights = true; // (the course's light: no rim's highlight layer wraps)
             o.generate_mod_lods = app.video().generate_mod_lods && app.car_detail() != settings::CarDetail::Full;
             o.frame_alpha = app.per_pixel_reflections();
             if (car::CarFile::is_car(*file)) o.reflection_c0 = reflection_c0, o.reflection_c1 = reflection_c1, o.mod_body = mod_body;
@@ -420,6 +442,13 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
                 if (!job.wheel) LOG_WARN("Race car %s: no wheel model %s", entry->label.c_str(), wheel_path.c_str());
             }
             if (job.wheel) o.wheel = *job.wheel;
+            // A mod wheel's turning rim ([wheel] race_blur), for its .glb race rim.
+            if (job.wheel && !showroom)
+                if (const db::ModWheel* mw = app.db()->mod_wheels().find(wheel); mw && !mw->race_blur.empty()) {
+                    job.wheel_blur = gt3r::read_host_file(mw->race_blur);
+                    if (job.wheel_blur) o.wheel_blur = *job.wheel_blur;
+                    else LOG_WARN("Race car %s: no turning rim %s", entry->label.c_str(), mw->race_blur.c_str());
+                }
             // Showroom wheels in races: the showroom model's wheels and tires up close (a fitted wheel's showroom file).
             if (showroom_wheels && !showroom && car::CarFile::is_car(*file)) {
                 job.showroom_car = app.vfs()->read("car/menu/" + entry->model);
@@ -427,6 +456,7 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
                     o.showroom_car = *job.showroom_car;
                     o.showroom_rim_own_colors = std::binary_search(own_rims.begin(), own_rims.end(), gt3r::to_lower(entry->label));
                     if (!wheel.empty()) job.showroom_wheel = app.vfs()->read("wheel/menu/" + wheel);
+                    if (const db::ModWheel* mw = wheel.empty() ? nullptr : app.db()->mod_wheels().find(wheel)) o.showroom_rim_race_texture = mw->race_texture;
                     if (job.showroom_wheel) o.showroom_wheel = *job.showroom_wheel;
                 }
             }
@@ -614,6 +644,17 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
         // The cars' lamp streaks in it (Env0 +0x10 bit 17, slot 40's picture; Prologue's pass is not read).
         if (gt4 && m.wet.active()) m.streaks.load(gpu, env0, course_->section(course::kSlotReflectionStreak));
     }
+    // A mod course's weather (none for the disc's courses: nothing loaded, drawn or played).
+    if (app.db()) m.weather = app.db()->course_weather(setup.course);
+    if (m.weather.any()) {
+        m.weather_level = gt3r::render::weather_effects_level(app.video().weather_effects, gt3r::platform::is_mobile());
+        m.lightning = gt3r::race::LightningSchedule(gt3r::race::weather_seed(setup.course));
+        if (m.weather_on() && m.weather.rain > 0)
+            m.rain.load(gpu, m.weather_level == gt3r::render::WeatherEffects::Full ? gt3r::race::Rain::kFull : gt3r::race::Rain::kReduced);
+        if (m.weather_on() && app.sound()) m.weather_sound.load(m.weather);
+        LOG_INFO("Race: weather rain %.2f, lightning %s, darkness %.2f (%s)", double(m.weather.rain), m.weather.lightning ? "on" : "off",
+                 double(m.weather.darkness), gt3r::render::weather_effects_word(m.weather_level));
+    }
     if (setup.smoke) {
         // The puffs straight into every view, blended as Env0 +0x918 says (course::smoke_blend): added on `tsukuba_wet`.
         gt3r::race::TyreSmoke::LoadOptions smoke_options;
@@ -631,7 +672,10 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
     LOG_INFO("Drive: %zu lamps, %zu billboards, sun %s", m.lamps.count(), m.billboards.count(), m.sun.params().enabled ? "on" : "off");
 }
 
-RaceWorld::~RaceWorld() { release_gap_pictures(); }
+RaceWorld::~RaceWorld() {
+    release_gap_pictures();
+    if (impl_->weather_sound.loaded()) impl_->weather_sound.stop(app_.audio().voices()); // (the rain's loop ends with the race)
+}
 
 // The cars move by the simulation; the stand-in serves when it cannot be set up for this disc,
 // course or car (and when asked for).
@@ -739,7 +783,7 @@ void RaceWorld::build_simulation() {
                     pace.start_speed = u8(std::lround(std::clamp(first.start_speed * 3.6f, 0.0f, 255.0f)));
                     const race::CourseStart cs = race::course_start(*app_.db(), setup_.course);
                     pace.strip = cs.strip, pace.start_look = u8(std::max(0, race::start_code_digit(cs.code, 3)));
-                    field_ = sim::ai::Field::open(*app_.disc(), setup_.course, *session_, computer, pace);
+                    field_ = sim::ai::Field::open(*app_.disc(), [v = app_.vfs()](const std::string& p) { return v->read(p); }, setup_.course, *session_, computer, pace);
                     // B-spec: the player's car's driver takes his commands.
                     if (computer_player_) field_->set_bspec(0);
                     for (size_t i = 0; i < setup_.entries.size(); ++i)
@@ -830,7 +874,7 @@ void RaceWorld::plan_starts(const sim::Program& program, std::vector<sim::Entry>
         on_line = on_line || we.start_speed > 0 || !std::isnan(we.start_distance) || we.start_kind == 6; // (a pit start: the stop line's box)
     }
     if (on_line && !start_course_->has_lines() && app_.disc())
-        if (const std::optional<course::AiData> data = sim::ai::Field::read(*app_.disc(), setup_.course)) start_course_->add_lines(*data, sim::ai::Tables::load(program));
+        if (const std::optional<course::AiData> data = sim::ai::Field::read([v = app_.vfs()](const std::string& p) { return v->read(p); }, setup_.course)) start_course_->add_lines(*data, sim::ai::Tables::load(program));
     starts_.clear();
     for (size_t i = 0; i < entries.size(); ++i) {
         const WorldEntry& we = i < overrides_.size() && overrides_[i] ? *overrides_[i] : setup_.entries[i];
@@ -912,6 +956,7 @@ void RaceWorld::restart_world() {
     open_license_scene();
     gadget_bodies_.reset(course_->gadgets(), course_->road());
     course_->restart_animations();
+    impl_->weather_steps = 0, impl_->weather_heard = 0;
     for (auto& [key, visual] : impl_->visuals_by_model)
         if (visual) visual->restart_animation();
     for (size_t i = 0; i < impl_->motions.size() && i < car_visuals_.size(); ++i)
@@ -924,6 +969,7 @@ void RaceWorld::restart_world() {
 void RaceWorld::begin_animations(float countdown_seconds) {
     course_->restart_animations();
     course_->restart_colors(countdown_seconds);
+    impl_->weather_steps = 0, impl_->weather_heard = 0;
     impl_->billboards.clut_animations().restart(countdown_seconds), impl_->wet.clut_animations().restart(countdown_seconds);
 }
 
@@ -933,16 +979,31 @@ void RaceWorld::animate_colors(float seconds) {
 }
 
 RaceWorld::Animations RaceWorld::animations() const {
-    return {course_->animation_state(), impl_->billboards.clut_animations().state(), impl_->wet.clut_animations().state()};
+    return {course_->animation_state(), impl_->billboards.clut_animations().state(), impl_->wet.clut_animations().state(), impl_->weather_steps};
 }
 
 void RaceWorld::set_animations(const Animations& a) {
     course_->set_animation_state(a.course);
     impl_->billboards.clut_animations().set_state(a.billboards), impl_->wet.clut_animations().set_state(a.wet);
+    // (a jump of the weather's clock: no thunder for the strikes it passed)
+    impl_->weather_steps = a.weather_steps, impl_->weather_heard = weather_seconds();
+}
+
+double RaceWorld::weather_seconds() const { return double(impl_->weather_steps) * (setup_.rate.fifty() ? 1.0 / 50 : 1.0 / 60); }
+
+float RaceWorld::weather_flash() const {
+    const Impl& m = *impl_;
+    return m.weather_on() && m.weather.lightning ? m.lightning.flash(weather_seconds()) : 0.0f;
+}
+
+void RaceWorld::pause_sound(bool paused) {
+    if (impl_->sound) impl_->sound->pause(paused);
+    if (paused && impl_->weather_sound.loaded()) impl_->weather_sound.stop(app_.audio().voices());
 }
 
 void RaceWorld::animate_on(int steps, std::span<const race::CarState> cars) {
     for (int i = 0; i < steps; ++i) course_->animate(setup_.rate.length(), cars), animate_colors(setup_.rate.length());
+    impl_->weather_steps += u32(std::max(steps, 0));
 }
 
 void RaceWorld::step(std::span<const race::CarInput> inputs, bool hold, bool player_by_computer, u32 hold_left) {
@@ -1086,6 +1147,155 @@ WorldRecord RaceWorld::record() const {
     return r;
 }
 
+bool RaceWorld::suspend_capture_possible() const {
+    return session_ && sim_ == session_.get() && session_->gt4_rules() && field_ && recordable() && !playing_;
+}
+
+bool RaceWorld::fill_suspension(sim::suspend::RaceSnapshot& out, bool check_log) const {
+    if (!suspend_capture_possible()) return false;
+    // The log the capture pins must sweep back to the state its writer is in: a mismatch is the sweep's or the
+    // writer's bug, and the checkpoint would encode the steps to come wrong.
+    if (check_log && !log_.matches_sweep(log_.bytes())) {
+        LOG_WARN("Drive: the race log does not sweep to the writer's state: no suspend capture");
+        return false;
+    }
+    sim::suspend::capture_session(*session_, out.global, out.cars);
+    if (field_) out.field = sim::suspend::capture_field(*field_);
+    if (pits_) out.pits = sim::suspend::capture_pits(*pits_);
+    sim::suspend::WorldSnapshot& w = out.world;
+    w.commands.clear();
+    for (size_t i = 0; i < commands_.size(); ++i)
+        w.commands.emplace_back(s32(i), u8((commands_[i].pace & 0x7F) | (commands_[i].overtake ? 0x80 : 0)));
+    w.computer_player = computer_player_ ? 1 : 0;
+    w.ended.assign(ended_.begin(), ended_.end());
+    w.pace_kmh = pace_kmh_;
+    w.left_pits = left_pits_;
+    w.pit_asked = pit_asked_;
+    w.bspec_driven = bspec_driven_ ? 1 : 0;
+    w.player_ps = player_ps_;
+    w.oil_from_valid = oil_from_ ? 1 : 0;
+    if (oil_from_) w.oil_from = *oil_from_;
+    w.gadget_hits = u32(gadget_hits_);
+    w.gadget_bodies = gadget_bodies_.bodies();
+    w.weather_steps = impl_->weather_steps;
+    return true;
+}
+
+void RaceWorld::apply_setup_mutation(WorldSetup& setup, std::vector<PlayerChoice>& choices, race::LogOp op, ByteSpan payload) {
+    race::ByteReader p{payload};
+    switch (op) {
+    case race::LogOp::SetPlayer: {
+        const size_t player = size_t(u32(p.s32v()));
+        PlayerChoice ch;
+        ch.automatic = p.u8v(), ch.asm_on = p.u8v(), ch.tcs_on = p.u8v(), ch.wheel_aid = p.u8v(), ch.wheel_lock = p.u8v();
+        ch.wheel_strength = gt3r::s16(p.u16v()), ch.wheel_assist = gt3r::s16(p.u16v());
+        if (player < setup.entries.size()) {
+            WorldEntry& e = setup.entries[player];
+            if (choices.size() <= player) choices.resize(player + 1);
+            choices[player] = ch;
+            e.automatic = ch.automatic, e.asm_on = ch.asm_on, e.tcs_on = ch.tcs_on, e.wheel_aid = ch.wheel_aid, e.driver = ch.wheel_lock;
+        }
+        break;
+    }
+    case race::LogOp::SetEquipment: {
+        const size_t c = size_t(u32(p.s32v()));
+        sim::Equipment eq;
+        const ByteSpan b = p.bytes(eq.bytes.size());
+        std::copy(b.begin(), b.end(), eq.bytes.begin());
+        const u64 f = p.u32v() | u64(p.u32v()) << 32, g = p.u32v() | u64(p.u32v()) << 32;
+        eq.grip_front = db::PartId(f), eq.grip_rear = db::PartId(g);
+        if (c < setup.entries.size()) setup.entries[c].equipment = eq;
+        break;
+    }
+    case race::LogOp::SetCondition: {
+        const size_t e = size_t(u32(p.s32v()));
+        std::optional<std::array<u8, 0x20>> c;
+        if (p.u8v()) {
+            c.emplace();
+            const ByteSpan b = p.bytes(c->size());
+            std::copy(b.begin(), b.end(), c->begin());
+        }
+        if (e < setup.entries.size()) setup.entries[e].condition = c;
+        break;
+    }
+    case race::LogOp::SetBspecBook: {
+        std::array<u16, 3 * 64> book{};
+        for (u16& v : book) v = p.u16v();
+        std::array<u8, 8> marks{};
+        const ByteSpan b = p.bytes(marks.size());
+        std::copy(b.begin(), b.end(), marks.begin());
+        setup.bspec_book = book, setup.bspec_course_marks = marks;
+        break;
+    }
+    default: throw FormatError("suspend: an operation that is no setup change");
+    }
+    if (!p.done()) throw FormatError("suspend: a setup change's bytes overlong");
+}
+
+void RaceWorld::install_suspension(const WorldRecord& rec, const sim::suspend::RaceSnapshot& state) {
+    if (rec.setup.entries.empty() || rec.setup.entries.size() != state.cars.size())
+        throw FormatError("suspend: the record's cars disagree with the snapshot");
+    if (rec.setup.course != setup_.course) throw FormatError("suspend: the checkpoint's course is not this race's");
+    if (state.global.gt4_rules != 1 || state.global.step_rate_fifty != (rec.setup.rate.fifty() ? 1 : 0))
+        throw FormatError("suspend: the snapshot's rules or step rate disagree with the record");
+    // Pre-validate the log, its setup changes (on scratch copies), and SWLD bounds before mutating this world.
+    const race::LogSweep sweep = race::sweep_log(rec.log);
+    if (sweep.steps != rec.steps) throw FormatError("suspend: the record's steps disagree with its log");
+    WorldSetup next_setup = rec.setup;
+    std::vector<PlayerChoice> next_choices = rec.choices;
+    for (const auto& [op, payload] : sweep.setup_mutations) apply_setup_mutation(next_setup, next_choices, op, payload);
+    const sim::suspend::WorldSnapshot& w = state.world;
+    std::vector<Command> next_commands;
+    for (const auto& [car, packed] : w.commands) {
+        if (car < 0 || car >= 64) throw FormatError("suspend: a command's car out of range");
+        if (size_t(car) >= next_commands.size()) next_commands.resize(size_t(car) + 1);
+        next_commands[size_t(car)] = {int(packed & 0x7F), (packed & 0x80) != 0};
+    }
+    if (w.gadget_bodies.size() != course_->gadgets().placements.size())
+        throw FormatError("suspend: the course's gadgets disagree with the snapshot");
+    std::shared_ptr<audio::RacePlaylist> playlist = setup_.playlist;
+    setup_ = rec.setup;
+    if (!setup_.playlist) setup_.playlist = std::move(playlist);
+    next_setup.playlist = setup_.playlist;
+    overrides_ = rec.overrides, choices_ = rec.choices, computer_player_ = rec.computer_player;
+    commands_.clear();
+    for (const auto& [pace, overtake] : rec.commands) commands_.push_back({pace, overtake});
+    playing_ = false;
+    player_.reset();
+    // Built again at the tick before the first: the log cleared, what it was built from frozen — as it was, before
+    // the changes the log holds — then the pre-validated changes installed over setup_/choices_ without altering start_.
+    restart_world();
+    if (!session_ || sim_ != session_.get()) throw FormatError("suspend: the race does not simulate");
+    if (bool(field_) != state.field.has_value() || bool(pits_) != state.pits.has_value())
+        throw FormatError("suspend: the snapshot's drivers and pit stops are not the race's");
+    sim::suspend::install_session(*session_, state.global, state.cars);
+    if (field_) sim::suspend::install_field(*field_, *state.field);
+    if (pits_) sim::suspend::install_pits(*pits_, *state.pits);
+    setup_ = std::move(next_setup);
+    choices_ = std::move(next_choices);
+    commands_ = std::move(next_commands);
+    computer_player_ = w.computer_player != 0;
+    ended_.assign(w.ended.begin(), w.ended.end());
+    pace_kmh_ = w.pace_kmh;
+    left_pits_ = w.left_pits;
+    pit_asked_ = w.pit_asked;
+    bspec_driven_ = w.bspec_driven != 0;
+    player_ps_ = w.player_ps;
+    oil_from_ = w.oil_from_valid ? std::optional<float>(w.oil_from) : std::nullopt;
+    gadget_hits_ = w.gadget_hits;
+    gadget_bodies_.set_bodies(w.gadget_bodies);
+    // (a jump of the weather's clock: no thunder for the strikes it passed)
+    impl_->weather_steps = w.weather_steps, impl_->weather_heard = weather_seconds();
+    // The inputs the cars took in the last step, as the log has them (the drivers' rewrites are the first step's own
+    // to make again); the log taken over for the steps to come without re-sweeping.
+    taken_.assign(sweep.last.size(), {});
+    for (size_t i = 0; i < sweep.last.size(); ++i) {
+        taken_[i] = sweep.last[i].first;
+        taken_[i].pad = nullptr;
+    }
+    log_.resume_from(rec.log, sweep);
+}
+
 void RaceWorld::play_record(const WorldRecord& r) {
     std::shared_ptr<audio::RacePlaylist> playlist = setup_.playlist;
     setup_ = r.setup;
@@ -1096,6 +1306,7 @@ void RaceWorld::play_record(const WorldRecord& r) {
     playing_ = true;
     played_log_ = std::make_shared<const Bytes>(r.log);
     played_end_ = r.end, played_steps_ = r.steps, played_ = 0;
+    played_end_match_.reset();
     played_checked_ = checked_, played_check_ = {};
     restart_world();
     player_ = std::make_unique<race::LogReader>(*played_log_);
@@ -1119,15 +1330,25 @@ bool RaceWorld::play_step() {
         }
     } catch (const std::exception& e) {
         LOG_WARN("Drive: the replay's log: %s", e.what());
+        player_.reset();
+        played_end_match_ = false;
+        return false;
     }
     // The log's end: the cars where the record left them, bit for bit.
     player_.reset();
     const std::span<const race::CarState> now = cars();
-    for (size_t i = 0; i < now.size() && i < played_end_.size(); ++i)
+    if (played_ != played_steps_ || played_end_.empty() || now.size() != played_end_.size()) {
+        LOG_WARN("Drive: the replay ran %zu of %u steps with %zu cars (record expects %zu)", played_, played_steps_, now.size(), played_end_.size());
+        played_end_match_ = false;
+        return false;
+    }
+    for (size_t i = 0; i < now.size(); ++i)
         if (std::memcmp(&now[i].position, &played_end_[i], sizeof played_end_[i]) != 0) {
             LOG_WARN("Drive: the replay ran %zu of %u steps and ends with car %zu elsewhere than its race did", played_, played_steps_, i);
+            played_end_match_ = false;
             return false;
         }
+    played_end_match_ = true;
     LOG_INFO("Drive: the replay ran its %zu steps to the race's end", played_);
     return false;
 }
@@ -1794,6 +2015,22 @@ void RaceWorld::present(std::span<const race::CarState> cars, const audio::Sound
         }
         m.sound->refueling(live && m.pit_scene && m.pit_scene->hose());
     }
+    // A mod course's weather sounds: the rain's hiss while the race's sound plays, a peal of thunder for each strike whose
+    // thunder time the weather's clock passed since the last picture (none across a jump).
+    if (m.weather_sound.loaded() && m.sound) {
+        const double t = weather_seconds();
+        if (t < m.weather_heard || t - m.weather_heard > 1.0) m.weather_heard = t;
+        std::vector<float> thunder;
+        if (m.weather.lightning)
+            for (size_t k : m.lightning.thunder_between(m.weather_heard, t)) {
+                const gt3r::race::LightningStrike& st = m.lightning.strike(k);
+                thunder.push_back(0.45f + 0.55f * st.strength);
+                LOG_INFO("Race: thunder of strike %zu (its flash at %.3f s, %d pulses, strength %.2f) at %.3f s", k + 1, st.t, st.pulses,
+                         double(st.strength), t);
+            }
+        m.weather_heard = t;
+        m.weather_sound.update(app_.audio().voices(), camera && !m.sound->paused(), 0.5f * m.weather.rain, thunder);
+    }
     m.pit_sounds.clear();
     // The cars' own scripts (a pace car's light bar), each model once a step shown: a model's time runs on with its
     // draws (0x451110), the start's hold and the replays too.
@@ -1969,6 +2206,7 @@ void RaceWorld::clear_effects() {
 
 void RaceWorld::quiet() {
     if (impl_->sound) impl_->sound->stop();
+    impl_->weather_sound.stop(app_.audio().voices());
 }
 
 audio::RaceSound* RaceWorld::sound() { return impl_->sound.get(); }
@@ -2415,7 +2653,25 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
             for (size_t k = smoke_first; k < m.items.size(); ++k) m.items[k].transform = at * m.items[k].transform;
         }
     }
-
+    // A mod course's rain (the shared engine's race/weather.h): the main view, a split screen's halves, the replays and the
+    // photos; not the mirrors nor the wet road's reflection (their items are gathered apart). Slanted by the eye's movement
+    // over the weather's clock (none across a jump or a cut), lit by the lightning's flash.
+    if (m.rain.loaded()) {
+        Impl::WeatherEye& we = m.weather_eyes[first_view ? 0 : 1];
+        if (!we.known || we.step != m.weather_steps) {
+            const RVec moved = pose.eye - we.eye;
+            const u32 steps = m.weather_steps - we.step;
+            const bool fresh = we.known && m.weather_steps > we.step && steps <= 4 && render::length(moved) < 5.0f * float(steps);
+            we.velocity = fresh ? we.velocity * 0.7f + moved * (0.3f / (float(steps) * setup_.rate.length())) : RVec{};
+            we.eye = pose.eye, we.step = m.weather_steps, we.known = true;
+        }
+        gt3r::race::Rain::View rv;
+        rv.eye = pose.eye, rv.right = cam_right, rv.velocity = we.velocity;
+        rv.forward = RVec{-pose.view.at(2, 0), -pose.view.at(2, 1), -pose.view.at(2, 2)};
+        rv.proj_x = 1.0f / (std::tan(pose.fovy(aspect) * 0.5f) * std::max(aspect, 1e-3f));
+        rv.pixels_across = v.view && v.view->pixel_width() > 0 ? float(v.view->pixel_width()) : 1280.0f;
+        m.rain.add_items(m.items, rv, weather_seconds(), m.weather.rain, weather_flash());
+    }
     render::DrawOptions& o = s.options;
     o = draw_options(*course_, far, !app_.db()->prologue());
     const float scale = course_->color_scale();
@@ -2691,6 +2947,22 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
         }
     }
     gt4r_frame_work.glow += double(SDL_GetTicksNS() - t_g0) / 1e6;
+    // A mod course's darkness and lightning flash (race/weather.h): under the glare and the glows added above (drawn first).
+    if (m.weather_on()) {
+        gt3r::render::ScreenBatch w;
+        w.rect = rect;
+        gt3r::race::add_weather_overlay(w, m.weather.darkness, weather_flash());
+        if (!w.empty()) {
+            gt3r::render::ScreenBatch& ob = m.overlay;
+            const u32 base = u32(w.verts.size());
+            for (gt3r::render::ScreenBatch::Draw& d : ob.draws) d.first += u32(w.idx.size());
+            for (u32& i : ob.idx) i += base;
+            w.verts.insert(w.verts.end(), ob.verts.begin(), ob.verts.end());
+            w.idx.insert(w.idx.end(), ob.idx.begin(), ob.idx.end());
+            w.draws.insert(w.draws.end(), ob.draws.begin(), ob.draws.end());
+            ob.verts.swap(w.verts), ob.idx.swap(w.idx), ob.draws.swap(w.draws);
+        }
+    }
     o.overlay = &m.overlay;
     o.post_grade = grade_;
     race::apply_glow(o, glow_);

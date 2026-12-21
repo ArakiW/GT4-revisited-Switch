@@ -58,9 +58,9 @@ gt3r::IniDocument switch_config() {
 
 } // namespace
 
-// The Switch's set covers everything the engine's own race layout binds, so no control is
-// lost: the right stick's up and down are the throttle and the brake now, and the layout's
-// "look ahead / behind" (RY) moves to the left stick, which steers with its X.
+// The Switch's set covers the engine's driving controls while intentionally leaving free-look
+// camera axes (RX / RY) unbound by default so neither steering (left stick) nor analog
+// throttle/brake (right stick) accidentally drifts the camera.
 TEST(switch_controls_cover_the_engine_race_layout) {
     gt3r::Profile ours;
     for (const auto& [target, sources] : switch_race_bindings()) ours.add(target, sources);
@@ -68,6 +68,7 @@ TEST(switch_controls_cover_the_engine_race_layout) {
     int missing = 0;
     for (const gt3r::Binding& b : modern.bindings) {
         if (b.source.kind != gt3r::InputSource::Kind::PadButton && b.source.kind != gt3r::InputSource::Kind::PadAxis) continue; // (the keyboard's)
+        if (b.target.kind == gt3r::PadTarget::Kind::Axis && (b.target.axis == gt3r::PadAxis::RX || b.target.axis == gt3r::PadAxis::RY)) continue;
         const bool found = std::any_of(ours.bindings.begin(), ours.bindings.end(),
                                        [&](const gt3r::Binding& o) { return o.target == b.target; });
         if (!found) {
@@ -76,6 +77,10 @@ TEST(switch_controls_cover_the_engine_race_layout) {
         }
     }
     CHECK(missing == 0);
+    // Neither RX nor RY is bound by default (RY=pad.lefty caused rightward camera drift when steering).
+    for (const auto& [target, sources] : switch_race_bindings()) {
+        CHECK(target != "RX" && target != "RY");
+    }
 }
 
 // The throttle and the brake: the right stick's up and down halves, in proportion (the stick's up is the
@@ -132,6 +137,16 @@ TEST(switch_controls_right_stick_is_the_throttle) {
             pump(in), pump(in);
             f = read_player(in, 0, wheel);
             CHECK(f.frame.brake > 4000 && f.frame.brake <= 4096 && f.frame.throttle == 0);
+            // Steering diagonally downward and accelerating with slight right-stick tilt must not move the camera look stick.
+            pad.axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -1.0f);
+            pad.axis(SDL_GAMEPAD_AXIS_LEFTX, -0.8f);
+            pad.axis(SDL_GAMEPAD_AXIS_LEFTY, 0.6f);
+            pad.axis(SDL_GAMEPAD_AXIS_RIGHTX, 0.5f);
+            pad.axis(SDL_GAMEPAD_AXIS_RIGHTY, -0.8f);
+            pump(in), pump(in);
+            f = read_player(in, 0, wheel);
+            CHECK(f.frame.throttle > 2500);
+            CHECK(f.stick[2] == 0.0f && f.stick[3] == 0.0f);
             pad.unplug();
         }
     }
@@ -155,4 +170,16 @@ TEST(switch_controls_defaults_keep_the_players_own) {
     SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), "GT4R_SWITCH_CONTROLS");
     CHECK(own.get("player1.race", "Cross").value_or("") == "pad.righttrigger");
     CHECK(own.get("player1.race", "Square").value_or("").empty());
+
+    // Legacy Switch config with RY=pad.lefty (camera right-drift bug) is automatically migrated.
+    gt3r::IniDocument legacy;
+    legacy.set("player1.race", "Cross", "pad.righty- deadzone=0.08 | pad.righttrigger");
+    legacy.set("player1.race", "RX", "pad.rightx deadzone=0.08");
+    legacy.set("player1.race", "RY", "pad.lefty deadzone=0.08");
+    SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "GT4R_SWITCH_CONTROLS", "1", true);
+    apply_platform_defaults(legacy);
+    SDL_UnsetEnvironmentVariable(SDL_GetEnvironment(), "GT4R_SWITCH_CONTROLS");
+    CHECK(!legacy.get("player1.race", "RY").has_value());
+    CHECK(!legacy.get("player1.race", "RX").has_value());
+    CHECK(legacy.get("player1.race", "Cross").value_or("").find("righty") != std::string::npos);
 }

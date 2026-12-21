@@ -4,6 +4,7 @@
 
 #include "gt4r/app/app.h"
 #include "gt4r/app/page.h"
+#include "gt4r/app/ui_lang.h"
 
 #include "base/file.h"
 #include "platform/file_window.h"
@@ -44,17 +45,20 @@ public:
         ui.header(title(), "");
         ui.text_center(62, dir_, colors::kDim);
         rows_.render(ui, {120, 80, 400, 17 * 14});
-        ui.footer("{Cross}: choose  {Circle}: back");
+        ui.footer(tr("{Cross}: choose  {Circle}: back", "{Cross}: 选择  {Circle}: 返回", "{Cross}: 選擇  {Circle}: 返回", "{Cross}: 決定  {Circle}: 戻る"));
     }
 
 private:
     std::string title() const {
-        std::string t = !request_.title.empty() ? request_.title
-                        : request_.kind == Request::Kind::OpenFolder ? "Choose a folder"
-                        : request_.kind == Request::Kind::SaveFile   ? "Save a file"
-                                                                     : "Choose a file";
-        for (char& c : t) c = char(std::toupper(static_cast<unsigned char>(c)));
-        return t;
+        if (!request_.title.empty()) {
+            std::string t = request_.title;
+            if (ui_lang() == UiLang::En)
+                for (char& c : t) c = char(std::toupper(static_cast<unsigned char>(c)));
+            return t;
+        }
+        return request_.kind == Request::Kind::OpenFolder ? tr("CHOOSE A FOLDER", "选择文件夹", "選擇資料夾", "フォルダを選択")
+             : request_.kind == Request::Kind::SaveFile   ? tr("SAVE A FILE", "保存文件", "儲存檔案", "ファイルを保存")
+                                                          : tr("CHOOSE A FILE", "选择文件", "選擇檔案", "ファイルを選択");
     }
 
     void finish(const std::string& path) {
@@ -86,25 +90,25 @@ private:
         namespace fw = gt3r::platform;
         App* a = &app;
         rows_.rows.clear();
-        if (request_.kind == Request::Kind::OpenFolder) rows_.action("Choose this folder", "", "", [this, a] { close(*a, dir_); });
+        if (request_.kind == Request::Kind::OpenFolder) rows_.action(tr("Choose this folder", "选择当前文件夹", "選擇目前資料夾", "このフォルダを選択"), "", "", [this, a] { close(*a, dir_); });
         if (request_.kind == Request::Kind::SaveFile) {
             const std::string path = fw::browse_child(dir_, request_.name, false);
-            rows_.action((gt3r::host_path_exists(path) ? "Replace " : "Save here as ") + request_.name, "", "", [this, a, path] { close(*a, path); });
+            rows_.action(std::string(gt3r::host_path_exists(path) ? tr("Replace ", "覆盖保存：", "覆蓋儲存：", "上書き保存：") : tr("Save here as ", "保存至此：", "儲存至此：", "ここに保存：")) + request_.name, "", "", [this, a, path] { close(*a, path); });
         }
         if (!files_.empty()) {
-            rows_.heading(request_.kind == Request::Kind::SaveFile ? "Replace a file" : "Files here");
+            rows_.heading(request_.kind == Request::Kind::SaveFile ? tr("Replace a file", "覆盖已有文件", "覆蓋已有檔案", "既存ファイルを上書き") : tr("Files here", "当前目录文件", "目前目錄檔案", "ファイル一覧"));
             for (const gt3r::HostDirEntry& e : files_) {
                 const std::string path = fw::browse_child(dir_, e.name, false);
                 rows_.action(e.name, fw::browse_size_text(e.size), "", [this, a, path] { close(*a, path); });
             }
         }
-        rows_.heading("Folders");
-        if (std::string up = fw::browse_parent(dir_); !up.empty()) rows_.action("Up one folder", "..", "", [this, up] { next_ = up; });
+        rows_.heading(tr("Folders", "文件夹", "資料夾", "フォルダ"));
+        if (std::string up = fw::browse_parent(dir_); !up.empty()) rows_.action(tr("Up one folder", "返回上一级", "返回上一層", "上のフォルダへ"), "..", "", [this, up] { next_ = up; });
         for (const gt3r::HostDirEntry& e : folders_) {
             const std::string dir = fw::browse_child(dir_, e.name, true);
             rows_.action(e.name, "", "", [this, dir] { next_ = dir; });
         }
-        rows_.heading("Places");
+        rows_.heading(tr("Places", "常用位置", "常用位置", "場所"));
         for (const fw::BrowsePlace& p : places_) {
             const std::string dir = p.dir;
             rows_.action(p.name, p.dir, "", [this, dir] { next_ = dir; });

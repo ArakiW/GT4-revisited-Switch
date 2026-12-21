@@ -1,5 +1,6 @@
 #include "gt4r/app/ui_lang.h"
 
+#include "app/ui.h"
 #include "base/config.h"
 
 #if defined(__SWITCH__)
@@ -15,7 +16,10 @@ UiLang g_ui_lang = UiLang::En;
 UiLang ui_lang() { return g_ui_lang; }
 
 void set_ui_lang(UiLang lang) {
-    if (static_cast<std::uint8_t>(lang) < static_cast<std::uint8_t>(UiLang::Count)) g_ui_lang = lang;
+    if (static_cast<std::uint8_t>(lang) < static_cast<std::uint8_t>(UiLang::Count)) {
+        g_ui_lang = lang;
+        gt3r::set_ui_lang(static_cast<int>(g_ui_lang));
+    }
 }
 
 UiLang parse_ui_lang(std::string_view s) {

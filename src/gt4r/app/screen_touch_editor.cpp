@@ -4,6 +4,7 @@
 // shared engine's editor of the same controls, on this app's screens.
 
 #include "gt4r/app/app.h"
+#include "gt4r/app/ui_lang.h"
 #include "gt4r/input/player_controls.h"
 
 #include "app/screen_touch_overlay.h"
@@ -33,21 +34,37 @@ namespace {
 
 struct ControlName {
     const char* key;
-    const char* name;
+    const char* en;
+    const char* sc;
+    const char* tc;
+    const char* ja;
 };
 constexpr ControlName kNames[] = {
-    {"drive.gas", "Gas pedal"},       {"drive.brake", "Brake pedal"},   {"drive.up", "Shift up"},
-    {"drive.down", "Shift down"},     {"drive.handbrake", "Handbrake"}, {"drive.reverse", "Reverse"},
-    {"drive.pause", "Pause"},         {"drive.camera", "Camera"},       {"drive.steer", "Steering"},
-    {"menu.dpad", "D-pad"},           {"menu.buttons", "Face buttons"}, {"menu.l1", "L1"},
-    {"menu.r1", "R1"},                {"menu.select", "Select"},        {"menu.start", "Start"},
-    {"drive.music", "Song buttons"},  {"drive.extra", "Nitrous"},
-    {"drive.ghost", "Ghost"},         {"drive.line", "Racing line"},    {"drive.look", "Look back"},
+    {"drive.gas", "Gas pedal", "油门踏板", "油門踏板", "アクセル"},
+    {"drive.brake", "Brake pedal", "刹车踏板", "煞車踏板", "ブレーキ"},
+    {"drive.up", "Shift up", "升挡", "升檔", "シフトアップ"},
+    {"drive.down", "Shift down", "降挡", "降檔", "シフトダウン"},
+    {"drive.handbrake", "Handbrake", "手刹", "手煞車", "サイドブレーキ"},
+    {"drive.reverse", "Reverse", "倒车", "倒車", "リバース"},
+    {"drive.pause", "Pause", "暂停", "暫停", "一時停止"},
+    {"drive.camera", "Camera", "视角切换", "視角切換", "カメラ切替"},
+    {"drive.steer", "Steering", "转向区", "轉向區", "ステアリング"},
+    {"menu.dpad", "D-pad", "方向键", "方向鍵", "十字キー"},
+    {"menu.buttons", "Face buttons", "动作按键", "動作按鍵", "ボタン群"},
+    {"menu.l1", "L1", "L1", "L1", "L1"},
+    {"menu.r1", "R1", "R1", "R1", "R1"},
+    {"menu.select", "Select", "Select", "Select", "Select"},
+    {"menu.start", "Start", "Start", "Start", "Start"},
+    {"drive.music", "Song buttons", "切歌按钮", "切歌按鈕", "曲送り"},
+    {"drive.extra", "Nitrous", "氮气加速", "氮氣加速", "ニトロ"},
+    {"drive.ghost", "Ghost", "幽灵车", "幽靈車", "ゴースト"},
+    {"drive.line", "Racing line", "引导线", "引導線", "走行ライン"},
+    {"drive.look", "Look back", "后视", "後視", "後方確認"},
 };
 
 std::string_view control_name(std::string_view key) {
     for (const ControlName& n : kNames)
-        if (key == n.key) return n.name;
+        if (key == n.key) return tr(n.en, n.sc, n.tc, n.ja);
     return key;
 }
 
@@ -346,7 +363,7 @@ private:
             if (std::find(done.begin(), done.end(), std::string_view(wd.key)) != done.end()) continue;
             done.push_back(wd.key);
             const TouchRect b = ctl_.group_bounds(wd.key);
-            ui.text_center_in(b.x + dx - 20, b.w + 40, std::floor(b.y + b.h / 2 + dy - Ui::kChar / 2.0f), "HIDDEN",
+            ui.text_center_in(b.x + dx - 20, b.w + 40, std::floor(b.y + b.h / 2 + dy - Ui::kChar / 2.0f), tr("HIDDEN", "已隐藏", "已隱藏", "非表示"),
                               Color{255, 255, 255, 140});
         }
     }
@@ -419,15 +436,15 @@ private:
             tools_.push_back({r, id, std::move(label), primary});
             at = right ? at - w - kGap : at + w + kGap;
         };
-        add(x, 66, kDriving, "Driving", layout_ == TouchLayout::Driving);
-        add(x, 66, kMenus, "Menus", layout_ == TouchLayout::Menu);
+        add(x, 66, kDriving, tr("Driving", "驾驶", "駕駛", "レース"), layout_ == TouchLayout::Driving);
+        add(x, 66, kMenus, tr("Menus", "菜单", "選單", "メニュー"), layout_ == TouchLayout::Menu);
         float rx = panel_.right() - kPad;
-        add(rx, 56, kDone, "Done", false, true);
-        add(rx, 90, kResetLayout, "Reset layout", false, true);
+        add(rx, 56, kDone, tr("Done", "完成", "完成", "完了"), false, true);
+        add(rx, 90, kResetLayout, tr("Reset layout", "重置布局", "重設配置", "初期化"), false, true);
         if (sel_.empty()) return;
         y += kRow + kPad, rx = panel_.right() - kPad;
-        add(rx, 50, kResetOne, "Reset", false, true);
-        add(rx, 50, kHide, cfg_.hidden(sel_) ? "Show" : "Hide", false, true);
+        add(rx, 50, kResetOne, tr("Reset", "还原", "還原", "戻す"), false, true);
+        add(rx, 50, kHide, cfg_.hidden(sel_) ? tr("Show", "显示", "顯示", "表示") : tr("Hide", "隐藏", "隱藏", "隠す"), false, true);
         add(rx, 30, kBigger, "+", false, true);
         rx -= 42 + kGap; // the size between - and +
         add(rx, 30, kSmaller, "-", false, true);
@@ -457,8 +474,8 @@ private:
         const float row2 = p.y + 6 + 32 + 6, ty = std::floor(row2 + (32 - Ui::kChar) / 2.0f);
         if (sel_.empty()) {
             ui.text_center_in(p.x, p.w, ty,
-                              ui.touch() ? "Tap a control to edit it. Drag to move, pinch to resize."
-                                         : "Click a control to edit it. Drag to move, scroll to resize.",
+                              ui.touch() ? tr("Tap a control to edit it. Drag to move, pinch to resize.", "点击按钮以编辑：拖动移动，双指缩放。", "點擊按鈕以編輯：拖動移動，雙指縮放。", "タップして編集：ドラッグで移動、ピンチでサイズ変更。")
+                                         : tr("Click a control to edit it. Drag to move, scroll to resize.", "点击按钮以编辑：拖动移动，滚轮缩放。", "點擊按鈕以編輯：拖動移動，滾輪縮放。", "クリックして編集：ドラッグで移動、ホイールでサイズ変更。"),
                               colors::kDim);
             return;
         }

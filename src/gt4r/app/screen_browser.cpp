@@ -4,6 +4,7 @@
 
 #include "gt4r/app/app.h"
 #include "gt4r/app/page.h"
+#include "gt4r/app/ui_lang.h"
 
 #include "base/log.h"
 #include "formats/gs_memory.h"
@@ -49,7 +50,7 @@ std::string size_text(u64 bytes) {
     char b[32];
     if (bytes >= 10u << 20) std::snprintf(b, sizeof b, "%.1f MB", double(bytes) / (1 << 20));
     else if (bytes >= 10u << 10) std::snprintf(b, sizeof b, "%.1f KB", double(bytes) / (1 << 10));
-    else std::snprintf(b, sizeof b, "%llu bytes", static_cast<unsigned long long>(bytes));
+    else std::snprintf(b, sizeof b, tr("%llu bytes", "%llu 字节", "%llu 位元組", "%llu バイト"), static_cast<unsigned long long>(bytes));
     return b;
 }
 
@@ -128,7 +129,7 @@ public:
     }
 
     void render(App& app, Ui& ui) override {
-        ui.header("ASSET BROWSER", app.disc()->info().description + "   /" + dir_);
+        ui.header(tr("ASSET BROWSER", "资源浏览器", "資源瀏覽器", "アセットブラウザ"), app.disc()->info().description + "   /" + dir_);
         const int n = int(entries_.size());
         const int first = ui.list_window(n, sel_, kRows), over = mouse_.over(app, 0);
         mouse_.begin(), mouse_.rows(0, first, std::min(kRows, n - first), 4, 24, 250, 12);
@@ -153,11 +154,15 @@ public:
         } else {
             const DiscInfo& d = app.disc()->info();
             ui.text(px + 6, py + 6, d.description, colors::kAccent);
-            ui.text(px + 6, py + 18, d.serial + "  version " + d.version + "  " + d.video, colors::kDim);
+            ui.text(px + 6, py + 18, d.serial + tr("  version ", "  版本 ", "  版本 ", "  バージョン ") + d.version + "  " + d.video, colors::kDim);
             float y = py + 36;
             for (const VolumeInfo& v : app.disc()->volumes())
-                ui.text(px + 6, y, v.name + ": " + std::to_string(v.files) + " files, " + size_text(v.size), colors::kText), y += 12;
-            if (!d.verified) ui.text(px + 6, y + 6, d.modified ? "A modified copy of this release." : "This release has not been tested.", colors::kBad);
+                ui.text(px + 6, y, v.name + ": " + tr_count(v.files, "file", "files", "个文件", "個檔案", "ファイル") + ", " + size_text(v.size), colors::kText), y += 12;
+            if (!d.verified)
+                ui.text(px + 6, y + 6,
+                        d.modified ? tr("A modified copy of this release.", "此版本的修改版镜像。", "此版本的修改版映像。", "改変コピーです。")
+                                   : tr("This release has not been tested.", "此版本尚未经过验证。", "此版本尚未經過驗證。", "未検証のリリースです。"),
+                        colors::kBad);
         }
         if (movie_.active() && movie_.texture()) {
             movie_.draw(ui.renderer(), movie_.fit_4_3(px + 6, py + 32, pw - 12, ph - 52));
@@ -189,8 +194,15 @@ public:
             const double pos = app.audio().music_position(), len = app.audio().music_length();
             ui.bar(px + 6, Ui::kHeight - 40, pw - 12, 6, len > 0 ? float(pos / len) : 0.0f, colors::kAccent);
         }
-        ui.footer(models_.empty() ? "{Cross}: open  {Triangle}: up  {L1}/{R1}: page  {Left/Right}: texture  {Circle}: stop  {Select}: another disc"
-                                  : "{Cross}: open  {Square}: view models  {Triangle}: up  {L1}/{R1}: page  {Left/Right}: texture  {Circle}: stop");
+        ui.footer(models_.empty()
+                      ? tr("{Cross}: open  {Triangle}: up  {L1}/{R1}: page  {Left/Right}: texture  {Circle}: stop  {Select}: another disc",
+                           "{Cross}: 打开  {Triangle}: 上级  {L1}/{R1}: 翻页  {Left/Right}: 切换贴图  {Circle}: 停止  {Select}: 换盘",
+                           "{Cross}: 開啟  {Triangle}: 上層  {L1}/{R1}: 翻頁  {Left/Right}: 切換貼圖  {Circle}: 停止  {Select}: 換碟",
+                           "{Cross}: 開く  {Triangle}: 上へ  {L1}/{R1}: ページ  {Left/Right}: テクスチャ  {Circle}: 停止  {Select}: ディスク変更")
+                      : tr("{Cross}: open  {Square}: view models  {Triangle}: up  {L1}/{R1}: page  {Left/Right}: texture  {Circle}: stop",
+                           "{Cross}: 打开  {Square}: 查看 3D 模型  {Triangle}: 上级  {L1}/{R1}: 翻页  {Left/Right}: 切换贴图  {Circle}: 停止",
+                           "{Cross}: 開啟  {Square}: 檢視 3D 模型  {Triangle}: 上層  {L1}/{R1}: 翻頁  {Left/Right}: 切換貼圖  {Circle}: 停止",
+                           "{Cross}: 開く  {Square}: 3Dモデル表示  {Triangle}: 上へ  {L1}/{R1}: ページ  {Left/Right}: テクスチャ  {Circle}: 停止"));
     }
 
 private:
@@ -215,9 +227,9 @@ private:
     std::string where(App& app, const std::string& path, u64 size) {
         std::string s = size_text(size);
         const std::string src = app.vfs()->source_of(path);
-        if (src != "disc") return s + ", from the mod " + src;
+        if (src != "disc") return s + tr(", from the mod ", "，来自 Mod ", "，來自 Mod ", "、Mod由来：") + src;
         if (const ImageFile* f = app.disc()->file(path)) {
-            if (f->packed) s += ", packed (" + size_text(f->stored_size) + " on the disc)";
+            if (f->packed) s += std::string(tr(", packed (", "，已压缩（盘内 ", "，已壓縮（碟內 ", "、圧縮（")) + size_text(f->stored_size) + tr(" on the disc)", "）", "）", "）");
             s += ", " + app.disc()->volumes()[f->volume].name;
         }
         return s;
@@ -228,8 +240,15 @@ private:
         const std::string path = preview_.path;
         if (course_) {
             movie_.stop();
-            app.push(make_model_viewer(path, {"Scenery", "Scenery, backdrop and sky", "Reflection scenery", "Backdrop", "Sky", "Road, walls and start grid",
-                                        "Scenery with the road over it"},
+            app.push(make_model_viewer(
+                path,
+                {tr("Scenery", "场景", "場景", "背景"),
+                 tr("Scenery, backdrop and sky", "场景、远景与天空", "場景、遠景與天空", "背景・遠景・空"),
+                 tr("Reflection scenery", "反射环境场景", "反射環境場景", "反射用背景"),
+                 tr("Backdrop", "远景", "遠景", "遠景"),
+                 tr("Sky", "天空", "天空", "空"),
+                 tr("Road, walls and start grid", "路面、护墙与发车格", "路面、護牆與發車格", "路面・壁・グリッド"),
+                 tr("Scenery with the road over it", "完整场景与路面", "完整場景與路面", "背景と路面")},
                                        [path](App& a, size_t i) {
                                            const std::optional<Bytes> data = a.vfs()->read(path);
                                            if (!data) throw FormatError("Could not read " + path);
@@ -243,7 +262,7 @@ private:
         std::vector<std::string> items;
         for (const auto& [off, h] : models_) {
             char b[96];
-            std::snprintf(b, sizeof b, "@%zx  %u models, %u shapes", off, h.models, h.shapes);
+            std::snprintf(b, sizeof b, tr("@%zx  %u models, %u shapes", "@%zx  %u 模型, %u 几何体", "@%zx  %u 模型, %u 幾何體", "@%zx  %u モデル, %u 形状"), off, h.models, h.shapes);
             items.push_back(b);
         }
         std::vector<size_t> offsets;
@@ -267,7 +286,7 @@ private:
         if (ends_with(path, ".ads")) {
             const auto stream = app.vfs()->open_stream(path);
             const bool ok = app.audio().play_music(*app.vfs(), path, false);
-            preview_.summary = where(app, path, stream ? stream->size : 0) + (ok ? ", playing" : ", could not play this stream");
+            preview_.summary = where(app, path, stream ? stream->size : 0) + (ok ? tr(", playing", "，正在播放", "，正在播放", "、再生中") : tr(", could not play this stream", "，无法播放此音频流", "，無法播放此音訊流", "、再生できません"));
             return;
         }
         if (ends_with(path, ".sqt") || ends_with(path, ".ins")) { // sequenced music and effect banks
@@ -285,17 +304,17 @@ private:
                 movie_.start(gt4r::open_movie(*app.vfs(), path), app.audio().music_volume());
                 const gt3r::video::MovieInfo& info = movie_.info();
                 char b[96];
-                std::snprintf(b, sizeof b, ", movie %dx%d %.2f fps", info.width, info.height, info.frame_rate);
+                std::snprintf(b, sizeof b, tr(", movie %dx%d %.2f fps", "，视频 %dx%d %.2f fps", "，影片 %dx%d %.2f fps", "、動画 %dx%d %.2f fps"), info.width, info.height, info.frame_rate);
                 preview_.summary += b;
             } catch (const std::exception& e) {
                 LOG_WARN("Movie %s: %s", path.c_str(), e.what());
-                preview_.summary += ", could not play this movie";
+                preview_.summary += tr(", could not play this movie", "，无法播放此视频", "，無法播放此影片", "、動画を再生できません");
             }
             return;
         }
         const auto stream = app.vfs()->open_stream(path);
         if (stream && stream->size > kMaxPreviewBytes) {
-            preview_.summary = where(app, path, stream->size) + ", too large to preview";
+            preview_.summary = where(app, path, stream->size) + tr(", too large to preview", "，文件过大无法预览", "，檔案過大無法預覽", "、サイズ超過のためプレビュー不可");
             return;
         }
         std::optional<Bytes> data;
@@ -305,7 +324,7 @@ private:
             LOG_WARN("%s: %s", path.c_str(), e.what());
         }
         if (!data) {
-            preview_.summary = "Could not read this file";
+            preview_.summary = tr("Could not read this file", "无法读取此文件", "無法讀取此檔案", "ファイルを読み込めませんでした");
             return;
         }
         preview_.head.assign(data->begin(), data->begin() + std::min<size_t>(data->size(), 128));
@@ -344,11 +363,12 @@ private:
             }
         }
         course_ = course::CourseFile::looks_like_course(*data);
-        if (course_) preview_.summary += ", a course";
-        else if (!models_.empty()) preview_.summary += ", " + std::to_string(models_.size()) + " model set(s)";
+        if (course_) preview_.summary += tr(", a course", "，赛道文件", "，賽道檔案", "、コース");
+        else if (!models_.empty()) preview_.summary += ", " + tr_count(models_.size(), "model set", "model sets", "组模型", "組模型", "モデルセット");
         if (total) {
-            preview_.summary += ", " + std::to_string(total) + " texture(s)";
-            if (total > preview_.textures.size()) preview_.summary += " (first " + std::to_string(preview_.textures.size()) + " shown)";
+            preview_.summary += ", " + tr_count(total, "texture", "textures", "张贴图", "張貼圖", "テクスチャ");
+            if (total > preview_.textures.size())
+                preview_.summary += std::string(tr(" (first ", "（仅显示前 ", "（僅顯示前 ", "（先頭")) + std::to_string(preview_.textures.size()) + tr(" shown)", " 张）", " 張）", "枚表示）");
         }
     }
 

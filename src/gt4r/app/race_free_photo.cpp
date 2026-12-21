@@ -1,6 +1,7 @@
 // The free photo mode (app/race_free_photo.h).
 
 #include "gt4r/app/race_free_photo.h"
+#include "gt4r/app/ui_lang.h"
 
 #include "base/file.h"
 #include "base/log.h"
@@ -144,15 +145,16 @@ void RaceFreePhoto::resolve_follow() {
 void RaceFreePhoto::focus() {
     const std::optional<std::pair<float, int>> hit = race_.hit ? race_.hit(camera_.eye(), camera_.forward(), 2000.0f) : std::nullopt;
     if (!hit) {
-        say("Nothing under the crosshair to focus on");
+        say(tr("Nothing under the crosshair to focus on", "准星下没有可对焦的物体", "準星下沒有可對焦的物體", "照準にピントを合わせる対象がありません"));
         return;
     }
     focus_ = hit->first, focus_car_ = hit->second;
     resolve_follow();
     camera_.wake(), save_ = false; // (a new photo, focused there)
     focus_flash_ = kFocusFlashTime;
-    char t[48];
-    std::snprintf(t, sizeof t, "Focus %.1f m%s", double(hit->first), hit->second >= 0 ? " (a car)" : "");
+    char t[64];
+    std::snprintf(t, sizeof t, "%s %.1f m%s", tr("Focus", "对焦", "對焦", "フォーカス"), double(hit->first),
+                  hit->second >= 0 ? tr(" (a car)", "（车辆）", "（車輛）", "（車両）") : "");
     say(t);
 }
 
@@ -188,7 +190,7 @@ void RaceFreePhoto::update(App& app, const MenuInput& m, double dt) {
     }
     if (pressed(PadButton::L3)) {
         fast_ = !fast_;
-        say(fast_ ? "Fast move on" : "Fast move off");
+        say(fast_ ? tr("Fast move on", "快速移动：开", "快速移動：開", "高速移動：オン") : tr("Fast move off", "快速移动：关", "快速移動：關", "高速移動：オフ"));
     }
     // The camera menu: Start / MENU shows or hides it; Up / Down its row, Left / Right the row's value (touch: < and >).
     if (pressed(PadButton::Start) || touch.action_pressed(TouchAction::PhotoMenu)) menu_ = !menu_;
@@ -226,7 +228,7 @@ void RaceFreePhoto::update(App& app, const MenuInput& m, double dt) {
     focus_flash_ = std::max(0.0, focus_flash_ - dt);
     if (m.pressed(PadButton::Cross)) {
         save_ = true;
-        if (!finished()) say("The photo is saved when it is finished");
+        if (!finished()) say(tr("The photo is saved when it is finished", "渲染完成后将自动保存照片", "渲染完成後將自動儲存照片", "レンダリング完了後に写真を保存します"));
     }
     // The camera menu hides once the photo is finished and nothing has been pressed for a while (touch: the controls fade with it).
     input_idle_ = edge != 0 || moved || g.any() ? 0.0 : input_idle_ + dt;
@@ -283,7 +285,7 @@ void RaceFreePhoto::save(App& app) {
     std::vector<u32> px;
     int w = 0, h = 0;
     if (!race_.world->read_picture(px, w, h)) {
-        say("Could not save the photo");
+        say(tr("Could not save the photo", "无法保存照片", "無法儲存照片", "写真を保存できませんでした"));
         return;
     }
     const std::string dir = app.data_dir() + "screenshots";
@@ -295,31 +297,61 @@ void RaceFreePhoto::save(App& app) {
     for (int n = 2; gt3r::host_path_exists(path); ++n) path = dir + "/GT4R photo " + stamp + " (" + std::to_string(n) + ").png";
     if (gt3r::write_host_file(path, gt3r::encode_png(u32(w), u32(h), px))) {
         LOG_INFO("Photo saved: %s (%dx%d)", path.c_str(), w, h);
-        say("Photo saved");
+        say(tr("Photo saved", "照片已保存", "照片已儲存", "写真を保存しました"));
     } else {
-        say("Could not save the photo");
+        say(tr("Could not save the photo", "无法保存照片", "無法儲存照片", "写真を保存できませんでした"));
     }
 }
 
+namespace {
+
+const char* photo_follow_label(race3::PhotoFollow f) {
+    switch (f) {
+    case race3::PhotoFollow::Roadside: return tr("Roadside", "路边追拍", "路邊追拍", "路肩");
+    case race3::PhotoFollow::FixedToCar: return tr("Fixed to car", "跟随车身", "跟隨車身", "車載固定");
+    default: return race3::photo_follow_name(f);
+    }
+}
+
+const char* photo_orientation_label(race3::PhotoOrientation o) {
+    switch (o) {
+    case race3::PhotoOrientation::Landscape: return tr("Landscape", "横屏", "橫屏", "横向き");
+    case race3::PhotoOrientation::Portrait: return tr("Portrait", "竖屏", "豎屏", "縦向き");
+    default: return race3::photo_orientation_name(o);
+    }
+}
+
+const char* photo_grid_label(race3::PhotoGrid g) {
+    switch (g) {
+    case race3::PhotoGrid::Off: return tr("Off", "关", "關", "オフ");
+    case race3::PhotoGrid::Thirds: return tr("Rule of thirds", "三分构图", "三分構圖", "三分割");
+    case race3::PhotoGrid::Diagonals: return tr("Diagonals", "对角线", "對角線", "対角線");
+    case race3::PhotoGrid::GoldenTriangle: return tr("Golden triangle", "黄金三角", "黃金三角", "黄金三角");
+    default: return race3::photo_grid_name(g);
+    }
+}
+
+} // namespace
+
 std::vector<std::string> RaceFreePhoto::menu_values() const {
-    return {race3::photo_follow_name(camera_.follow()), shutter_name(camera_.shutter()), fstop_name(fstop_), race3::photo_aspect_name(aspect_),
-            race3::photo_orientation_name(orientation_), race3::photo_grid_name(grid_)};
+    return {photo_follow_label(camera_.follow()), shutter_name(camera_.shutter()), fstop_name(fstop_), race3::photo_aspect_name(aspect_),
+            photo_orientation_label(orientation_), photo_grid_label(grid_)};
 }
 
 std::string RaceFreePhoto::status() const {
-    std::string s = race3::photo_follow_name(camera_.follow());
+    std::string s = photo_follow_label(camera_.follow());
     s += ", " + shutter_name(camera_.shutter()) + ", " + fstop_name(fstop_);
     char mm[16];
     std::snprintf(mm, sizeof mm, " %.0f mm", double(focal_mm()));
     s += mm;
     s += ", " + std::string(race3::photo_aspect_name(aspect_));
-    if (orientation_ == race3::PhotoOrientation::Portrait) s += " portrait";
+    if (orientation_ == race3::PhotoOrientation::Portrait) s += tr(" portrait", " 竖屏", " 豎屏", " 縦");
     if (focus_) {
-        char b[24];
-        std::snprintf(b, sizeof b, ", focus %.1f m", double(*focus_));
+        char b[40];
+        std::snprintf(b, sizeof b, ", %s %.1f m", tr("focus", "对焦", "對焦", "焦点"), double(*focus_));
         s += b;
     }
-    if (fast_) s += ", fast";
+    if (fast_) s += tr(", fast", "，快速", "，快速", "、高速");
     return s;
 }
 
@@ -358,16 +390,23 @@ void RaceFreePhoto::draw_finder(App& app, Ui& ui, const SDL_FRect& fr) {
     }
     // The camera menu (touch: the controls' own rows).
     if (menu_ && !touch) {
-        static constexpr const char* kNames[kMenuRows] = {"Camera", "Shutter", "Aperture", "Aspect", "Orientation", "Grid"};
+        const char* kNames[kMenuRows] = {
+            tr("Camera", "相机模式", "相機模式", "カメラ"),
+            tr("Shutter", "快门速度", "快門速度", "シャッター"),
+            tr("Aperture", "光圈", "光圈", "絞り"),
+            tr("Aspect", "画幅比例", "畫幅比例", "比率"),
+            tr("Orientation", "方向", "方向", "向き"),
+            tr("Grid", "构图网格", "構圖網格", "グリッド"),
+        };
         const std::vector<std::string> values = menu_values();
         const float mw = 240, x = W / 2 - mw / 2, y = 14;
         ui.fill(x, y, mw, 26 + 18.0f * kMenuRows, Color{0, 0, 0, 170});
-        ui.text(x + 8, y + 6, "CAMERA MENU   ({Start} hides)", colors::kAccent);
+        ui.text(x + 8, y + 6, tr("CAMERA MENU   ({Start} hides)", "相机菜单   ({Start} 隐藏)", "相機選單   ({Start} 隱藏)", "カメラメニュー   ({Start} 非表示)"), colors::kAccent);
         for (int i = 0; i < kMenuRows; ++i) {
             const float ry = y + 24 + float(i) * 18;
             if (i == menu_row_) ui.fill(x + 4, ry - 3, mw - 8, 15, colors::kHighlight);
             ui.text(x + 8, ry, kNames[i], colors::kText);
-            ui.text(x + 72, ry, "< " + values[size_t(i)] + " >", colors::kText);
+            ui.text(x + 76, ry, "< " + values[size_t(i)] + " >", colors::kText);
         }
     }
     if (message_time_ > 0 && !message_.empty()) {
@@ -381,11 +420,19 @@ void RaceFreePhoto::draw_finder(App& app, Ui& ui, const SDL_FRect& fr) {
     if (building) ui.fill(0, H - 3, W * float(n) / float(race3::kPhotoSamples), 3, colors::kAccent);
     const bool legend = legend_ && (!done || input_idle_ < kLegendIdleHide);
     if (legend) {
-        const std::string head = "PHOTO MODE   " + status();
-        const char* l1 = touch ? "Stick move   Drag aim   Pinch zoom   Hold crosshair focus"
-                               : "{LStick} move ({L3} fast)   {RStick} turn   {L2}/{R2} height   {L1}/{R1} zoom   {Triangle}+{L1}/{R1} roll";
-        const char* l2 = touch ? "UP/DOWN height   ROLL   MENU camera, shutter   SAVE   BACK"
-                               : "Hold {Square} focus   {Start} camera menu   {Cross} save   {Select}/{Circle} exit";
+        const std::string head = std::string(tr("PHOTO MODE   ", "拍照模式   ", "拍照模式   ", "フォトモード   ")) + status();
+        const char* l1 = touch
+                             ? tr("Stick move   Drag aim   Pinch zoom   Hold crosshair focus", "摇杆移动   拖动转向   双指缩放   长按准星对焦", "搖桿移動   拖動轉向   雙指縮放   長按準星對焦", "スティック移動   ドラッグ回転   ピンチズーム   照準長押し焦点")
+                             : tr("{LStick} move ({L3} fast)   {RStick} turn   {L2}/{R2} height   {L1}/{R1} zoom   {Triangle}+{L1}/{R1} roll",
+                                  "{LStick} 移动({L3} 加速)  {RStick} 视角  {L2}/{R2} 高度  {L1}/{R1} 变焦  {Triangle}+{L1}/{R1} 旋转",
+                                  "{LStick} 移動({L3} 加速)  {RStick} 視角  {L2}/{R2} 高度  {L1}/{R1} 變焦  {Triangle}+{L1}/{R1} 旋轉",
+                                  "{LStick} 移動({L3} 高速)  {RStick} 視点  {L2}/{R2} 高さ  {L1}/{R1} ズーム  {Triangle}+{L1}/{R1} 傾き");
+        const char* l2 = touch
+                             ? tr("UP/DOWN height   ROLL   MENU camera, shutter   SAVE   BACK", "UP/DOWN 高度   ROLL 倾角   MENU 相机设置   SAVE 保存   BACK 返回", "UP/DOWN 高度   ROLL 傾角   MENU 相機設定   SAVE 儲存   BACK 返回", "UP/DOWN 高さ   ROLL 傾き   MENU 設定   SAVE 保存   BACK 戻る")
+                             : tr("Hold {Square} focus   {Start} camera menu   {Cross} save   {Select}/{Circle} exit",
+                                  "长按 {Square} 对焦   {Start} 相机菜单   {Cross} 保存   {Select}/{Circle} 退出",
+                                  "長按 {Square} 對焦   {Start} 相機選單   {Cross} 儲存   {Select}/{Circle} 退出",
+                                  "{Square} 長押し焦点   {Start} カメラメニュー   {Cross} 保存   {Select}/{Circle} 終了");
         const float w = std::ceil(std::max({Ui::text_width(l1), Ui::text_width(l2), Ui::text_width(head)})) + 16;
         const float top = H - (touch ? 58.0f : 66.0f); // (on a touch screen between the stick and UP / DOWN, under the finder)
         ui.fill(W / 2 - w / 2, top, w, 54, Color{0, 0, 0, 170});
@@ -395,10 +442,12 @@ void RaceFreePhoto::draw_finder(App& app, Ui& ui, const SDL_FRect& fr) {
         return;
     }
     if (building) { // what this photo took from the crosshair
-        std::string what = mode_ == race3::PhotoMode::Pan ? "Panning with the car" : mode_ == race3::PhotoMode::Fixed ? "Fixed to the car" : "Still camera";
+        std::string what = mode_ == race3::PhotoMode::Pan ? tr("Panning with the car", "跟随车辆摇拍", "跟隨車輛搖拍", "流し撮り中")
+                         : mode_ == race3::PhotoMode::Fixed ? tr("Fixed to the car", "固定于车身", "固定於車身", "車載固定")
+                                                            : tr("Still camera", "静止相机", "靜止相機", "静止カメラ");
         if (focus_) {
-            char b[32];
-            std::snprintf(b, sizeof b, ", focus %.1f m", double(*focus_));
+            char b[48];
+            std::snprintf(b, sizeof b, ", %s %.1f m", tr("focus", "对焦", "對焦", "焦点"), double(*focus_));
             what += b;
         }
         const float w = std::ceil(Ui::text_width(what)) + 12, x = touch ? W / 2 - w / 2 : 8;
@@ -406,7 +455,9 @@ void RaceFreePhoto::draw_finder(App& app, Ui& ui, const SDL_FRect& fr) {
         ui.text(x + 6, H - 18, what, colors::kText);
     }
     if (touch) return;
-    const std::string hint = !building && camera_.still() && !save_ ? "{Cross} save photo   {Start} camera menu" : "{Start} camera menu";
+    const std::string hint = !building && camera_.still() && !save_
+                                 ? tr("{Cross} save photo   {Start} camera menu", "{Cross} 保存照片   {Start} 相机菜单", "{Cross} 儲存照片   {Start} 相機選單", "{Cross} 写真を保存   {Start} カメラメニュー")
+                                 : tr("{Start} camera menu", "{Start} 相机菜单", "{Start} 相機選單", "{Start} カメラメニュー");
     const float w = std::ceil(Ui::text_width(hint)) + 16;
     ui.fill(W - w - 8, H - 26, w, 18, Color{0, 0, 0, 120});
     ui.text(W - w, H - 21, hint, colors::kText);

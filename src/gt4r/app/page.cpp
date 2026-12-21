@@ -417,7 +417,7 @@ void FileWindow::open_folder(App& app) {
 #elif defined(SDL_PLATFORM_ANDROID)
     // (Any folder the picker offers, kept: FolderUse::Saves.)
     if (!gt3r::platform::start_folder_pick(app.window(), "", gt3r::platform::FolderUse::Saves))
-        slot_->error = "A folder picker could not be shown", slot_->answered = true;
+        slot_->error = tr("A folder picker could not be shown", "无法打开文件夹选择器", "無法開啟資料夾選擇器", "フォルダ選択を開けませんでした"), slot_->answered = true;
     else folder_pick_ = true;
     return;
 #endif
@@ -444,8 +444,8 @@ bool FileWindow::take(std::string& path, std::string& error) {
         using Kind = gt3r::platform::FolderAnswer::Kind;
         const std::lock_guard<std::mutex> lock(slot_->lock);
         if (answer->kind == Kind::Picked) slot_->path = answer->path;
-        else if (answer->kind == Kind::NotKept) slot_->error = "That folder's app doesn't let the game keep using it: choose another";
-        else if (answer->kind != Kind::Cancelled) slot_->error = "A folder picker could not be shown";
+        else if (answer->kind == Kind::NotKept) slot_->error = tr("That folder's app doesn't let the game keep using it: choose another", "无法保持该文件夹的访问权限，请选择其他目录", "無法保持該資料夾的存取權限，請選擇其他目錄", "このフォルダのアクセス権を保持できません：別のフォルダを選んでください");
+        else if (answer->kind != Kind::Cancelled) slot_->error = tr("A folder picker could not be shown", "无法打开文件夹选择器", "無法開啟資料夾選擇器", "フォルダ選択を開けませんでした");
         slot_->answered = true;
     }
     {

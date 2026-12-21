@@ -2,10 +2,12 @@
 // pages, the asset browser.
 
 #include "gt4r/app/app.h"
+#include "gt4r/app/suspend_resume.h"
 #include "gt4r/app/ui_lang.h"
 #include "gt4r/settings/wheel_choice.h"
 #include "gt4r/app/screen_saves.h"
 #include "gt4r/app/page.h"
+#include "gt4r/race/suspend_ux.h"
 
 #include "base/log.h"
 #include "gt4r/formats/course/course_file.h"
@@ -75,10 +77,14 @@ public:
 
     void update(App& app, double) override {
         const MenuInput& m = app.menu();
-        if (items_.empty() || disc_ != app.disc() || built_lang_ != app.language()) build(app);
+        const std::string stamp = !developer_ && app.disc() ? suspend_saves_of(app).stamp() : std::string();
+        if (items_.empty() || disc_ != app.disc() || stamp != suspend_stamp_ || built_lang_ != app.language()) {
+            suspend_stamp_ = stamp;
+            build(app);
+        }
         sel_ = std::clamp(sel_ + m.vertical(), 0, int(items_.size()) - 1);
         // Allow Left/Right on the Language row directly from the Hub screen!
-        if (!items_.empty() && items_[size_t(sel_)].action == 32) {
+        if (!items_.empty() && items_[size_t(sel_)].action == 33) {
             if (const int h = m.horizontal()) {
                 const int n = int(UiLang::Count);
                 const int next = (int(app.language()) + h + n) % n;
@@ -107,6 +113,7 @@ public:
                 case 5: app.push(make_menu_viewer(app)); break;
                 case 6: app.push(make_race_screen(app)); break;
                 case 7: app.push(make_game_screen(app)); break;
+                case 32: app.push(make_suspended_screen(app)); break;
                 case 26: app.push(make_quick_race_screen(app)); break;
                 case 30: app.push(make_event_creator_screen(app)); break;
                 case 28: app.push(make_online_game_screen(app)); break;
@@ -118,7 +125,7 @@ public:
                 case 21: app.push(make_settings_screen(app, kModsPage)); break;
                 case 23: app.push(make_hub_screen(true)); break;
                 case 25: app.push(make_settings_screen(app, kDiscPage)); break;
-                case 32: {
+                case 33: {
                     const int n = int(UiLang::Count);
                     app.set_language(static_cast<UiLang>((int(app.language()) + 1) % n));
                     break;
@@ -152,8 +159,8 @@ public:
             const bool on = int(i) == sel_;
             ui.fill_round(20, y - 4, 300, row - 3, 4, on ? colors::kHighlight : colors::kPanel);
             ui.text(30, y + 1, items_[i].label, on ? colors::kText : colors::kDim);
-            const std::string note = (items_[i].action == 32 && on) ? "< " + items_[i].note + " >" : items_[i].note;
-            ui.text_right(312, y + 1, Ui::elide(note, 190), (items_[i].action == 32 && on) ? colors::kAccent : colors::kDim);
+            const std::string note = (items_[i].action == 33 && on) ? "< " + items_[i].note + " >" : items_[i].note;
+            ui.text_right(312, y + 1, Ui::elide(note, 190), (items_[i].action == 33 && on) ? colors::kAccent : colors::kDim);
         }
         mouse_.rows(0, 0, int(items_.size()), 20, y0 - 4, 300, row);
         float y = 76;
@@ -177,8 +184,8 @@ public:
                          "遊戲中點擊標題或 GT 生涯地圖旁的 GT4R menu 即可返回此處。",
                          "ゲーム中、タイトルや GT モードのマップ横の GT4R menu をタップするとここに戻ります。")
                     : tr("In the game, press {Select} on the title or Gran Turismo mode's map, or click GT4R menu beside them, to come back here.",
-                         "在标题画面或 GT 生涯地图按 {Select}，或点击旁的 GT4R menu 即可返回此处。",
-                         "在標題畫面或 GT 生涯地圖按 {Select}，或點擊旁的 GT4R menu 即可返回此處。",
+                         "在标题画面或 GT 生涯地图按 {Select}，或点击一旁的 GT4R menu 即可返回此处。",
+                         "在標題畫面或 GT 生涯地圖按 {Select}，或點擊一旁的 GT4R menu 即可返回此處。",
                          "タイトル画面や GT モード地図で {Select} を押すか、横の GT4R menu を選ぶとここに戻ります。"));
             for (const std::string& line : Ui::wrap(back_tip, 280))
                 ui.text(340, y, line, colors::kDim), y += 12;
@@ -199,7 +206,7 @@ public:
         }
         const std::string error = error_.empty() ? app.last_error() : error_; // (or the disc image that could not be opened)
         for (const std::string& line : Ui::wrap(error, 280)) ui.text(340, y + 8, line, colors::kBad), y += 12;
-        const bool on_lang = !items_.empty() && items_[size_t(std::clamp(sel_, 0, int(items_.size()) - 1))].action == 32;
+        const bool on_lang = !items_.empty() && items_[size_t(std::clamp(sel_, 0, int(items_.size()) - 1))].action == 33;
         ui.footer(developer_ ? tr("{Up/Down}: select  {Cross}: open  {Triangle}: back",
                                   "{Up/Down}: 选择  {Cross}: 打开  {Triangle}: 返回",
                                   "{Up/Down}: 選擇  {Cross}: 開啟  {Triangle}: 返回",
@@ -235,6 +242,17 @@ private:
                                             "從頭啟動《跑車浪漫旅 4》：開場動畫與標題畫面。",
                                             "グランツーリスモ4を最初から起動します。"),
                               7});
+            if (!prologue) {
+                const std::vector<race::suspend::SuspendedRun> runs = suspend_saves_of(app).runs();
+                if (!runs.empty())
+                    items_.push_back({tr("Resume race", "继续中途比赛", "繼續中途比賽", "中断レースを再開"),
+                                      race::suspend::run_title(runs.front()),
+                                      tr("Continue a suspended race.",
+                                         "继续之前中断保存的比赛。",
+                                         "繼續之前中斷儲存的比賽。",
+                                         "中断保存したレースを再開します。"),
+                                      32});
+            }
             items_.push_back({tr("Quick race", "快速比赛", "快速比賽", "クイックレース"), "",
                               prologue ? tr("Arcade's single race on any of its courses with any of its cars. Nothing is saved to your game.",
                                             "在任意赛道用任意车辆进行街机单人比赛（不写入存档）。",
@@ -309,7 +327,7 @@ private:
                                  "切换 GT4R 额外菜单界面语言：English / 简体中文 / 繁體中文 / 日本語（即时生效并自动保存）。",
                                  "切換 GT4R 額外選單介面語言：English / 简体中文 / 繁體中文 / 日本語（即時生效並自動儲存）。",
                                  "GT4R追加メニューの表示言語を切り替えます：English / 简体中文 / 繁體中文 / 日本語。"),
-                              32});
+                              33});
             items_.push_back({tr("Developer tools", "开发者工具", "開發者工具", "開発者ツール"), "",
                               tr("Viewers for the disc's cars, courses, menu pages and files, and a race set up by hand.",
                                  "3D 车模/赛道查看器、菜单页调试、光盘资源浏览器与自定义快速发车。",
@@ -366,6 +384,7 @@ private:
     UiLang built_lang_ = UiLang::En;
     std::vector<Item> items_;
     const Disc* disc_ = nullptr;
+    std::string suspend_stamp_;
     RowPointer mouse_;
     int sel_ = 0;
     std::string error_;

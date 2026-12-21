@@ -4,6 +4,7 @@
 
 #include "gt4r/app/app.h"
 #include "gt4r/app/page.h"
+#include "gt4r/app/ui_lang.h"
 
 #include "base/log.h"
 #include "render/camera.h"
@@ -93,7 +94,7 @@ public:
             }
             return;
         }
-        ui.header("3D VIEWER: " + title_, items_.empty() ? "" : items_[size_t(std::max(loaded_, 0))]);
+        ui.header(std::string(tr("3D VIEWER: ", "3D 预览：", "3D 預覽：", "3Dビューア：")) + title_, items_.empty() ? "" : items_[size_t(std::max(loaded_, 0))]);
         const SDL_FRect vr = view_rect();
         if (view_ && model_) {
             std::vector<render::DrawItem> draw{{model_.get(), {}, -2}};
@@ -101,15 +102,24 @@ public:
             view_->draw(ui.renderer(), vr, camera_, draw, options_);
         } else {
             ui.fill(vr.x, vr.y, vr.w, vr.h, colors::kPanel);
-            const char* msg = !app.gpu() ? "3D drawing is not available on this system" : items_.empty() ? "Nothing to show" : "Loading...";
+            const char* msg = !app.gpu() ? tr("3D drawing is not available on this system", "当前系统不支持 3D 渲染", "目前系統不支援 3D 渲染", "3D描画を利用できません")
+                            : items_.empty() ? tr("Nothing to show", "无可显示内容", "無可顯示內容", "表示対象がありません")
+                                             : tr("Loading...", "正在加载...", "正在載入...", "読込中...");
             if (!error_.empty()) msg = "";
             ui.text_center_in(vr.x, vr.w, vr.y + vr.h / 2 - 4, msg, colors::kDim);
         }
         if (!error_.empty()) ui.text(vr.x + 6, vr.y + 6, Ui::clip(error_, vr.w - 12), colors::kBad);
         if (!fullscreen_) draw_list(ui);
         draw_stats(ui, vr);
-        ui.footer(fullscreen_ ? "Stick: orbit  {L1}/{R1}: zoom  {Cross}: spin  {Square}: wireframe  {Select}: detail level  {Triangle}: back"
-                              : "{Up/Down}: select  {Cross}: view  {Square}: wireframe  {L1}/{R1}: zoom  {Triangle}: back");
+        ui.footer(fullscreen_
+                      ? tr("Stick: orbit  {L1}/{R1}: zoom  {Cross}: spin  {Square}: wireframe  {Select}: detail level  {Triangle}: back",
+                           "摇杆: 旋转  {L1}/{R1}: 缩放  {Cross}: 自动旋转  {Square}: 线框  {Select}: 细节层级  {Triangle}: 返回",
+                           "搖桿: 旋轉  {L1}/{R1}: 縮放  {Cross}: 自動旋轉  {Square}: 線框  {Select}: 細節層級  {Triangle}: 返回",
+                           "スティック: 回転  {L1}/{R1}: ズーム  {Cross}: 自動回転  {Square}: ワイヤー  {Select}: LOD  {Triangle}: 戻る")
+                      : tr("{Up/Down}: select  {Cross}: view  {Square}: wireframe  {L1}/{R1}: zoom  {Triangle}: back",
+                           "{Up/Down}: 选择  {Cross}: 全屏查看  {Square}: 线框  {L1}/{R1}: 缩放  {Triangle}: 返回",
+                           "{Up/Down}: 選擇  {Cross}: 全螢幕檢視  {Square}: 線框  {L1}/{R1}: 縮放  {Triangle}: 返回",
+                           "{Up/Down}: 選択  {Cross}: 表示  {Square}: ワイヤー  {L1}/{R1}: ズーム  {Triangle}: 戻る"));
     }
 
 private:
@@ -159,12 +169,19 @@ private:
     }
 
     void draw_stats(Ui& ui, const SDL_FRect& vr) {
-        char line[160];
-        char lod[16];
-        if (options_.lod < 0) std::snprintf(lod, sizeof(lod), "all");
-        else std::snprintf(lod, sizeof(lod), "%d of %d", options_.lod, max_lod_);
-        std::snprintf(line, sizeof(line), "%zu meshes  %zu vertices  %zu triangles  %zu textures  detail level %s", stats_.meshes,
-                      stats_.vertices, stats_.triangles, stats_.textures, lod);
+        char line[192];
+        char lod[32];
+        if (options_.lod < 0) std::snprintf(lod, sizeof(lod), "%s", tr("all", "全部", "全部", "すべて"));
+        else std::snprintf(lod, sizeof(lod), "%d / %d", options_.lod, max_lod_);
+        if (ui_lang() == UiLang::ZhCn)
+            std::snprintf(line, sizeof(line), "%zu 网格  %zu 顶点  %zu 三角面  %zu 贴图  LOD %s", stats_.meshes, stats_.vertices, stats_.triangles, stats_.textures, lod);
+        else if (ui_lang() == UiLang::ZhTw)
+            std::snprintf(line, sizeof(line), "%zu 網格  %zu 頂點  %zu 三角面  %zu 貼圖  LOD %s", stats_.meshes, stats_.vertices, stats_.triangles, stats_.textures, lod);
+        else if (ui_lang() == UiLang::Ja)
+            std::snprintf(line, sizeof(line), "メッシュ %zu  頂点 %zu  ポリゴン %zu  テクスチャ %zu  LOD %s", stats_.meshes, stats_.vertices, stats_.triangles, stats_.textures, lod);
+        else
+            std::snprintf(line, sizeof(line), "%zu meshes  %zu vertices  %zu triangles  %zu textures  detail level %s", stats_.meshes,
+                          stats_.vertices, stats_.triangles, stats_.textures, lod);
         const float y = vr.y + vr.h - 12;
         ui.fill(vr.x, y - 4, vr.w, 16, Color{10, 11, 14, 170});
         ui.text(vr.x + 6, y, line, colors::kText);

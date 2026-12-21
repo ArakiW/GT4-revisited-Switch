@@ -3,6 +3,7 @@
 #include "gt4r/app/car_picker.h"
 #include "gt4r/app/app.h"
 #include "gt4r/app/page.h"
+#include "gt4r/app/ui_lang.h"
 
 #include "app/ui_font.h"
 #include "base/log.h"
@@ -133,10 +134,10 @@ public:
     CarPickerScreen(std::shared_ptr<CarCatalog> cars, CarPickerOptions o, std::function<void(const PickedCar&)> chosen)
         : cars_(std::move(cars)), o_(std::move(o)), chosen_(std::move(chosen)) {
         for (const CarCatalog::Car& c : cars_->cars())
-            if (!o_.allowed || o_.allowed(c)) makers_[c.maker.empty() ? std::string("Other") : c.maker].push_back(&c);
+            if (!o_.allowed || o_.allowed(c)) makers_[c.maker.empty() ? std::string(tr("Other", "其他", "其他", "その他")) : c.maker].push_back(&c);
         // The car chosen now: its maker's list, the car selected.
         if (const CarCatalog::Car* now = cars_->find(o_.now.label)) {
-            open(now->maker.empty() ? std::string("Other") : now->maker);
+            open(now->maker.empty() ? std::string(tr("Other", "其他", "其他", "その他")) : now->maker);
             for (size_t i = 0; i < list_.size(); ++i)
                 if (list_[i] == now) want_ = int(i);
         }
@@ -161,7 +162,8 @@ public:
 
     void render(App& app, Ui& ui) override {
         build();
-        page_header(app, ui, o_.title, car_ ? car_->name : maker_.empty() ? std::string("Makers") : maker_);
+        const std::string title = o_.title == "Choose a car" ? std::string(tr("Choose a car", "选择车辆", "選擇車輛", "車種を選択")) : o_.title;
+        page_header(app, ui, title, car_ ? car_->name : maker_.empty() ? std::string(tr("Makers", "厂商列表", "廠商列表", "メーカー一覧")) : (maker_ == kEvery ? std::string(tr("Every car (A to Z)", "全部车辆 (A-Z)", "全部車輛 (A-Z)", "すべての車種 (A-Z)")) : maker_));
         rows_.render(ui, {20, 28, 410, 17 * 18 + 1});
         const CarCatalog::Car* shown = car_;
         if (!shown && !maker_.empty() && rows_.selected >= 0 && rows_.selected < int(list_.size())) shown = list_[size_t(rows_.selected)];
@@ -179,7 +181,7 @@ public:
             }
         }
         const std::string hint = rows_.hint();
-        ui.footer(hint + (hint.empty() ? "" : "  ") + "{Triangle}: back");
+        ui.footer(hint + (hint.empty() ? "" : "  ") + tr("{Triangle}: back", "{Triangle}: 返回", "{Triangle}: 返回", "{Triangle}: 戻る"));
     }
 
 private:
@@ -210,17 +212,19 @@ private:
         if (car_) {
             const std::vector<CarCatalog::Paint>& paints = cars_->paints(car_->label);
             for (size_t i = 0; i < paints.size(); ++i)
-                rows_.action(paints[i].name, "", "race in this color", [this, i] {
+                rows_.action(paints[i].name, "", tr("race in this color", "选择此颜色", "選擇此顏色", "この色にする"), [this, i] {
                     go_ = [this, i] { chosen_({car_->label, int(i)}), done_ = true; };
                 });
             return;
         }
         if (maker_.empty()) {
             int k = 0;
-            rows_.action(kEvery, std::to_string(cars_->cars().size()), "list them", [this, k] { go_ = [this, k] { maker_row_ = k, open(kEvery), rows_.selected = 0; }; });
+            rows_.action(tr("Every car (A to Z)", "全部车辆 (A-Z)", "全部車輛 (A-Z)", "すべての車種 (A-Z)"), std::to_string(cars_->cars().size()),
+                         tr("list them", "查看列表", "檢視列表", "一覧を見る"), [this, k] { go_ = [this, k] { maker_row_ = k, open(kEvery), rows_.selected = 0; }; });
             for (const auto& [m, cars] : makers_) {
                 ++k;
-                rows_.action(m, std::to_string(cars.size()), "list its cars", [this, k, name = m] { go_ = [this, k, name] { maker_row_ = k, open(name), rows_.selected = 0; }; });
+                rows_.action(m, std::to_string(cars.size()), tr("list its cars", "查看该厂商车辆", "檢視該廠商車輛", "車種一覧"),
+                             [this, k, name = m] { go_ = [this, k, name] { maker_row_ = k, open(name), rows_.selected = 0; }; });
             }
             return;
         }
@@ -228,7 +232,9 @@ private:
             const CarCatalog::Car* c = list_[i];
             // (two cars of one name, as the US disc's two Ford GT '05: their labels tell them apart)
             const bool twin = (i > 0 && list_[i - 1]->name == c->name) || (i + 1 < list_.size() && list_[i + 1]->name == c->name);
-            rows_.action(c->name, twin ? c->label : std::string(), o_.colors ? "choose its color" : "choose it", [this, c] { go_ = [this, c] { choose(c); }; });
+            rows_.action(c->name, twin ? c->label : std::string(),
+                         o_.colors ? tr("choose its color", "选择车漆", "選擇車漆", "カラー選択") : tr("choose it", "选择此车", "選擇此車", "この車を選択"),
+                         [this, c] { go_ = [this, c] { choose(c); }; });
         }
         if (want_ >= 0) rows_.selected = std::exchange(want_, -1), rows_.scroll.first = std::max(0, rows_.selected - 8);
     }

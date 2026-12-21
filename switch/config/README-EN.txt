@@ -40,8 +40,25 @@
      Spec II!) and "Minimal bar" (clean 1-line readout, applies live mid-race).
 
 ----------------------------------------------------------------
-[Highlights in v0.2.2-switch-r1]
-  - Upgraded to upstream GT4 Revisited v0.2.2 (engine gt3r v0.9.7) + Switch Wave 16:
+[Highlights in v0.2.2-switch-r2]
+  - Switch Camera Drift Fix + Latest Upstream v0.2.2 + 100% 4-Language UI (r2):
+    * Fixed Switch race camera drifting/snapping right when steering slightly
+      downward or using the right stick for throttle/brake: removed RY=pad.lefty
+      and RX=pad.rightx from switch_race_bindings() and added automatic migration
+      for existing sdmc:/switch/gt4r/config.ini files on boot.
+    * Merged latest upstream GT4 Revisited v0.2.2 (8dc1a403) & gt3r (0f3e7432):
+      Suspend & Resume mid-race (Pause -> Exit -> SUSPEND & EXIT, resume anytime
+      from Hub or GT Mode map), driving motion blur, custom course weather,
+      Settings -> About, custom camera Roof mount, mod wheel race/blur textures
+      & rim highlight clamp, replay benchmark profiler, and async mod removal —
+      preserving 100% of Switch Wave 16 60 FPS & Spec II features.
+    * 100% 4-language (EN / SC / TC / JA) translation across ALL extra UI screens
+      and shared gt3r UI (Save Editor, Quick Race, Car Picker, Car Database,
+      Event Creator, Online Lobby, Replay Timeline, Video Export, Camera Editor,
+      On-Screen Keyboard, File Browser, Model Viewer, Touch Editor, Suspended
+      Races, and Settings) with expanded NotoSansCJK-Subset.otf (6,473 glyphs)
+      and verified 0 missing UI glyphs.
+  - Upgraded to upstream GT4 Revisited v0.2.2 (engine gt3r v0.9.7) + Switch Wave 16 (r1):
     * Tile-GPU rendering boosts on top of Wave 16: Switch defaults to quarter-res
       off-screen tire smoke (huge boost on Wet Tsukuba & Gion), 1-sample env cube
       with pre-placed transforms, opaque-texture no-discard Early-Z promotion,
@@ -109,9 +126,10 @@
   - Native Switch 3D Stereo HD Rumble + seamless Pro / BT / GameCube / PS5
     DualSense / PS4 / Xbox hot-plug via MissionControl / sys-con.
   - Fixed Spec II NAME ENTRY softlock and unified 2,836-glyph SC+TC race font.
-  * Upgrading from v0.2.1 (r1 ~ r7): ONLY install the new 01_GT4R_v0.2.2_Base.nsp!
-    02_GT4R_v0.2.1_DataPack_DLC1.nsp and 03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp are
-    100% compatible and unchanged; all saves carry over automatically!
+  * Upgrading from v0.2.1 (r1 ~ r7) or v0.2.2-r1: ONLY install the new
+    01_GT4R_v0.2.2_Base.nsp! 02_GT4R_v0.2.1_DataPack_DLC1.nsp and
+    03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp are 100% compatible and unchanged; all
+    saves carry over automatically (legacy config.ini bindings auto-migrate)!
 
 ----------------------------------------------------------------
 [Default Switch Controls]

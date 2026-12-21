@@ -3,6 +3,7 @@
 // Save the disc textures on a background thread while the Mods screen waits.
 
 #include "gt4r/app/app.h"
+#include "gt4r/app/ui_lang.h"
 #include "gt4r/settings/texture_files.h"
 
 #include "base/log.h"
@@ -63,7 +64,10 @@ private:
         }
         written = dump.finish() && written;
         ok_ = written;
-        message_ = (cancel_ ? "Stopped. " : "") + std::to_string(dump.saved()) + " textures saved in " + dir + (written ? "" : " (some could not be written)");
+        message_ = std::string(cancel_ ? tr("Stopped. ", "已停止。", "已停止。", "中止しました。") : "") +
+                   tr_count(dump.saved(), "texture", "textures", "张贴图", "張貼圖", "枚のテクスチャ") +
+                   tr(" saved in ", " 已导出至 ", " 已匯出至 ", " 保存先：") + dir +
+                   (written ? "" : tr(" (some could not be written)", "（部分文件写入失败）", "（部分檔案寫入失敗）", "（一部書き込み失敗）"));
     }
 
     std::thread thread_;

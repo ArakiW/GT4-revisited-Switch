@@ -111,8 +111,10 @@ const std::vector<std::pair<std::string, std::string>>& switch_race_bindings() {
         {"Square", "pad.righty+ deadzone=0.08 | pad.lefttrigger"},  // brake
         {"LX", "pad.leftx deadzone=0.08"},                          // steer
         {"LY", "pad.lefty deadzone=0.08"},
-        {"RX", "pad.rightx deadzone=0.08"},                         // look left / right
-        {"RY", "pad.lefty deadzone=0.08"},                         // look ahead / behind (the right stick's Y is the throttle)
+        // Free-look camera axes RX / RY are intentionally unbound by default on Switch:
+        // left-stick Y caused rightward camera drift whenever steering pulled slightly down
+        // (atan2(0, -y) = +pi in DriveCamera), and right-stick X conflicted with right-stick Y
+        // analog throttle/brake. R3 (L1) still looks back, and players can bind look axes in Controls.
         {"Circle", "pad.east"},                                     // handbrake (B)
         {"Triangle", "pad.leftshoulder"},                           // reverse (L)
         {"R2", "pad.south"},                                        // shift up (A)
@@ -136,8 +138,21 @@ void apply_platform_defaults(gt3r::IniDocument& ini) {
     const bool want = v && *v == '1'; // (the tests ask for the Switch's controls on any platform)
 #endif
     if (!want) return;
-    // A player who bound the race controls keeps them.
-    if (ini.find("player1.race")) return;
+    // A player who bound the race controls keeps them; migrate away from the legacy Switch default
+    // that bound RY to pad.lefty (which drifted the camera right whenever steering pulled slightly
+    // downward) and RX to pad.rightx alongside right-stick Y throttle/brake.
+    if (ini.find("player1.race")) {
+        const auto norm = [](std::optional<std::string> s) { return s ? gt3r::to_lower(gt3r::trim(*s)) : std::string(); };
+        if (norm(ini.get("player1.race", "RY")) == "pad.lefty deadzone=0.08") {
+            ini.remove("player1.race", "RY");
+            if (norm(ini.get("player1.race", "RX")) == "pad.rightx deadzone=0.08" &&
+                norm(ini.get("player1.race", "Cross")).find("pad.righty-") != std::string::npos) {
+                ini.remove("player1.race", "RX");
+            }
+            LOG_INFO("Controls: migrated legacy Switch race bindings (removed RY=pad.lefty camera drift)");
+        }
+        return;
+    }
     for (const auto& [target, sources] : switch_race_bindings()) ini.set("player1.race", target, sources);
     ini.set("player1", "race", "modern");
     LOG_INFO("Controls: the right stick up accelerates, down brakes (ZR and ZL do too, at full)");

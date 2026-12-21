@@ -11,6 +11,7 @@
 // relay server; `paint`, `tire`, `mt=1`, `races=2` more; `port`). The race itself reads GT4R_RACE as Drive does.
 
 #include "gt4r/app/online.h"
+#include "gt4r/app/ui_lang.h"
 #include "gt4r/net/version_check.h"
 
 #include "base/config.h"
@@ -248,7 +249,8 @@ public:
         }
     }
     void render(App&, Ui& ui) override {
-        ui.header("ONLINE", host_ ? "host" : "guest");
+        ui.header(tr("ONLINE", "在线对战", "線上對戰", "オンライン"),
+                  host_ ? tr("host", "房主", "房主", "ホスト") : tr("guest", "成员", "成員", "ゲスト"));
         ui.text(24, 60, status_, colors::kText);
     }
 

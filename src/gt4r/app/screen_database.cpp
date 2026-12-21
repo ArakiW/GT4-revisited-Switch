@@ -9,6 +9,7 @@
 
 #include "gt4r/app/app.h"
 #include "gt4r/app/car_icon.h"
+#include "gt4r/app/ui_lang.h"
 #include "gt4r/formats/db/car_export.h"
 #include "gt4r/formats/db/mod_cars.h"
 #include "gt4r/app/page.h"
@@ -75,7 +76,7 @@ public:
                 if (!cdb_->error().empty()) error_ = cdb_->error();
                 sort();
             } catch (const std::exception& e) {
-                error_ = std::string("The car database could not be read: ") + e.what();
+                error_ = std::string(tr("The car database could not be read: ", "无法读取车辆数据库：", "無法讀取車輛資料庫：", "車種データベースを読めませんでした：")) + e.what();
                 LOG_WARN("Car database: %s", e.what());
             }
         }
@@ -108,25 +109,32 @@ public:
 
     void render(App& app, Ui& ui) override {
         hits_.clear();
-        const std::string hint = cdb_ ? std::to_string(order_.size()) + " cars" + (cdb_->power_unit().empty() ? std::string() : ", " + cdb_->power_unit() + " and " + cdb_->torque_unit()) : std::string();
-        page_header(app, ui, "CAR DATABASE", status_.empty() ? hint : status_); // (an export's outcome, until another car is chosen)
+        const std::string hint = cdb_ ? tr_count(order_.size(), "car", "cars", "辆车", "輛車", "台") +
+                                            (cdb_->power_unit().empty() ? std::string() : ", " + cdb_->power_unit() + " / " + cdb_->torque_unit())
+                                      : std::string();
+        page_header(app, ui, tr("CAR DATABASE", "车辆图鉴", "車輛圖鑑", "車種データベース"), status_.empty() ? hint : status_); // (an export's outcome, until another car is chosen)
         if (!cdb_) {
-            ui.text_center(150, error_.empty() ? "Reading the car database..." : error_, error_.empty() ? colors::kDim : colors::kBad);
-            ui.footer("{Triangle}: back");
+            ui.text_center(150, error_.empty() ? tr("Reading the car database...", "正在读取车辆图鉴...", "正在讀取車輛圖鑑...", "車種データベース読込中...") : error_, error_.empty() ? colors::kDim : colors::kBad);
+            ui.footer(tr("{Triangle}: back", "{Triangle}: 返回", "{Triangle}: 返回", "{Triangle}: 戻る"));
             return;
         }
         if (order_.empty()) {
-            ui.text_center(150, error_.empty() ? "This disc has no cars." : error_, colors::kBad);
-            ui.footer("{Triangle}: back");
+            ui.text_center(150, error_.empty() ? tr("This disc has no cars.", "此光盘不含车辆数据。", "此光碟不含車輛資料。", "このディスクには車種データがありません。") : error_, colors::kBad);
+            ui.footer(tr("{Triangle}: back", "{Triangle}: 返回", "{Triangle}: 返回", "{Triangle}: 戻る"));
             return;
         }
         export_shown_ = can_export(app);
         render_list(ui);
         render_panel(app, ui);
         // (the car's buttons show their own pad buttons)
-        ui.footer(in_panel_ ? "{Up/Down}: scroll  {Left/Right}: tab  {Triangle}: back to the list"
-                            : "{Up/Down}: car  {L1}/{R1}: 10 cars  {Left/Right}: tab  {Cross}: scroll the details  {Square}: order  "
-                              "{Triangle}: back");
+        ui.footer(in_panel_ ? tr("{Up/Down}: scroll  {Left/Right}: tab  {Triangle}: back to the list",
+                                 "{Up/Down}: 滚动详情  {Left/Right}: 切换标签  {Triangle}: 返回列表",
+                                 "{Up/Down}: 捲動詳情  {Left/Right}: 切換分頁  {Triangle}: 返回列表",
+                                 "{Up/Down}: スクロール  {Left/Right}: タブ  {Triangle}: 一覧へ戻る")
+                            : tr("{Up/Down}: car  {L1}/{R1}: 10 cars  {Left/Right}: tab  {Cross}: scroll the details  {Square}: order  {Triangle}: back",
+                                 "{Up/Down}: 选车  {L1}/{R1}: 翻 10 辆  {Left/Right}: 标签  {Cross}: 浏览详情  {Square}: 排序  {Triangle}: 返回",
+                                 "{Up/Down}: 選車  {L1}/{R1}: 翻 10 輛  {Left/Right}: 分頁  {Cross}: 瀏覽詳情  {Square}: 排序  {Triangle}: 返回",
+                                 "{Up/Down}: 車種  {L1}/{R1}: 10台移動  {Left/Right}: タブ  {Cross}: 詳細へ  {Square}: 並替  {Triangle}: 戻る"));
     }
 
 private:
@@ -173,8 +181,14 @@ private:
     const CarDatabase::Car& car_at(int i) const { return cdb_->cars()[order_[size_t(i)]]; }
 
     static const char* sort_name(Sort s) {
-        static const char* const kNames[] = {"maker", "name", "power", "price", "year"};
-        return kNames[int(s)];
+        switch (s) {
+        case Sort::Maker: return tr("maker", "厂商", "廠商", "メーカー");
+        case Sort::Name: return tr("name", "名称", "名稱", "車名");
+        case Sort::Power: return tr("power", "马力", "馬力", "馬力");
+        case Sort::Price: return tr("price", "售价", "售價", "価格");
+        case Sort::Year: return tr("year", "年份", "年份", "年式");
+        default: return "";
+        }
     }
     void next_sort() {
         // (Prologue's database has no makers, prices or years: its cars by name or by power.)
@@ -293,7 +307,8 @@ private:
         std::string why;
         const std::optional<db::CarExport> ex = db::export_car(*sdb, [vfs](const std::string& path) { return vfs->read(path); }, car_at(sel_).label,
                                                                app.mods_dir() + "/" + mod, key, source, &why);
-        status_ = ex ? "Exported to mods/" + mod + " (for your other discs)" : "Not exported: " + why;
+        status_ = ex ? std::string(tr("Exported to mods/", "已导出至 mods/", "已匯出至 mods/", "mods/ へエクスポート：")) + mod + tr(" (for your other discs)", "（可供其他光盘使用）", "（可供其他光碟使用）", "（別ディスク用）")
+                     : std::string(tr("Not exported: ", "导出失败：", "匯出失敗：", "エクスポート失敗：")) + why;
         if (!ex) return;
         LOG_INFO("Car database: %s exported to %s (%zu files)", car_at(sel_).label.c_str(), mod.c_str(), ex->files.size());
         app.rescan_mods();
@@ -342,22 +357,25 @@ private:
         bool ok = false;
         if (w.exported) {
             ok = gt3r::data::remove_stock_wheel(dir, w.rim, &err);
-            status_ = ok ? "Stock wheels taken out of the wheel shop" : "Could not take them out: " + err;
+            status_ = ok ? std::string(tr("Stock wheels taken out of the wheel shop", "已从轮毂店移除原厂轮毂", "已從輪框店移除原廠輪框", "ホイールショップから純正ホイールを削除しました"))
+                         : std::string(tr("Could not take them out: ", "移除失败：", "移除失敗：", "削除失敗：")) + err;
         } else {
             ok = gt3r::data::export_stock_wheel(dir, key, source, w.rim, wheel_maker(c), c.name, &err);
-            status_ = ok ? "Stock wheels sold at the wheel shop (Today's Specials)" : "Could not add them: " + err;
+            status_ = ok ? std::string(tr("Stock wheels sold at the wheel shop (Today's Specials)", "已加入轮毂店“今日特惠”出售", "已加入輪框店「今日特惠」出售", "ホイールショップ（本日の特選）に追加しました"))
+                         : std::string(tr("Could not add them: ", "添加失败：", "新增失敗：", "追加失敗：")) + err;
         }
         if (ok) LOG_INFO("Car database: %s's stock wheels %s (%s)", c.label.c_str(), w.exported ? "taken out" : "exported", mod.c_str());
         app.rescan_mods();
         wheels_.clear();
-        if (ok && !w.exported && !stock_wheels(app).on) status_ += "; turn on " + mod + " in Mods";
+        if (ok && !w.exported && !stock_wheels(app).on)
+            status_ += std::string(tr("; turn on ", "；请在画质包/Mod 中启用 ", "；請在畫質包/Mod 中啟用 ", "；Mod画面で有効化してください：")) + mod;
     }
     std::string status_;
     bool export_shown_ = false;
 
     void render_list(Ui& ui) {
         // The order, as a button.
-        const std::string label = std::string("Order: ") + sort_name(sort_);
+        const std::string label = std::string(tr("Order: ", "排序：", "排序：", "並び順：")) + sort_name(sort_);
         const UiRect b{kListX, 23, std::max(96.0f, ui.tab_width(label)), button_h()};
         ui.button(b, label, false, false);
         hits_.add(b, kSort);
@@ -373,7 +391,7 @@ private:
             std::string right;
             switch (sort_) {
             case Sort::Power: right = c.power ? std::to_string(c.power) + cdb_->power_unit() : "--"; break;
-            case Sort::Price: right = c.for_sale ? cdb_->credits(c.price) : "not sold"; break;
+            case Sort::Price: right = c.for_sale ? cdb_->credits(c.price) : tr("not sold", "非卖品", "非賣品", "非売品"); break;
             case Sort::Year: right = c.year > 0 ? std::to_string(c.year) : "--"; break;
             default: right = !c.maker.empty() ? c.maker : c.power ? std::to_string(c.power) + cdb_->power_unit() : std::string(); break;
             }
@@ -416,7 +434,7 @@ private:
         if (!sub.empty()) ui.text(x, y + 2, Ui::clip(sub, text_w), colors::kDim);
         std::string figures = c.power ? std::to_string(c.power) + cdb_->power_unit() : std::string("--");
         figures += "   " + (c.weight ? std::to_string(c.weight) + "kg" : std::string("--")) + "   " + c.drivetrain;
-        if (!prologue_) figures += "   " + (c.for_sale ? cdb_->credits(c.price) : std::string("Not for sale"));
+        if (!prologue_) figures += "   " + (c.for_sale ? cdb_->credits(c.price) : std::string(tr("Not for sale", "非卖品", "非賣品", "非売品")));
         ui.text(x, y + 16, Ui::clip(figures, text_w), colors::kText);
         // The car's buttons, each with its pad button, in a row that has room for more.
         float bx = x;
@@ -426,11 +444,18 @@ private:
             hits_.add(b, id);
             bx = b.right() + 6;
         };
-        if (export_shown_) button("{Start} Export car", kExportCar); // (a disc car: export it as a mod)
+        if (export_shown_) button(tr("{Start} Export car", "{Start} 导出车辆 Mod", "{Start} 匯出車輛 Mod", "{Start} 車をMod出力"), kExportCar); // (a disc car: export it as a mod)
         if (const StockWheels& w = stock_wheels(app); !w.rim.empty())
-            button(w.exported ? "{Select} Remove wheels from shop" : "{Select} Export wheels to shop", kWheels);
+            button(w.exported ? tr("{Select} Remove wheels from shop", "{Select} 从轮毂店下架", "{Select} 從輪框店下架", "{Select} ホイールを店から削除")
+                              : tr("{Select} Export wheels to shop", "{Select} 导出轮毂到商店", "{Select} 匯出輪框到商店", "{Select} ホイールを店へ追加"),
+                   kWheels);
         // The tabs.
-        static const char* const kTabNames[] = {"Specifications", "Power & torque", "Tune shop parts", "Events"};
+        const char* kTabNames[] = {
+            tr("Specifications", "车辆参数", "車輛參數", "スペック"),
+            tr("Power & torque", "马力与扭矩", "馬力與扭力", "出力・トルク"),
+            tr("Tune shop parts", "改装零件", "改裝零件", "チューニング"),
+            tr("Events", "可参赛事", "可參賽事", "参戦可能レース"),
+        };
         const float body = body_y(), th = tab_h();
         float tx = x;
         for (int t = 0; t < (prologue_ ? kParts : kTabs); ++t) {
@@ -478,7 +503,7 @@ private:
     float render_curve(App& app, Ui& ui, const CarDatabase::Car& c, Details& d, float x, float top, float right) {
         if (!d.curve_read) d.curve = cdb_->curve(c.label), d.curve_read = true;
         if (!d.curve || d.curve->rpm.size() < 2) {
-            ui.text(x, top + 4, "This car has no engine curve.", colors::kDim);
+            ui.text(x, top + 4, tr("This car has no engine curve.", "该车无引擎工况曲线。", "該車無引擎工況曲線。", "この車にはエンジン曲線がありません。"), colors::kDim);
             return 20;
         }
         const CarDatabase::Curve& cv = *d.curve;
@@ -526,9 +551,9 @@ private:
             ui.text(x + 128, y, t, colors::kText);
             y += 12;
         };
-        peak("Power", cv.peak_power, cv.power_unit, cv.power_rpm, kPowerColor, 0);
-        peak("Torque", cv.peak_torque, cv.torque_unit, cv.torque_rpm, kTorqueColor, 2);
-        ui.text(x + 22, y, "Rev limit", colors::kDim);
+        peak(tr("Power", "最大马力", "最大馬力", "最高出力"), cv.peak_power, cv.power_unit, cv.power_rpm, kPowerColor, 0);
+        peak(tr("Torque", "最大扭矩", "最大扭力", "最大トルク"), cv.peak_torque, cv.torque_unit, cv.torque_rpm, kTorqueColor, 2);
+        ui.text(x + 22, y, tr("Rev limit", "断油转速", "斷油轉速", "レブリミット"), colors::kDim);
         ui.text(x + 128, y, std::to_string(cv.rev_limit) + " rpm", colors::kText);
         y += 12;
         return y - top + 4;
@@ -538,7 +563,7 @@ private:
         if (!d.parts_read) d.parts = cdb_->upgrades(c.label), d.parts_read = true;
         float y = top;
         if (d.parts.empty()) {
-            ui.text(x, y + 4, "No tune shop sells parts for this car.", colors::kDim);
+            ui.text(x, y + 4, tr("No tune shop sells parts for this car.", "改装店无此车可用零件。", "改裝店無此車可用零件。", "この車用のチューニングパーツはありません。"), colors::kDim);
             return 20;
         }
         std::string group;
@@ -551,7 +576,7 @@ private:
             }
             for (const CarDatabase::Part& p : k.parts) {
                 ui.text(x + 6, y, Ui::clip(p.name, right - x - 110), p.stock ? colors::kDim : colors::kText);
-                ui.text_right(right - 4, y, p.stock ? std::string("as sold") : p.price > 0 ? cdb_->credits(p.price) : std::string("free"), colors::kDim);
+                ui.text_right(right - 4, y, p.stock ? std::string(tr("as sold", "原厂标配", "原廠標配", "純正")) : p.price > 0 ? cdb_->credits(p.price) : std::string(tr("free", "免费", "免費", "無料")), colors::kDim);
                 y += 12;
             }
         }
@@ -563,7 +588,12 @@ private:
         float y = top;
         int allowed = 0;
         for (const CarDatabase::Event& e : d.events) allowed += e.allowed;
-        ui.text(x, y, "As sold, this car may enter " + std::to_string(allowed) + " of " + std::to_string(d.events.size()) + " events.", colors::kText);
+        const std::string ev_summary =
+            ui_lang() == UiLang::ZhCn ? "原厂状态下可参加 " + std::to_string(allowed) + " / " + std::to_string(d.events.size()) + " 项赛事。"
+          : ui_lang() == UiLang::ZhTw ? "原廠狀態下可參加 " + std::to_string(allowed) + " / " + std::to_string(d.events.size()) + " 項賽事。"
+          : ui_lang() == UiLang::Ja   ? "純正状態で " + std::to_string(allowed) + " / " + std::to_string(d.events.size()) + " イベントに参戦可能。"
+                                      : "As sold, this car may enter " + std::to_string(allowed) + " of " + std::to_string(d.events.size()) + " events.";
+        ui.text(x, y, ev_summary, colors::kText);
         y += 14;
         std::string hall;
         for (const CarDatabase::Event& e : d.events) {

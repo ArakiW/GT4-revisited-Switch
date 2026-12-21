@@ -10,6 +10,7 @@
 #include "gt4r/app/race_common.h"
 #include "gt4r/app/race_hud.h"
 #include "gt4r/app/race_world.h"
+#include "gt4r/app/ui_lang.h"
 #include "gt4r/audio/app_sound.h"
 #include "gt4r/audio/race_sound.h"
 #include "gt4r/formats/course/course_file.h"
@@ -689,7 +690,7 @@ public:
             setup_.course = setup_.course.substr(2);
         }
         if (!setup_.playlist) setup_.playlist = new_game_playlist(app);
-        if (!app.gpu() || !app.db()) error_ = "3D drawing is not available on this system.";
+        if (!app.gpu() || !app.db()) error_ = tr("3D drawing is not available on this system.", "当前系统不支持 3D 渲染。", "目前系統不支援 3D 渲染。", "この環境では3D描画を利用できません。");
         else try {
                 race_ = std::make_unique<SplitRace>(app, setup_);
                 gt3r::flight_recorder::record("race", "load Split screen battle: %s / %s, %s", setup_.course.c_str(), race_->world().car_label(0).c_str(),
@@ -819,8 +820,10 @@ public:
             if (pause_ && hud_) hud_->draw_movie(*pause_movie_, *pause_);
             else {
                 ui.fill(0, 0, whole.w, whole.h, Color{0, 0, 0, 120});
-                ui.text_center(Ui::kHeight / 2 - 10, "PAUSED", colors::kText);
-                ui.text_center(Ui::kHeight / 2 + 6, Ui::expand_prompts("{Start}: go on   {Triangle}: leave the race"), colors::kDim);
+                ui.text_center(Ui::kHeight / 2 - 10, tr("PAUSED", "已暂停", "已暫停", "一時停止"), colors::kText);
+                ui.text_center(Ui::kHeight / 2 + 6,
+                               Ui::expand_prompts(tr("{Start}: go on   {Triangle}: leave the race", "{Start}: 继续比赛   {Triangle}: 退出比赛", "{Start}: 繼續比賽   {Triangle}: 退出比賽", "{Start}: 再開   {Triangle}: レース終了")),
+                               colors::kDim);
             }
         }
     }
@@ -887,7 +890,7 @@ private:
     void open_pause(App& app) {
         paused_ = true;
         pause_result_.clear();
-        if (audio::RaceSound* sound = race_->world().sound()) sound->pause(true);
+        race_->world().pause_sound(true);
         if (!pause_movie_) pause_movie_ = load_movie(app, {"menu/common/pause.strb"});
         if (!pause_movie_) return;
         auto host = [this, &app](const std::string& name, const std::vector<race::StrobePlayer::Value>& args) {
@@ -923,7 +926,7 @@ private:
         const std::string result = std::exchange(pause_result_, {});
         paused_ = false;
         pause_.reset();
-        if (audio::RaceSound* sound = race_->world().sound()) sound->pause(false);
+        race_->world().pause_sound(false);
         if (result == "retry") return again();
         if (result == "exit") return race_->replaying() ? leave(app) : run_over(app);
     }

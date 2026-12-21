@@ -64,7 +64,7 @@ if(NINTENDO_SWITCH)
 endif()
 add_library(gt3r_engine STATIC ${GT3R_ENGINE_SOURCES})
 target_include_directories(gt3r_engine PUBLIC ${GT3R_DIR}/src)
-target_link_libraries(gt3r_engine PUBLIC SDL3::SDL3 ZLIB::ZLIB chdr-static)
+target_link_libraries(gt3r_engine PUBLIC SDL3::SDL3 ZLIB::ZLIB libzstd_static chdr-static)
 if(NINTENDO_SWITCH)
   # Mesa on the Switch (devkitPro's switch-mesa) is a static library: there is no libEGL.so on
   # the console, so SDL's EGL entry points are linked straight into the NRO. They go after SDL3,
@@ -125,6 +125,14 @@ endfunction()
 gt4r_write_gt3r_version()
 target_include_directories(gt3r_engine PUBLIC ${CMAKE_BINARY_DIR}/generated)
 
+# The sources, commits and compiler of this build (the engine's base/build_info.h), refreshed on every build: this
+# tree's and the engine's, each from its own checkout.
+include(${GT3R_DIR}/cmake/BuildInfo.cmake)
+set(GT4R_UPSTREAM github.com/matt-pulsipher/GT4-revisited)
+set(GT4R_NOTICE_SHA256 8205054912830f78d10733b399bae119c6f1a7df1f804ae3ac746b5b616bf886) # (LICENSE's copyright line and the address)
+gt3r_add_build_info(APP_DIR ${CMAKE_SOURCE_DIR} APP_PREFIX GT4R ENGINE_DIR ${GT3R_DIR} ENGINE_PREFIX GT3R ENGINE_PATH engine/gt3r)
+target_link_libraries(gt3r_engine PUBLIC gt3r_build_info)
+
 # The UI fonts its Ui draws with, embedded as in GT3 Revisited.
 set(GT3R_UI_FONTS
   ${GT3R_DIR}/third_party/fonts/barlow/BarlowSemiCondensed-Medium.ttf
@@ -184,6 +192,13 @@ set(GT4R_VERSION_SUFFIX "" CACHE STRING "Suffix for builds that are not releases
 if(NOT GT4R_VERSION_SUFFIX STREQUAL "" AND NOT GT4R_VERSION_SUFFIX MATCHES "^-[A-Za-z0-9.]+$")
   message(FATAL_ERROR "GT4R_VERSION_SUFFIX must look like -dev (got '${GT4R_VERSION_SUFFIX}')")
 endif()
+# A nightly is the next release's x.y.z (tools/release/nightly-version.sh), without a change to this file.
+set(GT4R_VERSION_NUMBER "" CACHE STRING "x.y.z instead of project()'s (nightly builds; empty: project()'s)")
+if(GT4R_VERSION_NUMBER MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+  set(PROJECT_VERSION ${GT4R_VERSION_NUMBER})
+elseif(NOT GT4R_VERSION_NUMBER STREQUAL "")
+  message(FATAL_ERROR "GT4R_VERSION_NUMBER must be x.y.z (got '${GT4R_VERSION_NUMBER}')")
+endif()
 set(GT4R_VERSION "${PROJECT_VERSION}${GT4R_VERSION_SUFFIX}")
 configure_file(${CMAKE_SOURCE_DIR}/cmake/gt4r_version.h.in ${CMAKE_BINARY_DIR}/generated/gt4r_version.h @ONLY)
 file(GLOB_RECURSE GT4R_ENGINE_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/gt4r/*.cpp)
@@ -213,6 +228,7 @@ else()
   add_executable(gt4r ${GT4R_APP_SOURCES} ${GT3R_UI_SOURCES})
 endif()
 target_link_libraries(gt4r PRIVATE gt4r_engine gt3r_ui_fonts gt4r_app_icon gt4r_splash)
+gt3r_check_build_info(gt4r)
 target_include_directories(gt4r SYSTEM PRIVATE ${GT3R_DIR}/third_party/stb)
 # VR builds' OpenXR loader (the engine's Dependencies.cmake). Windows: next to gt4r.exe. Linux: in the
 # package's lib/ (cmake/Packaging.cmake), found by the run path; a build runs with the one it built.
@@ -252,6 +268,7 @@ if(GT4R_BUILD_TESTS AND NOT IOS)
   add_executable(gt4r_tests ${GT4R_TEST_SOURCES} ${GT4DIFF_CHECKS} ${GT3R_EE_SOURCES} ${GT4R_TEST_UI_SOURCES} ${CMAKE_SOURCE_DIR}/src/gt4r/app/selfcheck.cpp)
   target_include_directories(gt4r_tests PRIVATE ${GT3R_DIR}/tools/diffharness ${CMAKE_SOURCE_DIR}/tools/gt4diff)
   target_link_libraries(gt4r_tests PRIVATE gt4r_engine gt3r_ui_fonts ${CMAKE_DL_LIBS})
+  target_compile_definitions(gt4r_tests PRIVATE GT4R_SOURCE_DIR="${CMAKE_SOURCE_DIR}") # (packaging/recomplauncher.json)
   add_test(NAME unit COMMAND gt4r_tests -j auto) # (in a process per processor: tests/test_main.cpp)
 endif()
 
