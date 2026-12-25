@@ -2,9 +2,11 @@
 
 #include "gt4r/app/app.h"
 #include "gt4r/app/page.h"
+#include "gt4r/app/ui_lang.h"
 
 #include "app/ui.h"
 
+#include <array>
 #include <memory>
 #include <string>
 
@@ -13,14 +15,27 @@ namespace gt4r {
 namespace {
 
 constexpr char kAgreed[] = "agreed";
-constexpr const char* kNotice[] = {
-    "Gran Turismo 4 Spec II was originally created by TheAdmiester and the Spec II Mod contributors.",
-    "Spec II in GT4 Revisited is an independent implementation of the game, not an emulator. "
-    "It runs an adaptation of the original mod, not the original code on the disc.",
-    "If you encounter a bug while playing Spec II in GT4 Revisited, please report it to matt-pulsipher/GT4-Revisited on GitHub. "
-    "Please do not send these reports to TheAdmiester or the Spec II maintainers.",
-    "Your Spec II saves, replays and photos are kept separate from your other GT4 games.",
-};
+
+std::array<const char*, 4> spec_ii_notice_paragraphs() {
+    return {
+        tr("Gran Turismo 4 Spec II was originally created by TheAdmiester and the Spec II Mod contributors.",
+           "《GT赛车4 Spec II》原版 Mod 由 TheAdmiester 及 Spec II Mod 贡献者共同创作。",
+           "《跑車浪漫旅4 Spec II》原版 Mod 由 TheAdmiester 及 Spec II Mod 貢獻者共同創作。",
+           "Gran Turismo 4 Spec II は TheAdmiester 氏および Spec II Mod 貢献者によって制作されました。"),
+        tr("Spec II in GT4 Revisited is an independent implementation of the game, not an emulator. It runs an adaptation of the original mod, not the original code on the disc.",
+           "GT4 Revisited 中的 Spec II 为独立引擎原生实现，并非模拟器；运行的是对原版 Mod 的适配版本，而非光盘原始代码。",
+           "GT4 Revisited 中的 Spec II 為獨立引擎原生實作，並非模擬器；執行的是原版 Mod 的適配版本，而非光碟原始程式碼。",
+           "GT4 Revisited の Spec II はエミュレータではなく独自のネイティブ実装です。ディスク上の元コードではなく、オリジナルModの適合版を動作させています。"),
+        tr("If you encounter a bug while playing Spec II in GT4 Revisited, please report it to matt-pulsipher/GT4-Revisited on GitHub. Please do not send these reports to TheAdmiester or the Spec II maintainers.",
+           "如在 GT4 Revisited 中游玩 Spec II 遇到问题，请前往 GitHub 的 matt-pulsipher/GT4-Revisited 仓库反馈，请勿向 TheAdmiester 或 Spec II 原维护团队提交。",
+           "如在 GT4 Revisited 中遊玩 Spec II 遇到問題，請前往 GitHub 的 matt-pulsipher/GT4-Revisited 倉庫回報，請勿向 TheAdmiester 或 Spec II 原維護團隊提交。",
+           "GT4 Revisited で Spec II をプレイ中に不具合を見つけた場合は、GitHub の matt-pulsipher/GT4-Revisited へ報告してください。TheAdmiester 氏や Spec II 開発チームへは送らないでください。"),
+        tr("Your Spec II saves, replays and photos are kept separate from your other GT4 games.",
+           "你的 Spec II 存档、回放与照片将与其他 GT4 版本分开保存，互不干扰。",
+           "你的 Spec II 存檔、重播與相片將與其他 GT4 版本分開儲存，互不干擾。",
+           "Spec II のセーブデータ、リプレイ、フォトは他の GT4 データとは別フォルダに保存されます。"),
+    };
+}
 
 class SpecIINotice : public Screen {
 public:
@@ -42,7 +57,7 @@ public:
         float y = safe.y + 44;
         ui.text_big(x, y, "Gran Turismo 4 Spec II", 2, gt3r::colors::kAccent);
         y += 32;
-        for (const char* paragraph : kNotice) {
+        for (const char* paragraph : spec_ii_notice_paragraphs()) {
             for (const std::string& line : Ui::wrap(paragraph, safe.w - 64)) {
                 ui.text(x, y, line);
                 y += 16;
@@ -50,10 +65,10 @@ public:
             y += 10;
         }
         const gt3r::UiRect button{x, y + 8, 120, 28};
-        ui.button(button, "I agree", true, false, true);
+        ui.button(button, tr("I agree", "我同意", "我同意", "同意する"), true, false, true);
         mouse_.begin();
         mouse_.place(0, 0, button);
-        ui.footer("{Cross}: I agree");
+        ui.footer(tr("{Cross}: I agree", "{Cross}: 我同意", "{Cross}: 我同意", "{Cross}: 同意する"));
         shown_ = true;
     }
 

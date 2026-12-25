@@ -325,12 +325,17 @@ private:
         if (!gt3r::platform::is_mobile()) {
             using MS = gt3r::InputManager::MouseSteering;
             const MS ms = in.mouse_steering(p);
-            rows_.pick("Mouse steering", {{"off", "Off"}, {"steer", "Steer"}, {"pedals", "Steer, left button gas, right button brake"}},
+            rows_.pick(tr("Mouse steering", "鼠标转向", "滑鼠轉向", "マウスステアリング"),
+                       {{"off", tr("Off", "关闭", "關閉", "オフ")},
+                        {"steer", tr("Steer", "仅转向", "僅轉向", "ステアのみ")},
+                        {"pedals", tr("Steer, left button gas, right button brake", "转向（左键油门 / 右键刹车）", "轉向（左鍵油門 / 右鍵煞車）", "ステア（左アクセル・右ブレーキ）")}},
                        ms == MS::Pedals ? "pedals" : ms == MS::Steer ? "steer" : "off",
                        [&in, p](const std::string& v) { in.set_mouse_steering(p, v == "pedals" ? MS::Pedals : v == "steer" ? MS::Steer : MS::Off); });
             if (ms != MS::Off)
-                rows_.slider("Mouse steering width, lock to lock", in.mouse_steering_width(p), gt3r::InputManager::kMouseWidthMin, gt3r::InputManager::kMouseWidthMax, 0.05f,
-                             [](float v) { return percent(v) + " of the window"; }, [&in, p](float v) { in.set_mouse_steering_width(p, v); });
+                rows_.slider(tr("Mouse steering width, lock to lock", "鼠标满舵行程宽度", "滑鼠滿舵行程寬度", "マウス操舵幅（ロック・トゥ・ロック）"),
+                             in.mouse_steering_width(p), gt3r::InputManager::kMouseWidthMin, gt3r::InputManager::kMouseWidthMax, 0.05f,
+                             [](float v) { return percent(v) + tr(" of the window", " 窗口宽度", " 視窗寬度", "（ウィンドウ幅）"); },
+                             [&in, p](float v) { in.set_mouse_steering_width(p, v); });
         }
 #endif
         gt3r::ForceFeedbackConfig ffb = in.ffb_config();
@@ -369,7 +374,7 @@ private:
                 if (o) o->set_vibration(p, v != "off");
                 if (v != "off") in.set_rumble_mode(p, v);
             });
-            rows_.slider("Rumble strength", in.rumble_strength(p), 0, gt3r::InputManager::kRumbleStrengthMax, 0.05f, percent,
+            rows_.slider(tr("Rumble strength", "震动强度", "震動強度", "振動の強さ"), in.rumble_strength(p), 0, gt3r::InputManager::kRumbleStrengthMax, 0.05f, percent,
                          [&in, p](float v) { in.set_rumble_strength(p, v); });
         }
         if (!wheel) {

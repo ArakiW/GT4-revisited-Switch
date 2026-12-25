@@ -124,14 +124,14 @@ const std::vector<CarCatalog::Paint>& CarCatalog::paints(const std::string& labe
             if (const auto it = impl_->paint_count.find(label); it != impl_->paint_count.end()) paints_[i].resize(size_t(std::max(0, it->second)));
         if (paints_[i].empty()) paints_[i] = one;
         for (size_t k = 0; k < paints_[i].size(); ++k)
-            if (paints_[i][k].name.empty() || !can_show(paints_[i][k].name)) paints_[i][k].name = "Color " + std::to_string(k + 1);
+            if (paints_[i][k].name.empty() || !can_show(paints_[i][k].name)) paints_[i][k].name = std::string(tr("Color ", "颜色 ", "顏色 ", "カラー ")) + std::to_string(k + 1);
         // The mods' liveries for the car after its own paints (race/car_liveries.h: paint index own count + k).
         const std::shared_ptr<const gt3r::race::CustomPaints> liveries = gt3r::race::custom_paints();
         const std::string key = gt3r::to_lower(label);
         if (liveries->disc_count(key) == int(paints_[i].size()))
             for (const gt3r::race::CustomPaint& l : liveries->of(key)) {
                 if (!l.listed()) break; // (installed ones come first)
-                paints_[i].push_back({can_show(l.name) ? l.name : "Livery", {u8(l.rgb), u8(l.rgb >> 8), u8(l.rgb >> 16)}});
+                paints_[i].push_back({can_show(l.name) ? l.name : std::string(tr("Livery", "涂装", "塗裝", "リバリー")), {u8(l.rgb), u8(l.rgb >> 8), u8(l.rgb >> 16)}});
             }
     }
     return paints_[i];

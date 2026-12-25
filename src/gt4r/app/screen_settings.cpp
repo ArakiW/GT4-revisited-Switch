@@ -1105,9 +1105,21 @@ private:
                 for (const std::string& line : Ui::wrap(d.problem, 560)) rows_.info(line, "");
             }
             if (d.mod == DiscMod::SpecII) {
-                rows_.info("Spec II was created by TheAdmiester and the Spec II Mod contributors.", "");
-                rows_.info("Spec II in GT4 Revisited is an independent implementation of the game, not an emulator.", "");
-                rows_.info("Please report bugs to matt-pulsipher/GT4-Revisited on GitHub.", "");
+                rows_.info(tr("Spec II was created by TheAdmiester and the Spec II Mod contributors.",
+                              "Spec II 原版 Mod 由 TheAdmiester 及 Spec II Mod 贡献者创作。",
+                              "Spec II 原版 Mod 由 TheAdmiester 及 Spec II Mod 貢獻者創作。",
+                              "Spec II は TheAdmiester 氏と Spec II Mod 貢献者によって制作されました。"),
+                           "");
+                rows_.info(tr("Spec II in GT4 Revisited is an independent implementation of the game, not an emulator.",
+                              "GT4 Revisited 中的 Spec II 为独立引擎原生实现，并非模拟器。",
+                              "GT4 Revisited 中的 Spec II 為獨立引擎原生實作，並非模擬器。",
+                              "GT4 Revisited の Spec II はエミュレータではなく独自のネイティブ実装です。"),
+                           "");
+                rows_.info(tr("Please report bugs to matt-pulsipher/GT4-Revisited on GitHub.",
+                              "如有问题请前往 GitHub 的 matt-pulsipher/GT4-Revisited 反馈。",
+                              "如有問題請前往 GitHub 的 matt-pulsipher/GT4-Revisited 回報。",
+                              "不具合は GitHub の matt-pulsipher/GT4-Revisited へ報告してください。"),
+                           "");
             }
         }
 #if defined(SDL_PLATFORM_SWITCH)
@@ -1502,7 +1514,7 @@ private:
         for (const gt3r::render::ModShaders::Error& e : shaders->errors()) {
             if (std::find(m.shaders.begin(), m.shaders.end(), e.path) == m.shaders.end()) continue;
             const size_t slash = e.path.find_last_of("/\\");
-            rows_.info((slash == std::string::npos ? e.path : e.path.substr(slash + 1)) + " is not drawn", e.message.substr(0, e.message.find('\n')));
+            rows_.info((slash == std::string::npos ? e.path : e.path.substr(slash + 1)) + tr(" is not drawn", " 未生效", " 未生效", " は描画されません"), e.message.substr(0, e.message.find('\n')));
         }
     }
     // A mod's events (formats/db/mod_events.h): each one's title and hall, or why it is not in the game, and what of its file

@@ -86,4 +86,13 @@ private:
     std::vector<menu::SaveEditor::Setting> settings_;
 };
 
+// Localized presentation of net/lobby.h rule names, summaries, restriction reasons, and CPU skill labels (exact English in En).
+const char* tr_type_rule_name(int type);
+const char* tr_drive_rule_name(int drive);
+const char* tr_aspiration_rule_name(int aspiration);
+const char* tr_cpu_skill_name(int skill);
+std::string tr_limits_summary(const net::LobbyLimits& r, float unit, const std::string& unit_name);
+std::string tr_facts_problem(const net::CarFacts& f, const net::LobbyLimits& r);
+std::string tr_power_problem(int ps, const net::LobbyLimits& r, float unit, const std::string& unit_name);
+
 } // namespace gt4r

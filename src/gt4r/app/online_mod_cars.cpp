@@ -4,6 +4,7 @@
 // read again with it and the car checked as any other.
 
 #include "gt4r/app/online.h"
+#include "gt4r/app/ui_lang.h"
 #include "gt4r/formats/db/mod_cars.h"
 #include "gt4r/net/mod_car_package.h"
 
@@ -55,7 +56,7 @@ void online_mod_cars(App& app, net::Lobby& l) {
                 std::string why;
                 std::optional<Bytes> blob = net::build_package(*sdb, c.label, &why);
                 if (!blob) LOG_WARN("Online: mod car %s: no package: %s", c.label.c_str(), why.c_str());
-                unshared()[c.label] = blob ? std::string() : why.empty() ? std::string("no package") : why;
+                unshared()[c.label] = blob ? std::string() : why.empty() ? std::string(tr("no package", "无法打包", "無法打包", "パッケージ作成不可")) : why;
                 Made m;
                 if (blob) m.hash = gt3r::sha256_hex(*blob), m.blob = std::make_shared<const Bytes>(std::move(*blob));
                 it = made.emplace(def->file, std::move(m)).first;
@@ -73,12 +74,12 @@ void online_mod_cars(App& app, net::Lobby& l) {
     if (!l.on_package)
         l.on_package = [a](const std::string& hash, Bytes blob, const net::CarChoice& c, const std::string& from) -> std::string {
             db::SpecDb* sdb = a->db();
-            if (!sdb) return "no car database";
+            if (!sdb) return tr("no car database", "无车辆数据库", "無車輛資料庫", "車両DBがありません");
             std::string why;
             const std::optional<gt3r::game::ModPackage> p = net::parse_package(blob, &why);
             if (!p || !net::validate_package(*p, *sdb, c.label, &why)) {
                 LOG_WARN("Online: %s's package for %s refused: %s", from.c_str(), c.label.c_str(), why.c_str());
-                return "car mod rejected (" + why + ")";
+                return std::string(tr("car mod rejected (", "车辆 Mod 被拒绝（", "車輛 Mod 被拒絕（", "車両Modが拒否されました（")) + why + tr(")", "）", "）", "）");
             }
             std::string name = c.label;
             if (const std::optional<db::ModCarDef> d = [&]() -> std::optional<db::ModCarDef> {
@@ -89,7 +90,7 @@ void online_mod_cars(App& app, net::Lobby& l) {
                 }())
                 name = d->name;
             const std::optional<std::string> dir = gt3r::game::install_mod_package(*p, hash, a->mods_dir(), name, from, &why);
-            if (!dir) return "could not save the car mod (" + why + ")";
+            if (!dir) return std::string(tr("could not save the car mod (", "无法保存车辆 Mod（", "無法儲存車輛 Mod（", "車両Modを保存できません（")) + why + tr(")", "）", "）", "）");
             LOG_INFO("Online: %s's car %s installed in %s", from.c_str(), c.label.c_str(), dir->c_str());
             a->rescan_mods();
             online_setup(*a); // (the builder of the database read again)

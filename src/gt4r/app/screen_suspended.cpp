@@ -150,7 +150,8 @@ public:
         if (cur.older_format()) {
             const std::string& version = cur.probe.identity->app_version;
             message = !version.empty() && version.size() <= 24 && version.find_first_not_of("0123456789.") == std::string::npos
-                          ? "Saved by GT4 Revisited " + version + ". Use that build to resume this race."
+                          ? std::string(tr("Saved by GT4 Revisited ", "此存档由 GT4 Revisited ", "此存檔由 GT4 Revisited ", "GT4 Revisited ")) + version +
+                                tr(". Use that build to resume this race.", " 保存，请使用该版本继续此比赛。", " 儲存，請使用該版本繼續此比賽。", " で保存されました。再開するにはそのバージョンを使用してください。")
                           : rs::failure_message(rs::FailureKind::IncompatibleBuild);
         }
         for (const std::string& line : Ui::wrap(message, 216)) {

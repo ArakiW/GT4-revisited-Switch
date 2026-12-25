@@ -726,9 +726,13 @@ private:
             r.choice(tr("Its color", "车漆颜色", "車漆顏色", "ボディカラー"), pn, size_t(std::clamp(ed_.prize_cars[i].paint + 1, 0, int(pn.size()) - 1)),
                      [this, i](size_t k) { ed_.prize_cars[i].paint = int(k) - 1, dirty_ = true; });
         }
-        if (ed_.prize_cars.empty()) r.action("Prize car", "None", "choose a car, given for " + won, [choose] { choose(0); });
+        if (ed_.prize_cars.empty())
+            r.action(tr("Prize car", "奖励车", "獎勵車", "プレゼントカー"), tr("None", "无", "無", "なし"),
+                     std::string(tr("choose a car, given for ", "选择获胜赠送车辆：", "選擇獲勝贈送車輛：", "優勝時の贈呈車：")) + won, [choose] { choose(0); });
         else if (ed_.prize_cars.size() < room)
-            r.action("", "Add a car for the roulette", "with two to four cars the roulette picks one for " + won + ", every time",
+            r.action("", tr("Add a car for the roulette", "添加轮盘候选奖励车", "新增輪盤候選獎勵車", "ルーレット用の車を追加"),
+                     std::string(tr("with two to four cars the roulette picks one for ", "2至4辆车时每次获胜将通过轮盘随机抽取一辆：", "2至4輛車時每次獲勝將透過輪盤隨機抽取一輛：", "2〜4台登録すると優勝ごとにルーレット抽選：")) +
+                         won + tr(", every time", "", "", ""),
                      [choose, at = ed_.prize_cars.size()] { choose(at); });
         r.heading("");
         put_back_row(r);

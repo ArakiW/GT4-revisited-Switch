@@ -7,6 +7,7 @@
 // finish, and each machine draws it from the car's own paints (race::received_colour): no file.
 
 #include "gt4r/app/online.h"
+#include "gt4r/app/ui_lang.h"
 #include "gt4r/race/car_liveries.h"
 #include "gt4r/race/car_spec.h"
 
@@ -81,12 +82,14 @@ std::string online_livery(App& app, net::CarChoice& c) {
             gt3r::race::note_livery_hash(o.hash, lp->id);
             LOG_INFO("Online: livery %s shared (%zu bytes)", lp->id.c_str(), o.blob->size());
         } else {
-            if (o.why.empty()) o.why = "no package";
+            if (o.why.empty()) o.why = tr("no package", "无法打包", "無法打包", "パッケージ作成不可");
             LOG_WARN("Online: livery %s cannot be shared: %s", lp->id.c_str(), o.why.c_str());
         }
         it = own_liveries().emplace(lp->id, std::move(o)).first;
     }
-    if (!it->second.blob) return (lp->name.empty() ? std::string("The livery") : lp->name) + " cannot be shared (" + it->second.why + ")";
+    if (!it->second.blob)
+        return (lp->name.empty() ? std::string(tr("The livery", "该涂装", "該塗裝", "このリバリー")) : lp->name) +
+               tr(" cannot be shared (", " 无法分享（", " 無法分享（", " を共有できません（") + it->second.why + tr(")", "）", "）", "）");
     c.livery = it->second.hash, c.livery_size = u32(it->second.blob->size());
     return {};
 }
@@ -124,10 +127,10 @@ void online_liveries(App& app, net::Lobby& l) {
             const std::optional<gt3r::game::LiveryPackage> p = gt3r::game::parse_livery_package(blob, &why);
             if (!p || !gt3r::game::validate_livery_package(*p, textures_of(*a), gt3r::to_lower(c.label), &why)) {
                 LOG_WARN("Online: %s's livery for %s refused: %s", from.c_str(), c.label.c_str(), why.c_str());
-                return "livery rejected (" + why + ")";
+                return std::string(tr("livery rejected (", "涂装被拒绝（", "塗裝被拒絕（", "リバリー拒否（")) + why + tr(")", "）", "）", "）");
             }
             const std::optional<std::string> dir = gt3r::game::install_livery_package(*p, hash, a->mods_dir(), from, &why);
-            if (!dir) return "could not save the livery (" + why + ")";
+            if (!dir) return std::string(tr("could not save the livery (", "无法保存涂装（", "無法儲存塗裝（", "リバリー保存不可（")) + why + tr(")", "）", "）", "）");
             LOG_INFO("Online: %s's livery for %s installed in %s", from.c_str(), c.label.c_str(), dir->c_str());
             a->rescan_mods();
             online_setup(*a); // (the database and its liveries read again)

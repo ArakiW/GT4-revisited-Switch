@@ -499,7 +499,8 @@ std::string App::set_save_dir(const std::string& path, bool* has_its_own) {
             LOG_WARN("Save folder: %s: %s", a.c_str(), why.c_str());
             host::remove_all(b);
             for (const std::string& done : copied) host::remove_all(done);
-            return "Could not copy saves to " + shown + (why.empty() ? std::string() : " (" + why + ")");
+            return std::string(tr("Could not copy saves to ", "无法将存档复制到 ", "無法將存檔複製到 ", "セーブデータをコピーできませんでした：")) + shown +
+                   (why.empty() ? std::string() : " (" + why + ")");
         }
         copied.push_back(b);
     }

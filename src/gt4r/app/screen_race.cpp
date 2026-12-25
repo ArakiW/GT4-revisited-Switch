@@ -3197,14 +3197,14 @@ public:
         using race::DriveCamera;
         if (const gt3r::race::CustomCamera* c = custom()) return c->name;
         switch (mount_) {
-        case DriveCamera::kInCar: return "in-car";
-        case DriveCamera::kInCarNoMirror: return "in-car (no mirror)";
-        case DriveCamera::kBumper: return "bumper";
-        case DriveCamera::kChase: return "chase";
-        case DriveCamera::kFarChase: return "chase (far)";
-        case DriveCamera::kHighChase: return "chase (high)";
-        case DriveCamera::kRoof: return "roof";
-        default: return "replay (TV)";
+        case DriveCamera::kInCar: return tr("in-car", "车内视角", "車內視角", "車内");
+        case DriveCamera::kInCarNoMirror: return tr("in-car (no mirror)", "车内（无后视镜）", "車內（無後視鏡）", "車内（ミラーなし）");
+        case DriveCamera::kBumper: return tr("bumper", "保险杠视角", "保險桿視角", "バンパー");
+        case DriveCamera::kChase: return tr("chase", "追尾视角", "追尾視角", "後方");
+        case DriveCamera::kFarChase: return tr("chase (far)", "远距追尾", "遠距追尾", "後方（遠）");
+        case DriveCamera::kHighChase: return tr("chase (high)", "高角度追尾", "高角度追尾", "後方（高）");
+        case DriveCamera::kRoof: return tr("roof", "车顶视角", "車頂視角", "ルーフ");
+        default: return tr("replay (TV)", "回放视角 (TV)", "重播視角 (TV)", "リプレイ (TV)");
         }
     }
     void set_replay_style(race::ReplayStyle s) { replay_style_ = s; }

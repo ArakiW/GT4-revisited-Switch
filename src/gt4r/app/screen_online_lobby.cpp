@@ -13,6 +13,7 @@
 #include "gt4r/app/online.h"
 #include "gt4r/app/presence.h"
 #include "gt4r/app/race_common.h"
+#include "gt4r/app/ui_lang.h"
 #include "gt4r/app/updates.h"
 
 #include "app/lobby_pickers.h"
@@ -63,7 +64,7 @@ bool loopback_only() {
 }
 
 std::string capitalized(std::string s) {
-    if (!s.empty()) s[0] = char(std::toupper(u8(s[0])));
+    if (!s.empty() && u8(s[0]) >= 'a' && u8(s[0]) <= 'z') s[0] = char(s[0] - ('a' - 'A'));
     return s;
 }
 
@@ -83,7 +84,7 @@ public:
         if (available_) read_disc(app);
         load_lobby_config("tsukuba");
         read_config(app.config());
-        if (!available_) status("This disc has no online races", true);
+        if (!available_) status(tr("This disc has no online races", "此光盘不支持在线对战", "此光碟不支援線上對戰", "このディスクはオンライン対戦に非対応です"), true);
         // Too old for the relay: said at once, every time Online battle opens.
         else if (updates().required() && !app.scripted()) updates().open_dialog();
     }
@@ -203,11 +204,12 @@ private:
     // "Update required to play online: version 0.2.0" (the update check, or a relay's refusal).
     std::string update_text() const override {
         const net::GameVersion& v = updates().latest();
-        return "Update required to play online" + (v.known() ? ": version " + v.number() : std::string());
+        return std::string(tr("Update required to play online", "需要更新才能在线对战", "需要更新才能線上對戰", "オンライン対戦には更新が必要です")) +
+               (v.known() ? std::string(tr(": version ", "：版本 ", "：版本 ", "：バージョン ")) + v.number() : std::string());
     }
     void open_update_dialog() override { updates().open_dialog(); }
     void note_update_required(const rv::UpdateRequired& u) override { updates().note_required(app_, u); }
-    std::string start_hint() const override { return "LAN Battle over the internet or a LAN"; }
+    std::string start_hint() const override { return tr("LAN Battle over the internet or a LAN", "通过互联网或局域网进行联机对战", "透過網際網路或區域網路進行連線對戰", "インターネットまたはLANでオンライン対戦"); }
     u16 default_port() const override { return net::kLanPort; }
     std::string default_server() const override { return online_server(app_.config()); }
     std::string suggested_server() const override { return kOfferedServer; }
@@ -221,11 +223,13 @@ private:
         if (saved_assists_) {
             std::vector<LobbyRow> rows;
             for (size_t i = 0; i < assist_choices_.size(); ++i)
-                rows.push_back(lobby_row_of(int(i), kAssistNames[i], assist_value(i), true, true));
+                rows.push_back(lobby_row_of(int(i), assist_label(i), assist_value(i), true, true));
             return rows;
         }
-        return {lobby_row_of(kStartAsm, "Stability control (ASM)", asm_on_ ? "On" : "Off", true, true),
-                lobby_row_of(kStartTcs, "Traction control (TCS)", tcs_on_ ? "On" : "Off", true, true)};
+        return {lobby_row_of(kStartAsm, tr("Stability control (ASM)", "车身稳定控制 (ASM)", "車身穩定控制 (ASM)", "スタビリティ制御 (ASM)"),
+                             asm_on_ ? tr("On", "开", "開", "オン") : tr("Off", "关", "關", "オフ"), true, true),
+                lobby_row_of(kStartTcs, tr("Traction control (TCS)", "牵引力控制 (TCS)", "循跡控制 (TCS)", "トラクション制御 (TCS)"),
+                             tcs_on_ ? tr("On", "开", "開", "オン") : tr("Off", "关", "關", "オフ"), true, true)};
     }
     void start_row_action(int id, int h) override {
         if (saved_assists_) change_assist(size_t(id), h);
@@ -319,79 +323,109 @@ private:
         const bool host = l.session().is_host(), ready = my_ready();
         const net::RaceRules& race = host ? rules_ : l.host_member().rules;
         const net::LobbyLimits rules = rules_now();
-        static const char* const kBoostNames[] = {"None", "Weak", "Strong"};
+        const auto boost_name = [](int v) -> const char* {
+            switch (std::clamp(v, 0, 2)) {
+            case 1: return tr("Weak", "弱", "弱", "弱");
+            case 2: return tr("Strong", "强", "強", "強");
+            default: return tr("None", "关闭", "關閉", "なし");
+            }
+        };
         LobbyRow r;
         switch (id) {
         case kCpu:
-            r = lobby_row_of(kCpu, host ? "Manage CPU cars" : "View CPU cars", cpu_summary(), true, host && cpu_limit() > 0,
-                             host ? "{Cross}: edit lineup   {Left/Right}: remove / add CPU cars" : "{Cross}: view lineup");
+            r = lobby_row_of(kCpu, host ? tr("Manage CPU cars", "管理电脑车辆", "管理電腦車輛", "CPU車両の管理") : tr("View CPU cars", "查看电脑车辆", "檢視電腦車輛", "CPU車両を見る"),
+                             cpu_summary(), true, host && cpu_limit() > 0,
+                             host ? tr("{Cross}: edit lineup   {Left/Right}: remove / add CPU cars", "{Cross}: 编辑阵容   {Left/Right}: 增减电脑车", "{Cross}: 編輯陣容   {Left/Right}: 增減電腦車", "{Cross}: 編成編集   {Left/Right}: CPU台数増減")
+                                  : tr("{Cross}: view lineup", "{Cross}: 查看阵容", "{Cross}: 檢視陣容", "{Cross}: 編成を見る"));
             break;
         case kWear:
-            r = lobby_row_of(kWear, "Tire wear", race.tire_wear ? "On" : "Off", host, host, race.tire_wear ? "Pit for fresh tires" : "");
+            r = lobby_row_of(kWear, tr("Tire wear", "轮胎损耗", "輪胎損耗", "タイヤ摩耗"),
+                             race.tire_wear ? tr("On", "开", "開", "オン") : tr("Off", "关", "關", "オフ"), host, host,
+                             race.tire_wear ? tr("Pit for fresh tires", "进站可更换新轮胎", "進站可更換新輪胎", "ピットでタイヤ交換可能") : "");
             break;
-        case kBoost: r = lobby_row_of(kBoost, "Boost", kBoostNames[std::clamp(race.boost, 0, 2)], host, host); break;
+        case kBoost: r = lobby_row_of(kBoost, tr("Boost", "尾流追赶", "尾流追趕", "ブースト"), boost_name(race.boost), host, host); break;
         case kRules:
-            r = lobby_row_of(kRules, "Car rules", capitalized(net::limits_summary(rules, power_factor_, power_name_)), true, false,
-                             host ? "{Cross}: edit car rules" : "{Cross}: view car rules");
+            r = lobby_row_of(kRules, tr("Car rules", "车辆限制规则", "車輛限制規則", "車両ルール"), capitalized(tr_limits_summary(rules, power_factor_, power_name_)), true, false,
+                             host ? tr("{Cross}: edit car rules", "{Cross}: 编辑车辆规则", "{Cross}: 編輯車輛規則", "{Cross}: 車両ルールを編集")
+                                  : tr("{Cross}: view car rules", "{Cross}: 查看车辆规则", "{Cross}: 檢視車輛規則", "{Cross}: 車両ルールを見る"));
             r.opens = true;
             break;
         case kAllowedTires:
-            r = lobby_row_of(kAllowedTires, "Allowed tires", tire_rule_text(), true, false,
-                             host ? "{Cross}: set lobby tire restrictions" : "{Cross}: view lobby tire restrictions");
+            r = lobby_row_of(kAllowedTires, tr("Allowed tires", "允许轮胎", "允許輪胎", "許可タイヤ"), tire_rule_text(), true, false,
+                             host ? tr("{Cross}: set lobby tire restrictions", "{Cross}: 设置大厅轮胎限制", "{Cross}: 設定大廳輪胎限制", "{Cross}: タイヤ制限を設定")
+                                  : tr("{Cross}: view lobby tire restrictions", "{Cross}: 查看大厅轮胎限制", "{Cross}: 檢視大廳輪胎限制", "{Cross}: タイヤ制限を見る"));
             r.opens = true;
             break;
         case kCar: {
-            if (!cars_.count()) return lobby_row_of(kCar, "Change car", "-", false, false);
+            if (!cars_.count()) return lobby_row_of(kCar, tr("Change car", "选择车辆", "選擇車輛", "車種変更"), "-", false, false);
             const std::string problem = ready_problem();
-            r = lobby_row_of(kCar, "Change car", cars_[car_sel_].name, !ready, !ready,
-                             problem.empty() ? (ready ? "Unready to change your car" : "{Cross}: choose a car") : problem);
+            r = lobby_row_of(kCar, tr("Change car", "选择车辆", "選擇車輛", "車種変更"), cars_[car_sel_].name, !ready, !ready,
+                             problem.empty() ? (ready ? tr("Unready to change your car", "取消准备后才能更换车辆", "取消準備後才能更換車輛", "準備解除後に車種変更可能")
+                                                      : tr("{Cross}: choose a car", "{Cross}: 挑选车辆", "{Cross}: 挑選車輛", "{Cross}: 車を選ぶ"))
+                                             : problem);
             r.hint_color = problem.empty() ? colors::kDim : colors::kBad;
             break;
         }
         case kColor: {
             const std::vector<gt3r::PaintInfo> paints = our_paints();
             const std::string name = paints.empty() ? "" : paints[paint_at(paints)].name;
-            if (garage_selected()) r = lobby_row_of(kColor, "Color", name.empty() ? "Garage car's paint" : name, false, false);
+            if (garage_selected())
+                r = lobby_row_of(kColor, tr("Color", "颜色", "顏色", "カラー"), name.empty() ? tr("Garage car's paint", "车库原车漆", "車庫原車漆", "ガレージ車の塗装") : name, false, false);
             else
-                r = lobby_row_of(kColor, "Color", (name.empty() ? "" : name + "  ") + std::to_string(paint_ + 1) + " of " + std::to_string(std::max<size_t>(1, paints.size())),
+                r = lobby_row_of(kColor, tr("Color", "颜色", "顏色", "カラー"),
+                                 (name.empty() ? "" : name + "  ") + std::to_string(paint_ + 1) + tr(" of ", " / ", " / ", " / ") + std::to_string(std::max<size_t>(1, paints.size())),
                                  !ready, !ready);
             r.indent = 26;
             break;
         }
         case kTires: {
-            if (!cars_.count()) return lobby_row_of(kTires, "My tires", "-", false, false);
+            if (!cars_.count()) return lobby_row_of(kTires, tr("My tires", "我的轮胎", "我的輪胎", "使用タイヤ"), "-", false, false);
             const std::array<int, 2> t = ours().facts.tires;
             std::string value = t[0] >= 0 ? tire_name(t[0]) : "?";
-            if (t[1] >= 0 && t[1] != t[0]) value += " / " + tire_name(t[1]) + " (rear)";
+            if (t[1] >= 0 && t[1] != t[0]) value += " / " + tire_name(t[1]) + tr(" (rear)", "（后轮）", "（後輪）", "（リア）");
             const bool allowed = tires_allowed(t, rules.tires);
             const std::string loose = loose_tires();
-            r = lobby_row_of(kTires, "My tires", value, !ready, !ready,
-                             !loose.empty() ? "Every car uses " + loose + " tires on this course"
-                             : !allowed     ? "These tires are restricted by the host"
-                             : ready        ? "Unready to change your tires"
-                                            : "{Left/Right}: choose among the allowed tires for your car");
+            r = lobby_row_of(kTires, tr("My tires", "我的轮胎", "我的輪胎", "使用タイヤ"), value, !ready, !ready,
+                             !loose.empty() ? std::string(tr("Every car uses ", "此赛道所有车辆统一使用", "此賽道所有車輛統一使用", "このコースは全車")) + loose_label(loose) +
+                                                  tr(" tires on this course", "轮胎", "輪胎", "タイヤを使用")
+                             : !allowed     ? std::string(tr("These tires are restricted by the host", "房主限制了此轮胎类型", "房主限制了此輪胎類型", "このタイヤはホストにより制限されています"))
+                             : ready        ? std::string(tr("Unready to change your tires", "取消准备后才能更换轮胎", "取消準備後才能更換輪胎", "準備解除後にタイヤ変更可能"))
+                                            : std::string(tr("{Left/Right}: choose among the allowed tires for your car", "{Left/Right}: 选择该车可用的合规轮胎", "{Left/Right}: 選擇該車可用的合規輪胎", "{Left/Right}: 許可タイヤを選択")));
             r.hint_color = allowed ? colors::kDim : colors::kBad;
             break;
         }
         case kTuning: {
-            if (!cars_.count()) return lobby_row_of(kTuning, "Car setup", "-", false, false);
+            if (!cars_.count()) return lobby_row_of(kTuning, tr("Car setup", "车辆调校", "車輛調校", "セッティング"), "-", false, false);
             const auto& facts = ours().facts;
             const bool stock_only = rules.stock_settings && facts.settings_changed;
-            const char* setup = facts.settings_changed ? (!settings_.empty() ? "Changed in the lobby" : "The garage car's")
-                                                       : facts.assists_changed ? "Assists only" : "Stock";
-            r = lobby_row_of(kTuning, "Car setup", setup, true, false,
-                             stock_only ? "The host allows stock settings only" : "{Cross}: adjust settings");
+            const char* setup = facts.settings_changed ? (!settings_.empty() ? tr("Changed in the lobby", "大厅内已修改", "大廳內已修改", "ロビーで変更済み")
+                                                                             : tr("The garage car's", "车库原有调校", "車庫原有調校", "ガレージ設定"))
+                                                       : facts.assists_changed ? tr("Assists only", "仅修改辅助", "僅修改輔助", "アシストのみ")
+                                                                               : tr("Stock", "原厂设定", "原廠設定", "ノーマル");
+            r = lobby_row_of(kTuning, tr("Car setup", "车辆调校", "車輛調校", "セッティング"), setup, true, false,
+                             stock_only ? tr("The host allows stock settings only", "房主仅允许原厂调校设定", "房主僅允許原廠調校設定", "ホストはノーマル設定のみ許可")
+                                        : tr("{Cross}: adjust settings", "{Cross}: 调整车辆调校", "{Cross}: 調整車輛調校", "{Cross}: セッティング調整"));
             r.hint_color = stock_only ? colors::kBad : colors::kDim;
             r.opens = true;
             break;
         }
-        case kGearbox: r = lobby_row_of(kGearbox, "Transmission", automatic_ ? "Automatic" : "Manual", true, true); break;
-        case kAsm: r = lobby_row_of(kAsm, "Stability (ASM)", asm_on_ ? "On" : "Off", true, true); break;
-        case kTcs: r = lobby_row_of(kTcs, "Traction (TCS)", tcs_on_ ? "On" : "Off", true, true); break;
+        case kGearbox:
+            r = lobby_row_of(kGearbox, tr("Transmission", "变速箱", "變速箱", "トランスミッション"),
+                             automatic_ ? tr("Automatic", "自动挡 (AT)", "自排 (AT)", "AT") : tr("Manual", "手动挡 (MT)", "手排 (MT)", "MT"), true, true);
+            break;
+        case kAsm:
+            r = lobby_row_of(kAsm, tr("Stability (ASM)", "车身稳定 (ASM)", "車身穩定 (ASM)", "安定制御 (ASM)"),
+                             asm_on_ ? tr("On", "开", "開", "オン") : tr("Off", "关", "關", "オフ"), true, true);
+            break;
+        case kTcs:
+            r = lobby_row_of(kTcs, tr("Traction (TCS)", "牵引力 (TCS)", "循跡控制 (TCS)", "トラクション (TCS)"),
+                             tcs_on_ ? tr("On", "开", "開", "オン") : tr("Off", "关", "關", "オフ"), true, true);
+            break;
         case kAssists: {
             const auto [over, under, tcs] = assists();
             const std::string value = std::string("ASM ") + assist_name(over) + "/" + assist_name(under) + "   TCS " + assist_name(tcs);
-            r = lobby_row_of(kAssists, "Driving assists", value, true, false, "{Cross} to adjust oversteer, understeer and traction control");
+            r = lobby_row_of(kAssists, tr("Driving assists", "驾驶辅助", "駕駛輔助", "ドライビングアシスト"), value, true, false,
+                             tr("{Cross} to adjust oversteer, understeer and traction control", "{Cross}: 调整转向过度、转向不足与牵引力控制", "{Cross}: 調整轉向過度、轉向不足與循跡控制", "{Cross}: オーバーステア・アンダーステア・TCSを設定"));
             r.opens = true;
             break;
         }
@@ -457,7 +491,7 @@ private:
             if (!cars_.count() || ready || (!h && !cross)) break;
             const std::vector<int> ok = cars_.tires(car_sel_, rules_now().tires);
             if (ok.empty()) {
-                status("The host allows none of this car's tires", true);
+                status(tr("The host allows none of this car's tires", "房主不允许该车的任何轮胎", "房主不允許該車的任何輪胎", "この車のタイヤはいずれも許可されていません"), true);
                 break;
             }
             // The next allowed kind after the car's (Cross steps forward); from one not allowed, the first or the last.
@@ -470,7 +504,7 @@ private:
         case kTuning:
             if (!cross || !cars_.count()) break;
             if (!open_sheet()) {
-                status("This car's settings cannot be changed here", true);
+                status(tr("This car's settings cannot be changed here", "此车辆无法在此调整调校", "此車輛無法在此調整調校", "この車のセッティングはここでは変更できません"), true);
                 break;
             }
             open_page(Page::Tuning);
@@ -519,12 +553,13 @@ private:
         if (i < 0) return out;
         const net::Member& m = l.member(i);
         if (!m.choice) {
-            out.text = l.heard(i) ? "Choosing a car" : "Joining";
+            out.text = l.heard(i) ? tr("Choosing a car", "选车中", "選車中", "車を選択中") : tr("Joining", "加入中", "加入中", "参加中");
             return out;
         }
         const net::CarChoice& c = *m.choice;
-        out.text = (c.from_garage() ? "Garage: " : "") + name_of(c.label);
-        if (!c.package.empty() || !c.donor.empty()) out.text += cars_.find_disc(c.label) >= 0 ? " (mod)" : " (mod, not installed)";
+        out.text = (c.from_garage() ? std::string(tr("Garage: ", "车库：", "車庫：", "ガレージ：")) : std::string()) + name_of(c.label);
+        if (!c.package.empty() || !c.donor.empty())
+            out.text += cars_.find_disc(c.label) >= 0 ? " (mod)" : tr(" (mod, not installed)", "（Mod 未安装）", "（Mod 未安裝）", "（Mod未導入）");
         out.rgb = paint_of(c.label, l.paint_here(c));
         out.blocked = i != l.my_index() && !l.car_problem(i).empty();
         return out;
@@ -538,7 +573,7 @@ private:
         for (int k = first; k < std::min(end, int(l.cpu().size())); ++k) {
             const net::CpuCar& c = l.cpu()[size_t(k)];
             gt3r::RosterExtra r;
-            r.name = "CPU " + std::to_string(k + 1), r.status = net::cpu_skill_name(c.skill);
+            r.name = "CPU " + std::to_string(k + 1), r.status = tr_cpu_skill_name(c.skill);
             if (c.known) r.car = name_of(c.choice.label), r.rgb = paint_of(c.choice.label, c.choice.paint), r.blocked = !l.host() && !l.cpu_problem(k).empty();
             out.push_back(std::move(r));
         }
@@ -574,32 +609,35 @@ private:
         net::Lobby& l = net::lobby();
         push_cpu(); // (the CPU cars that fit the players there are now)
         if (const int most = grid_size(course_label()); most > 0 && l.count() > most)
-            return "This course's grid has room for " + std::to_string(most) + " cars";
-        if (const std::string why = ready_problem(); !why.empty()) return "Your car: " + why;
+            return std::string(tr("This course's grid has room for ", "此赛道最多容纳 ", "此賽道最多容納 ", "このコースの最大出走数は ")) + std::to_string(most) +
+                   tr(" cars", " 辆车", " 輛車", " 台です");
+        if (const std::string why = ready_problem(); !why.empty()) return std::string(tr("Your car: ", "你的车辆：", "你的車輛：", "自車：")) + why;
         for (int k = 0; k < int(l.cpu().size()); ++k) {
             std::string why = cpu_car_problem(cpu_grid_.car(k).car);
             if (why.empty()) why = l.cpu_problem(k);
-            if (!why.empty()) return "CPU car " + std::to_string(k + 1) + ": " + why;
+            if (!why.empty()) return std::string(tr("CPU car ", "电脑车 ", "電腦車 ", "CPU ")) + std::to_string(k + 1) + tr(": ", "：", "：", "：") + why;
         }
-        if (const std::string old = l.too_old_for_cpu(); !old.empty()) return old + "'s game is too old for CPU cars (they need to update)";
+        if (const std::string old = l.too_old_for_cpu(); !old.empty())
+            return old + tr("'s game is too old for CPU cars (they need to update)", " 的版本过旧，不支持电脑车（需更新）", " 的版本過舊，不支援電腦車（需更新）", " のバージョンが古くCPU車に非対応（要更新）");
         return remote_problem();
     }
     std::string ready_problem() const override {
-        if (!cars_.count()) return "no cars found on the disc";
+        if (!cars_.count()) return tr("no cars found on the disc", "光盘中未找到车辆", "光碟中未找到車輛", "ディスク内に車が見つかりません");
         const net::LobbyLimits rules = rules_now();
-        if (!rules.any_car && !garage_selected() && !cars_.favorite(cars_[car_sel_].label)) return "favorite cars only";
-        if (std::string why = net::facts_problem(ours().facts, rules); !why.empty()) return why;
-        return net::power_problem(ours().power, rules, power_factor_, power_name_);
+        if (!rules.any_car && !garage_selected() && !cars_.favorite(cars_[car_sel_].label)) return tr("favorite cars only", "仅限收藏车辆", "僅限收藏車輛", "お気に入り車のみ");
+        if (std::string why = tr_facts_problem(ours().facts, rules); !why.empty()) return why;
+        return tr_power_problem(ours().power, rules, power_factor_, power_name_);
     }
     std::string remote_problem() const override {
         net::Lobby& l = net::lobby();
         for (int i = 0; i < l.count(); ++i)
             if (i != l.my_index())
-                if (const std::string why = l.car_problem(i); !why.empty()) return l.name(i) + "'s car: " + why;
+                if (const std::string why = l.car_problem(i); !why.empty()) return l.name(i) + tr("'s car: ", " 的车辆：", " 的車輛：", " の車：") + why;
         if (!l.host())
             for (int k = 0; k < int(l.cpu().size()); ++k) {
-                if (!l.cpu()[size_t(k)].known) return "Waiting for the host's CPU cars";
-                if (const std::string why = l.cpu_problem(k); !why.empty()) return "CPU car " + std::to_string(k + 1) + ": " + why;
+                if (!l.cpu()[size_t(k)].known) return tr("Waiting for the host's CPU cars", "正在等待房主同步电脑车辆", "正在等待房主同步電腦車輛", "ホストのCPU車両情報を待機中");
+                if (const std::string why = l.cpu_problem(k); !why.empty())
+                    return std::string(tr("CPU car ", "电脑车 ", "電腦車 ", "CPU ")) + std::to_string(k + 1) + tr(": ", "：", "：", "：") + why;
             }
         return {};
     }
@@ -665,7 +703,7 @@ private:
         car_pages_.open(side_, cars_.list(), car_sel_, paint_,
                         [this](int i, int) {
                             const std::string why = net::lobby().session().joined() ? car_problem(i) : std::string();
-                            return why.empty() ? std::string() : "Not allowed here: " + why;
+                            return why.empty() ? std::string() : std::string(tr("Not allowed here: ", "不符合规则：", "不符合規則：", "参加不可：")) + why;
                         },
                         [this](int i) { return car_problem(i).empty(); });
         open_page(Page::Cars);
@@ -704,9 +742,9 @@ private:
         std::vector<std::pair<std::string, std::string>> out;
         if (i < 0) return out;
         const net::CarFacts& f = cars_.facts(i);
-        if (f.drive) out.emplace_back("Drive", net::drive_rule_name(f.drive));
-        if (const int ps = cars_.power(i)) out.emplace_back("Power", power_text(ps));
-        if (const int kg = cars_.weight(i)) out.emplace_back("Weight", std::to_string(kg) + " kg");
+        if (f.drive) out.emplace_back(tr("Drive", "驱动", "驅動", "駆動"), tr_drive_rule_name(f.drive));
+        if (const int ps = cars_.power(i)) out.emplace_back(tr("Power", "马力", "馬力", "出力"), power_text(ps));
+        if (const int kg = cars_.weight(i)) out.emplace_back(tr("Weight", "车重", "車重", "車重"), std::to_string(kg) + " kg");
         return out;
     }
     // A course's lap in metres, read from its file beside the page (0: not known yet).
@@ -779,38 +817,66 @@ private:
     void render_rules(Ui& ui) {
         const bool host = net::lobby().host();
         const net::LobbyLimits r = rules_now();
-        auto only = [](const std::string& name, int rule) { return capitalized(name + (rule ? " only" : "")); };
+        auto only = [](const std::string& name, int rule) -> std::string {
+            if (!rule) return capitalized(name);
+            if (ui_lang() == UiLang::En) return capitalized(name + " only");
+            if (ui_lang() == UiLang::Ja) return name + "のみ";
+            return std::string(tr("", "仅限", "僅限", "")) + name;
+        };
         RowsPage p;
-        p.title = "CAR RULES", p.hint = host ? "Which cars may race in your lobby" : "The host sets them";
-        p.text = host ? "Every car must meet these rules before its player can ready up." : "Your car must meet these rules before you can ready up.";
+        p.title = tr("CAR RULES", "车辆限制规则", "車輛限制規則", "車両ルール");
+        p.hint = host ? tr("Which cars may race in your lobby", "设置大厅允许参赛的车辆范围", "設定大廳允許參賽的車輛範圍", "ロビーで参加可能な車両条件を設定")
+                      : tr("The host sets them", "由房主设定", "由房主設定", "ホストが設定します");
+        p.text = host ? tr("Every car must meet these rules before its player can ready up.", "所有车辆必须满足以下规则才能点击准备。", "所有車輛必須滿足以下規則才能點擊準備。", "全車が以下のルールを満たすまで準備完了できません。")
+                      : tr("Your car must meet these rules before you can ready up.", "你的车辆必须满足以下规则才能点击准备。", "你的車輛必須滿足以下規則才能點擊準備。", "自車が以下のルールを満たすまで準備完了できません。");
         // (a rule: its arrows the host's)
         auto rule = [&](const char* label, std::string value, const char* help) { p.rows.push_back({label, std::move(value), help, "", host, host}); };
-        rule("Mod cars", r.mods ? "Allowed: other players can download them" : "Not allowed", "Cars added by mods. Players who don't have one can download it.");
-        rule("Tuned cars", r.garage_cars ? "Allowed" : "Stock cars only", "GT Mode garage cars with parts the stock car doesn't have. Tires are a separate rule.");
-        rule("Car settings", r.stock_settings ? "Stock only" : "Allowed",
-             saved_assists_ ? "Stock settings allow changes to ASM and TCS on Spec II. Other settings must stay stock."
-                            : "Car settings changed from stock, in GT Mode or in the lobby.");
-        p.rows.push_back({"Tires", tire_rule_text(), "The tires players may choose. Dirt and snow courses always use their own.", ">"});
-        rule("Cars", r.any_car ? "Any" : "Favorites only", "Each player's favorite cars. Garage cars are always allowed.");
-        rule("Type", only(net::type_rule_name(r.type), r.type), "Production, race, tuned or concept cars.");
-        rule("Drivetrain", only(net::drive_rule_name(r.drive), r.drive), "The car's drivetrain.");
-        rule("Aspiration", only(net::aspiration_rule_name(r.aspiration), r.aspiration), "Naturally aspirated, turbocharged or supercharged engines.");
-        rule("Power limit", r.max_power ? "At most " + power_text(r.max_power) : "No limit", "Engine power as the car races, with its parts and settings.");
-        p.rows.push_back({"Clear all rules", "", "", "", host, false, true});
-        p.rows.push_back({"Back to the lobby"});
+        rule(tr("Mod cars", "Mod 车辆", "Mod 車輛", "Mod車両"),
+             r.mods ? tr("Allowed: other players can download them", "允许（其他玩家可下载）", "允許（其他玩家可下載）", "許可（他プレイヤーへ配布可）")
+                    : tr("Not allowed", "禁止", "禁止", "禁止"),
+             tr("Cars added by mods. Players who don't have one can download it.", "由 Mod 新增的车辆；未安装的玩家可在线下载。", "由 Mod 新增的車輛；未安裝的玩家可線上下載。", "Modで追加された車両。未導入プレイヤーはダウンロードできます。"));
+        rule(tr("Tuned cars", "改装车辆", "改裝車輛", "チューン車"),
+             r.garage_cars ? tr("Allowed", "允许", "允許", "許可") : tr("Stock cars only", "仅限原厂车", "僅限原廠車", "ノーマル車のみ"),
+             tr("GT Mode garage cars with parts the stock car doesn't have. Tires are a separate rule.", "GT 生涯车库中装有改装件的车辆（轮胎规则另计）。", "GT 生涯車庫中裝有改裝件的車輛（輪胎規則另計）。", "パーツ装着済みのGTモードガレージ車（タイヤは別ルール）。"));
+        rule(tr("Car settings", "车辆调校", "車輛調校", "セッティング"),
+             r.stock_settings ? tr("Stock only", "仅限原厂", "僅限原廠", "ノーマルのみ") : tr("Allowed", "允许", "允許", "許可"),
+             saved_assists_ ? tr("Stock settings allow changes to ASM and TCS on Spec II. Other settings must stay stock.", "Spec II 下原厂规则仍允许调整 ASM/TCS，其余调校须保持原厂。", "Spec II 下原廠規則仍允許調整 ASM/TCS，其餘調校須保持原廠。", "Spec IIではノーマル規定でもASM/TCS変更可。他は標準必須。")
+                            : tr("Car settings changed from stock, in GT Mode or in the lobby.", "在 GT 生涯或大厅中修改过的车辆调校参数。", "在 GT 生涯或大廳中修改過的車輛調校參數。", "GTモードまたはロビーで変更したセッティング。"));
+        p.rows.push_back({tr("Tires", "轮胎限制", "輪胎限制", "タイヤ"), tire_rule_text(),
+                          tr("The tires players may choose. Dirt and snow courses always use their own.", "限制可选轮胎类型；砂石与雪地赛道固定使用专用胎。", "限制可選輪胎類型；砂石與雪地賽道固定使用專用胎。", "選択可能なタイヤ。ダート・スノーは専用タイヤ固定。"), ">"});
+        rule(tr("Cars", "可选车库", "可選車庫", "車種範囲"),
+             r.any_car ? tr("Any", "不限", "不限", "制限なし") : tr("Favorites only", "仅限收藏", "僅限收藏", "お気に入りのみ"),
+             tr("Each player's favorite cars. Garage cars are always allowed.", "各玩家的收藏车辆；车库车辆始终允许。", "各玩家的收藏車輛；車庫車輛始終允許。", "各プレイヤーのお気に入り車。ガレージ車は常に許可。"));
+        rule(tr("Type", "车型分类", "車型分類", "車種タイプ"), only(tr_type_rule_name(r.type), r.type),
+             tr("Production, race, tuned or concept cars.", "量产车、赛车、改装车或概念车。", "量產車、賽車、改裝車或概念車。", "市販車・レーシング・チューンド・コンセプト。"));
+        rule(tr("Drivetrain", "驱动方式", "驅動方式", "駆動方式"), only(tr_drive_rule_name(r.drive), r.drive),
+             tr("The car's drivetrain.", "车辆的驱动形式（FF / FR / 4WD / MR / RR）。", "車輛的驅動形式（FF / FR / 4WD / MR / RR）。", "車両の駆動方式（FF / FR / 4WD / MR / RR）。"));
+        rule(tr("Aspiration", "进气方式", "進氣方式", "吸気方式"), only(tr_aspiration_rule_name(r.aspiration), r.aspiration),
+             tr("Naturally aspirated, turbocharged or supercharged engines.", "自然吸气、涡轮增压或机械增压发动机。", "自然進氣、渦輪增壓或機械增壓引擎。", "自然吸気・ターボ・スーパーチャージャー。"));
+        rule(tr("Power limit", "马力上限", "馬力上限", "馬力制限"),
+             r.max_power ? (ui_lang() == UiLang::Ja ? power_text(r.max_power) + " 以下" : std::string(tr("At most ", "不超过 ", "不超過 ", "")) + power_text(r.max_power))
+                         : std::string(tr("No limit", "无限制", "無限制", "制限なし")),
+             tr("Engine power as the car races, with its parts and settings.", "包含当前改装件与调校后的实际参赛马力。", "包含目前改裝件與調校後的實際參賽馬力。", "パーツ・セッティング込みの出場時出力。"));
+        p.rows.push_back({tr("Clear all rules", "清空全部限制", "清空全部限制", "ルールをリセット"), "", "", "", host, false, true});
+        p.rows.push_back({tr("Back to the lobby", "返回大厅", "返回大廳", "ロビーへ戻る")});
         // Your cars under these rules.
         if (cars_.count() && net::lobby().session().joined()) {
             int allowed = 0;
             for (int i = 0; i < cars_.count(); ++i) allowed += car_problem(i).empty();
             const std::string why = ready_problem();
             // (one line: the rows reach down to it)
-            const std::string count = std::to_string(allowed) + " of your " + std::to_string(cars_.count()) + " cars are allowed.";
+            const std::string count = ui_lang() == UiLang::ZhCn ? "你的 " + std::to_string(cars_.count()) + " 辆车中有 " + std::to_string(allowed) + " 辆符合规则。"
+                                    : ui_lang() == UiLang::ZhTw ? "你的 " + std::to_string(cars_.count()) + " 輛車中有 " + std::to_string(allowed) + " 輛符合規則。"
+                                    : ui_lang() == UiLang::Ja ? std::to_string(cars_.count()) + "台中 " + std::to_string(allowed) + "台が参加可能。"
+                                                              : std::to_string(allowed) + " of your " + std::to_string(cars_.count()) + " cars are allowed.";
             const float x = std::ceil(Ui::text_width(count)) + 8;
             p.notes.push_back({32, count});
-            p.notes.push_back({32, Ui::clip(cars_[car_sel_].name + (why.empty() ? std::string(" is allowed") : ": " + why), 580 - x),
+            p.notes.push_back({32, Ui::clip(cars_[car_sel_].name + (why.empty() ? std::string(tr(" is allowed", " 符合规则", " 符合規則", " は参加可能")) : tr(": ", "：", "：", "：") + why), 580 - x),
                                why.empty() ? colors::kGood : colors::kBad, x});
         }
-        p.keys = host ? "{Up/Down}: choose   {Left/Right}: change" : "{Up/Down}: choose", p.back = "back to the lobby";
+        p.keys = host ? tr("{Up/Down}: choose   {Left/Right}: change", "{Up/Down}: 选择   {Left/Right}: 修改", "{Up/Down}: 選擇   {Left/Right}: 修改", "{Up/Down}: 選択   {Left/Right}: 変更")
+                      : tr("{Up/Down}: choose", "{Up/Down}: 选择", "{Up/Down}: 選擇", "{Up/Down}: 選択");
+        p.back = tr("back to the lobby", "返回大厅", "返回大廳", "ロビーへ戻る");
         render_rows_page(ui, p, rules_sel_);
     }
 
@@ -851,27 +917,39 @@ private:
         const u16 mask = host ? limits_.tires : net::lobby().host_member().limits.tires;
         const std::string loose = loose_tires();
         RowsPage p;
-        p.title = "ALLOWED TIRES", p.hint = host ? "Which tires players may choose" : "The host sets them", p.value_x = 250;
-        p.text = loose.empty() ? "Every car must be on allowed tires before its player can ready up."
-                               : capitalized(loose) + " course: every car races on " + loose + " tires, whatever is allowed here.";
+        p.title = tr("ALLOWED TIRES", "允许轮胎", "允許輪胎", "許可タイヤ");
+        p.hint = host ? tr("Which tires players may choose", "设置玩家可选的轮胎类型", "設定玩家可選的輪胎類型", "プレイヤーが選択可能なタイヤ")
+                      : tr("The host sets them", "由房主设定", "由房主設定", "ホストが設定します");
+        p.value_x = 250;
+        p.text = loose.empty() ? std::string(tr("Every car must be on allowed tires before its player can ready up.", "所有车辆须装配允许的轮胎后才能准备。", "所有車輛須裝配允許的輪胎後才能準備。", "全車が許可タイヤを装着しないと準備完了できません。"))
+                               : ui_lang() == UiLang::En ? capitalized(loose) + " course: every car races on " + loose + " tires, whatever is allowed here."
+                               : ui_lang() == UiLang::Ja ? std::string(loose_label(loose)) + "コース：ここでの設定に関わらず全車" + loose_label(loose) + "タイヤ固定です。"
+                                                         : std::string(loose_label(loose)) + tr("", "赛道：无论此处如何设置，所有车辆固定使用", "賽道：無論此處如何設定，所有車輛固定使用", "") + loose_label(loose) + tr("", "轮胎。", "輪胎。", "");
         const std::vector<int> mine = cars_.tires(car_sel_, net::kAllTires);
         const int now = cars_.count() ? ours().facts.tires[0] : -1;
         for (int k = 0; k < net::kTireKinds; ++k) {
             std::string hint;
-            if (k == now) hint = "On your car";
-            else if (cars_.count() && std::find(mine.begin(), mine.end(), k) == mine.end()) hint = "Unavailable on current car";
-            p.rows.push_back({tire_name(k), (mask >> k) & 1 ? "Allowed" : "Not allowed", "", hint, host, host});
+            if (k == now) hint = tr("On your car", "当前装配", "目前裝配", "装着中");
+            else if (cars_.count() && std::find(mine.begin(), mine.end(), k) == mine.end()) hint = tr("Unavailable on current car", "当前车辆不可用", "目前車輛不可用", "現在の車では使用不可");
+            p.rows.push_back({tire_name(k), (mask >> k) & 1 ? tr("Allowed", "允许", "允許", "許可") : tr("Not allowed", "禁止", "禁止", "禁止"), "", hint, host, host});
         }
-        p.back = tires_return_ == Page::Lobby ? "back to the lobby" : "back to the rules";
-        p.rows.push_back({"Allow all tires", "", "", "", host, false, true});
+        p.back = tires_return_ == Page::Lobby ? tr("back to the lobby", "返回大厅", "返回大廳", "ロビーへ戻る") : tr("back to the rules", "返回规则", "返回規則", "ルールへ戻る");
+        p.rows.push_back({tr("Allow all tires", "允许全部轮胎", "允許全部輪胎", "すべてのタイヤを許可"), "", "", "", host, false, true});
         p.rows.push_back({capitalized(p.back)});
-        p.keys = host ? "{Up/Down}: choose   {Left/Right} or {Cross}: allow or not" : "{Up/Down}: choose";
+        p.keys = host ? tr("{Up/Down}: choose   {Left/Right} or {Cross}: allow or not", "{Up/Down}: 选择   {Left/Right} 或 {Cross}: 切换允许", "{Up/Down}: 選擇   {Left/Right} 或 {Cross}: 切換允許", "{Up/Down}: 選択   {Left/Right}・{Cross}: 切替")
+                      : tr("{Up/Down}: choose", "{Up/Down}: 选择", "{Up/Down}: 選擇", "{Up/Down}: 選択");
         render_rows_page(ui, p, tires_sel_);
     }
 
     // ---- Spec II driving assists. An unset lobby choice follows the current save, including after a save change.
 
-    static constexpr const char* kAssistNames[] = {"ASM (Oversteer)", "ASM (Understeer)", "Traction control (TCS)"};
+    static const char* assist_label(size_t i) {
+        switch (i) {
+        case 0: return tr("ASM (Oversteer)", "车身稳定 (ASM 转向过度)", "車身穩定 (ASM 轉向過度)", "ASM（オーバーステア）");
+        case 1: return tr("ASM (Understeer)", "车身稳定 (ASM 转向不足)", "車身穩定 (ASM 轉向不足)", "ASM（アンダーステア）");
+        default: return tr("Traction control (TCS)", "牵引力控制 (TCS)", "循跡控制 (TCS)", "トラクション制御 (TCS)");
+        }
+    }
     static constexpr const char* kAssistKeys[] = {"spec_ii_asm_oversteer", "spec_ii_asm_understeer", "spec_ii_tcs"};
 
     net::SpecIIAssists assists() const {
@@ -884,11 +962,11 @@ private:
         return result;
     }
     static const char* assist_name(net::Assist mode) {
-        return mode == net::Assist::Car ? "Car" : mode == net::Assist::On ? "On" : "Off";
+        return mode == net::Assist::Car ? tr("Car", "车辆", "車輛", "車設定") : mode == net::Assist::On ? tr("On", "开", "開", "オン") : tr("Off", "关", "關", "オフ");
     }
     std::string assist_value(size_t i) const {
-        if (!assist_choices_[i]) return std::string("Default (") + assist_name(assists()[i]) + ")";
-        return *assist_choices_[i] == net::Assist::Car ? "Car setup" : assist_name(*assist_choices_[i]);
+        if (!assist_choices_[i]) return std::string(tr("Default (", "默认（", "預設（", "標準（")) + assist_name(assists()[i]) + tr(")", "）", "）", "）");
+        return *assist_choices_[i] == net::Assist::Car ? tr("Car setup", "跟随车辆调校", "跟隨車輛調校", "車種別設定") : assist_name(*assist_choices_[i]);
     }
     void change_assist(size_t i, int h) {
         static constexpr std::optional<net::Assist> choices[] = {std::nullopt, net::Assist::Car, net::Assist::Off, net::Assist::On};
@@ -899,15 +977,18 @@ private:
     }
     void render_assists(Ui& ui) {
         RowsPage p;
-        p.title = "DRIVING ASSISTS", p.hint = "Spec II", p.value_x = 240;
-        p.text = "Default follows your Spec II settings. Changes here apply only to online races.";
+        p.title = tr("DRIVING ASSISTS", "驾驶辅助", "駕駛輔助", "ドライビングアシスト"), p.hint = "Spec II", p.value_x = 240;
+        p.text = tr("Default follows your Spec II settings. Changes here apply only to online races.", "默认沿用你的 Spec II 存档设定；此处修改仅对在线对战生效。", "預設沿用你的 Spec II 存檔設定；此處修改僅對線上對戰生效。", "標準はSpec II設定に従います。ここでの変更はオンライン対戦のみ適用。");
         for (size_t i = 0; i < assist_choices_.size(); ++i) {
             const bool legacy = !assist_choices_[i] && (*saved_assists_)[i] == net::Assist::Car && assists()[i] == net::Assist::Off;
-            p.rows.push_back({kAssistNames[i], assist_value(i), legacy ? "Your existing online setting turns this assist off." : "", "", true, true});
+            p.rows.push_back({assist_label(i), assist_value(i),
+                              legacy ? tr("Your existing online setting turns this assist off.", "你原有的在线设置已关闭此辅助。", "你原有的線上設定已關閉此輔助。", "既存のオンライン設定によりオフになっています。") : "",
+                              "", true, true});
         }
-        p.rows.push_back({"Back to the lobby", "", "", "", true, false, true});
-        p.notes.push_back({32, "Car setup uses the level on your car. On sets level 1. Off disables the assist."});
-        p.keys = "{Up/Down} to choose   {Left/Right} or {Cross} to change", p.back = "back to the lobby";
+        p.rows.push_back({tr("Back to the lobby", "返回大厅", "返回大廳", "ロビーへ戻る"), "", "", "", true, false, true});
+        p.notes.push_back({32, tr("Car setup uses the level on your car. On sets level 1. Off disables the assist.", "“跟随车辆调校”采用车辆本身档位；“开”设为 1 级；“关”彻底关闭辅助。", "「跟隨車輛調校」採用車輛本身檔位；「開」設為 1 級；「關」徹底關閉輔助。", "「車種別設定」は車の設定を使用。「オン」はLv1、「オフ」は無効。")});
+        p.keys = tr("{Up/Down} to choose   {Left/Right} or {Cross} to change", "{Up/Down}: 选择   {Left/Right} 或 {Cross}: 修改", "{Up/Down}: 選擇   {Left/Right} 或 {Cross}: 修改", "{Up/Down}: 選択   {Left/Right}・{Cross}: 変更");
+        p.back = tr("back to the lobby", "返回大厅", "返回大廳", "ロビーへ戻る");
         render_rows_page(ui, p, assists_sel_);
     }
 
@@ -960,33 +1041,38 @@ private:
     void render_tuning(Ui& ui) {
         const bool ready = my_ready();
         ListPage p;
-        p.title = "CAR SETTINGS", p.hint = cars_.count() ? cars_[car_sel_].name : std::string();
-        p.text = ready               ? "Unready to change your settings."
-                 : garage_selected() ? "Changes apply to online races only. Your garage car is not changed."
-                                     : "Changes apply to online races only.";
+        p.title = tr("CAR SETTINGS", "车辆调校", "車輛調校", "セッティング"), p.hint = cars_.count() ? cars_[car_sel_].name : std::string();
+        p.text = ready               ? tr("Unready to change your settings.", "取消准备后才能修改调校。", "取消準備後才能修改調校。", "準備解除後にセッティング変更可能。")
+                 : garage_selected() ? tr("Changes apply to online races only. Your garage car is not changed.", "修改仅对在线对战生效，不会改动车库存档。", "修改僅對線上對戰生效，不會改動車庫存檔。", "変更はオンライン対戦のみ適用。ガレージ車は変更されません。")
+                                     : tr("Changes apply to online races only.", "修改仅对在线对战生效。", "修改僅對線上對戰生效。", "変更はオンライン対戦のみ適用されます。");
         const bool changed = ours().facts.settings_changed || ours().facts.assists_changed;
         for (const int row : tune_rows()) {
             if (row == kTuneStock || row == kTuneGarage) {
                 const bool is = row == kTuneStock ? !changed : settings_.empty();
-                p.rows.push_back({row == kTuneStock ? "Reset to stock settings" : "Reset to garage settings", is ? "In use" : "", "", "", !ready && !is, false, true});
+                p.rows.push_back({row == kTuneStock ? tr("Reset to stock settings", "恢复原厂设定", "恢復原廠設定", "ノーマル設定に戻す")
+                                                    : tr("Reset to garage settings", "恢复车库设定", "恢復車庫設定", "ガレージ設定に戻す"),
+                                  is ? tr("In use", "使用中", "使用中", "適用中") : "", "", "", !ready && !is, false, true});
             } else if (row == kTuneBack) {
-                p.rows.push_back({"Back to the lobby", "", "", "", true, false, true});
+                p.rows.push_back({tr("Back to the lobby", "返回大厅", "返回大廳", "ロビーへ戻る"), "", "", "", true, false, true});
             } else {
                 const menu::SaveEditor::Setting& s = tuning_.settings()[size_t(row)];
                 std::string value = tuning_.value(s);
                 if (saved_assists_ && (s.setter == "ASCC" || s.setter == "TCSC")) {
                     const net::Assist mode = assists()[s.setter == "TCSC" ? 2 : size_t(s.index)];
                     if (mode != net::Assist::Car) {
-                        value += mode == net::Assist::On ? "  (Level 1 online)" : "  (Off online)";
-                        if (!ready && int(p.rows.size()) == tune_sel_) p.text = "Choose Car setup in Driving assists to use this level online.";
+                        value += mode == net::Assist::On ? tr("  (Level 1 online)", "（联机强制 Lv1）", "（連線強制 Lv1）", "（対戦時 Lv1）")
+                                                         : tr("  (Off online)", "（联机已关闭）", "（連線已關閉）", "（対戦時オフ）");
+                        if (!ready && int(p.rows.size()) == tune_sel_)
+                            p.text = tr("Choose Car setup in Driving assists to use this level online.", "请在“驾驶辅助”中选择“跟随车辆调校”以在联机时启用此档位。", "請在「駕駛輔助」中選擇「跟隨車輛調校」以在連線時啟用此檔位。", "オンラインでこの値を使うにはアシスト設定で「車種別設定」を選んでください。");
                     }
                 }
                 p.rows.push_back({can_show(s.name) ? s.name : s.setter + " " + std::to_string(s.index), value, "", "", !ready, !ready});
             }
         }
-        if (tuning_.settings().empty()) p.empty = "This car's parts have no adjustable settings.";
-        if (rules_now().stock_settings && ours().facts.settings_changed) p.warning = "The host allows stock settings only.";
-        p.keys = "{Up/Down}: choose   {Left/Right}: change   {L1}/{R1}: by ten", p.back = "back to the lobby";
+        if (tuning_.settings().empty()) p.empty = tr("This car's parts have no adjustable settings.", "此车辆当前零件没有可调校项目。", "此車輛目前零件沒有可調校項目。", "この車には調整可能な項目がありません。");
+        if (rules_now().stock_settings && ours().facts.settings_changed) p.warning = tr("The host allows stock settings only.", "房主仅允许原厂设定。", "房主僅允許原廠設定。", "ホストはノーマル設定のみ許可しています。");
+        p.keys = tr("{Up/Down}: choose   {Left/Right}: change   {L1}/{R1}: by ten", "{Up/Down}: 选择   {Left/Right}: 调整   {L1}/{R1}: ±10", "{Up/Down}: 選擇   {Left/Right}: 調整   {L1}/{R1}: ±10", "{Up/Down}: 選択   {Left/Right}: 変更   {L1}/{R1}: ±10");
+        p.back = tr("back to the lobby", "返回大厅", "返回大廳", "ロビーへ戻る");
         render_list_page(ui, p, tune_sel_, tune_top_);
     }
 
@@ -1000,9 +1086,9 @@ private:
         return cpu_car_ok(i) ? i : -1;
     }
     std::string cpu_car_problem(int i) const {
-        if (!cars_.has(i)) return "no such car";
-        if (cars_[i].garage >= 0) return "garage cars can't be CPU cars";
-        if (cars_[i].mod) return "mod cars can't be CPU cars";
+        if (!cars_.has(i)) return tr("no such car", "无此车辆", "無此車輛", "車両が見つかりません");
+        if (cars_[i].garage >= 0) return tr("garage cars can't be CPU cars", "车库车不能作为电脑车", "車庫車不能作為電腦車", "ガレージ車はCPU車にできません");
+        if (cars_[i].mod) return tr("mod cars can't be CPU cars", "Mod 车不能作为电脑车", "Mod 車不能作為電腦車", "Mod車はCPU車にできません");
         net::LobbyLimits rules = rules_now();
         rules.any_car = true; // (each player's favorites are the players')
         return cars_.problem(i, rules, power_factor_, power_name_);
@@ -1072,9 +1158,11 @@ private:
     std::string cpu_summary() const {
         net::Lobby& l = net::lobby();
         const std::vector<net::CpuCar>& cpu = l.cpu();
-        if (cpu.empty()) return l.host() && cpu_limit() == 0 ? "None: the grid is full" : "None";
+        if (cpu.empty())
+            return l.host() && cpu_limit() == 0 ? tr("None: the grid is full", "无（发车位已满）", "無（發車位已滿）", "なし（満員）")
+                                                : tr("None", "无", "無", "なし");
         const bool same = std::all_of(cpu.begin(), cpu.end(), [&](const net::CpuCar& c) { return c.skill == cpu[0].skill; });
-        return std::to_string(cpu.size()) + " - " + (same ? net::cpu_skill_name(cpu[0].skill) : "Mixed skills");
+        return std::to_string(cpu.size()) + " - " + (same ? tr_cpu_skill_name(cpu[0].skill) : tr("Mixed skills", "混合难度", "混合難度", "混在レベル"));
     }
     void update_cpu(MenuInput& m) {
         OpponentGrid& g = cpu_page_grid();
@@ -1092,7 +1180,7 @@ private:
             car_pages_.open(side_, cars_.list(), std::max(0, c.car), c.paint,
                             [this](int i, int) {
                                 const std::string why = cpu_car_problem(i);
-                                return why.empty() ? std::string() : "Not for CPU cars here: " + why;
+                                return why.empty() ? std::string() : std::string(tr("Not for CPU cars here: ", "不可用作电脑车：", "不可用作電腦車：", "CPU車に使用不可：")) + why;
                             },
                             [this](int i) { return cpu_car_problem(i).empty(); });
             open_page(Page::Cars);
@@ -1110,10 +1198,15 @@ private:
         prompts_.pop_front();
         if (*yes) {
             net::lobby().accept(p.hash);
-            status(p.livery ? "Downloading " + p.from + "'s livery..." : "Downloading " + p.car.label + " from " + p.from + "...", false);
+            status(p.livery ? std::string(tr("Downloading ", "正在下载 ", "正在下載 ", "")) + p.from + tr("'s livery...", " 的涂装...", " 的塗裝...", " のリバリーをダウンロード中...")
+                            : std::string(tr("Downloading ", "正在下载 ", "正在下載 ", "")) + p.car.label + tr(" from ", "（来自 ", "（來自 ", "（提供：") + p.from + tr("...", "）...", "）...", "）ダウンロード中..."),
+                   false);
         } else {
             net::lobby().decline(p.hash);
-            status("Showing " + p.from + (p.livery ? "'s car without the livery." : "'s car in stock form."), false);
+            status(std::string(tr("Showing ", "已改用基础样式显示 ", "已改用基礎樣式顯示 ", "")) + p.from +
+                       (p.livery ? tr("'s car without the livery.", " 的车辆（不加载涂装）。", " 的車輛（不載入塗裝）。", " の車をリバリーなしで表示します。")
+                                 : tr("'s car in stock form.", " 的车辆（以原版车替代）。", " 的車輛（以原版車替代）。", " の車を標準仕様で表示します。")),
+                   false);
         }
     }
     void modal_render(Ui& ui) override {
@@ -1133,7 +1226,7 @@ private:
             read_cars();
             car_sel_ = std::max(0, cars_.find(car));
             announce();
-            return status("Installed " + f.label, false);
+            return status(std::string(tr("Installed ", "已安装 ", "已安裝 ", "インストール完了：")) + f.label, false);
         }
         // The cars again, ours kept.
         const std::string car = cars_.key(car_sel_);
@@ -1142,7 +1235,7 @@ private:
         car_sel_ = std::max(0, cars_.find(car));
         sync_lineup();
         announce();
-        status("Installed " + name_of(f.label) + " (from " + f.from + ")", false);
+        status(std::string(tr("Installed ", "已安装 ", "已安裝 ", "インストール完了：")) + name_of(f.label) + tr(" (from ", "（来自 ", "（來自 ", "（提供：") + f.from + tr(")", "）", "）", "）"), false);
     }
 
     // ---- Our car.
@@ -1255,9 +1348,11 @@ private:
         });
         online_offer_livery(l, c);
         if (const std::string why = online_unshared(c.label); !why.empty() && unshared_told_.insert(c.label).second)
-            status("Can't share " + name_of(c.label) + " (" + why + "). Other players see a substitute car.", true);
+            status(std::string(tr("Can't share ", "无法分享 ", "無法分享 ", "共有不可：")) + name_of(c.label) + " (" + why + ")" +
+                       tr(". Other players see a substitute car.", "。其他玩家将看到替代车辆。", "。其他玩家將看到替代車輛。", "。他プレイヤーには代替車が表示されます。"),
+                   true);
         if (const std::string& why = ours().livery_why; !why.empty() && unshared_told_.insert(c.label + "#" + std::to_string(paint_)).second)
-            status(why + ". Other players see the base paint.", true);
+            status(why + tr(". Other players see the base paint.", "。其他玩家将看到基础车漆。", "。其他玩家將看到基礎車漆。", "。他プレイヤーにはベースカラーが表示されます。"), true);
     }
     int index_of(u8 id) const {
         net::Lobby& l = net::lobby();
@@ -1290,7 +1385,7 @@ private:
             app_.push(make_race_screen(app_, start));
             begin_race();
         } catch (const std::exception& e) {
-            status(std::string("The race could not be started: ") + e.what(), true);
+            status(std::string(tr("The race could not be started: ", "无法开始比赛：", "無法開始比賽：", "レースを開始できませんでした：")) + e.what(), true);
             LOG_WARN("Online: the race: %s", e.what());
         }
     }
@@ -1308,17 +1403,22 @@ private:
             for (const std::string& page : words_->pages())
                 if (const std::string* s = words_->find(page, key); s && can_show(*s)) return *s;
         }
-        return "Tire kind " + std::to_string(kind);
+        return std::string(tr("Tire kind ", "轮胎类型 ", "輪胎類型 ", "タイヤ種別 ")) + std::to_string(kind);
     }
     // "dirt" or "snow" on a course that puts every car on those tires, else "".
     std::string loose_tires() const {
         const std::optional<sim::CourseRow> row = app_.db() ? sim::course_row(*app_.db(), course_now()) : std::nullopt;
         return row && row->kind == 2 ? "dirt" : row && row->kind == 3 ? "snow" : "";
     }
+    static const char* loose_label(const std::string& loose) {
+        return loose == "dirt" ? tr("dirt", "砂石", "砂石", "ダート") : loose == "snow" ? tr("snow", "雪地", "雪地", "スノー") : loose.c_str();
+    }
     std::string tire_rule_text() const {
-        if (const std::string loose = loose_tires(); !loose.empty()) return capitalized(loose) + " tires";
+        if (const std::string loose = loose_tires(); !loose.empty())
+            return ui_lang() == UiLang::En ? capitalized(loose) + " tires" : std::string(loose_label(loose)) + tr(" tires", "轮胎", "輪胎", "タイヤ");
         const int n = std::popcount(unsigned(rules_now().tires & net::kAllTires));
-        return n == net::kTireKinds ? "All types" : std::to_string(n) + " of " + std::to_string(net::kTireKinds) + " types";
+        return n == net::kTireKinds ? std::string(tr("All types", "全部类型", "全部類型", "すべて許可"))
+                                    : std::to_string(n) + tr(" of ", " / ", " / ", " / ") + std::to_string(net::kTireKinds) + tr(" types", " 种", " 種", " 種");
     }
     static bool tires_allowed(const std::array<int, 2>& t, u16 mask) {
         return std::all_of(t.begin(), t.end(), [&](int k) { return k < 0 || (mask >> k) & 1; });
@@ -1357,8 +1457,9 @@ private:
         // The CPU cars (the host's): none at first.
         for (OpponentGrid* g : {&cpu_grid_, &cpu_view_}) {
             g->set_min(0);
-            g->set_texts("CPU cars", "Players start", "The players");
-            g->set_skill_names({net::cpu_skill_name(0), net::cpu_skill_name(1), net::cpu_skill_name(2)}, net::kDefaultCpuSkill);
+            g->set_texts(tr("CPU cars", "电脑车辆", "電腦車輛", "CPU車両"), tr("Players start", "玩家发车位", "玩家發車位", "プレイヤー開始位置"),
+                         tr("The players", "真人玩家", "真人玩家", "プレイヤー"));
+            g->set_skill_names({tr_cpu_skill_name(0), tr_cpu_skill_name(1), tr_cpu_skill_name(2)}, net::kDefaultCpuSkill);
         }
         cpu_view_.set_read_only(true);
         cpu_grid_.read(cfg, "online_cpu");

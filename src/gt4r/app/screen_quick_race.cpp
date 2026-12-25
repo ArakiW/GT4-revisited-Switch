@@ -644,7 +644,7 @@ private:
         if (most <= 0) {
             r.info(tr("Opponents", "对手数量", "對手數量", "ライバル数"), tr("none on this course", "此赛道无对手", "此賽道無對手", "このコースはなし"));
         } else {
-            std::vector<std::string> counts{"None"};
+            std::vector<std::string> counts{tr("None", "无", "無", "なし")};
             for (int n = 1; n <= most; ++n) counts.push_back(std::to_string(n));
             const int now = std::clamp(int(custom_.opponents.size()), 0, most);
             r.choice(tr("Opponents", "对手数量", "對手數量", "ライバル数"), counts, size_t(now), [this](size_t i) {

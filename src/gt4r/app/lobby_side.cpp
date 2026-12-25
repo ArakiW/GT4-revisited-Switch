@@ -3,6 +3,7 @@
 #include "gt4r/app/lobby_side.h"
 
 #include "gt4r/app/mod_car_pictures.h"
+#include "gt4r/app/ui_lang.h"
 #include "gt4r/audio/app_sound.h"
 #include "gt4r/formats/model/car_model.h"
 #include "gt4r/race/car_liveries.h"
@@ -240,11 +241,11 @@ bool LobbySide::car_icon(const gt3r::PickerCar& c, const SDL_FRect& dst, float a
 
 std::vector<std::pair<std::string, std::string>> LobbySide::specs(const gt3r::PickerCar& c) {
     std::vector<std::pair<std::string, std::string>> out;
-    if (const CarCatalog::Car* car = cars_ ? cars_->find(c.label) : nullptr; car && car->year) out.emplace_back("Year", std::to_string(car->year));
+    if (const CarCatalog::Car* car = cars_ ? cars_->find(c.label) : nullptr; car && car->year) out.emplace_back(tr("Year", "年份", "年份", "年式"), std::to_string(car->year));
     if (facts)
         for (auto& f : facts(c)) out.push_back(std::move(f));
-    if (c.garage >= 0) out.emplace_back("Setup", "garage parts and settings");
-    else if (c.mod) out.emplace_back("Mod car", "others are offered it");
+    if (c.garage >= 0) out.emplace_back(tr("Setup", "调校", "調校", "セッティング"), tr("garage parts and settings", "车库改装与调校", "車庫改裝與調校", "ガレージ仕様・セッティング"));
+    else if (c.mod) out.emplace_back(tr("Mod car", "Mod 车辆", "Mod 車輛", "Mod車両"), tr("others are offered it", "其他玩家可下载此车", "其他玩家可下載此車", "他プレイヤーへ配布可能"));
     return out;
 }
 
