@@ -1,12 +1,12 @@
 ================================================================
-  GT4 Revisited v0.2.2 (Nintendo Switch Port - Locked 60 FPS)
+  GT4 Revisited v0.3.0 (Nintendo Switch Port - Locked 60 FPS)
   FAT32-Native Release: 1 Base + 2 Standard DLC NSPs (All < 4 GiB)
   Maintainer: ArakiW  GitHub: https://github.com/ArakiW/GT4-revisited-Switch
 ================================================================
 
 [Package List (Every .nsp is standalone & strictly < 4 GiB for FAT32!)]
-  1. 01_GT4R_v0.2.2_Base.nsp             (~3.38 GiB) [Required - Base Game v0.2.2]
-     Executable (v0.2.2 / gt3r v0.9.7) + icon + 3 disc manifests + pool first half
+  1. 01_GT4R_v0.3.0_Base.nsp             (~3.38 GiB) [Required - Base Game v0.3.0]
+     Executable (v0.3.0 / gt3r v0.10.0) + icon + 3 disc manifests + pool first half
   2. 02_GT4R_v0.2.1_DataPack_DLC1.nsp    (~3.40 GiB) [Required - DataPack DLC]
      Second half of deduplicated pool (unchanged from v0.2.1 — no redownload needed)
   3. 03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp   (~1.60 GiB) [Optional - HD Tracks DLC]
@@ -43,7 +43,38 @@
      all 3 discs); switch back anytime under Settings -> Display -> Menu aspect.
 
 ----------------------------------------------------------------
-[Highlights in v0.2.2-switch-r3]
+[Highlights in v0.3.0-switch-r1]
+  - All-course CPU optimization (measured on Switch Citron GLES3):
+    * Grand Canyon Rally (grandcanyon) per-frame CPU work mean 27.62 -> 3.81 ms
+      (-86.2%, 7.25x faster); scene animation sync anim.sync 22.15 -> 0.02 ms;
+      draw calls grandcanyon 383 -> 191, paris_rally 601 -> 310, route5 590 -> 424,
+      icerace 528 -> 173, assisi 458 -> 172, tsukuba 479 -> 224. Spectator- and
+      photographer-heavy courses no longer stutter;
+    * How: GPU vertex morphing for animated crowds + a separate layered-model path +
+      per-view lazy animation building, Runway wall/triangle spatial indexes,
+      allocation-free Session steps (parallel SimPool from 2 cars up), reused
+      RaceSound buffers, audio thread pinned to Core 2 with deferred mixing on
+      multi-step frames, 48 pre-linked GLES shader programs, staggered CLUT
+      animation, and APM 460.8 MHz GPU boost;
+    * After merging upstream, 9 courses were re-measured: draw-call and anim.sync
+      counters are identical to the pre-merge build.
+  - Merged upstream GT4 Revisited v0.3.0 (ecdaa204) and gt3r v0.10.0 (4afe5303):
+    * Upstream's official Spec II / Online Test (SCUS_974.36) implementation replaces
+      this fork's r5 hooks, with automatic Spec II detection kept for Switch .gt4d packs;
+    * Reworked Online Battle lobby: CPU cars, car rules, tire limits, car setup,
+      driving assists;
+    * Mod liveries / wheels / events, vertical-cluster road collision, mouse
+      steering, the Spec II notice screen, and more.
+  - 308 new 4-language strings (English / 简体中文 / 繁體中文 / 日本語): every new
+    v0.3.0 screen is fully translated.
+  - The "Rumble strength" slider now really scales Switch 3D HD Rumble (0-200%);
+    the 16:9 widescreen menus also cover upstream's new prize-car roulette.
+  * Upgrading from v0.2.1 / v0.2.2 (any r-version): ONLY install the new
+    01_GT4R_v0.3.0_Base.nsp! 02 DLC1 and 03 DLC2 are 100% compatible and unchanged;
+    all saves and settings carry over automatically.
+
+----------------------------------------------------------------
+[Earlier Highlights (v0.2.2-switch-r3 and before)]
   - 16:9 Widescreen Menu Backdrops, World Map & True-16:9 3D Car Stages (r3):
     * Eliminates 4:3 black sidebars across GT4 Spec II, Retail GT4 CN, and GT4
       Prologue menus while keeping all 2D buttons, labels, logos, dialogs, and
@@ -144,8 +175,8 @@
   - Native Switch 3D Stereo HD Rumble + seamless Pro / BT / GameCube / PS5
     DualSense / PS4 / Xbox hot-plug via MissionControl / sys-con.
   - Fixed Spec II NAME ENTRY softlock and unified 2,836-glyph SC+TC race font.
-  * Upgrading from v0.2.1 (r1 ~ r7) or v0.2.2-r1: ONLY install the new
-    01_GT4R_v0.2.2_Base.nsp! 02_GT4R_v0.2.1_DataPack_DLC1.nsp and
+  * Upgrading from v0.2.1 (r1 ~ r7) or v0.2.2 (r1 ~ r3): ONLY install the new
+    01_GT4R_v0.3.0_Base.nsp! 02_GT4R_v0.2.1_DataPack_DLC1.nsp and
     03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp are 100% compatible and unchanged; all
     saves carry over automatically (legacy config.ini bindings auto-migrate)!
 
