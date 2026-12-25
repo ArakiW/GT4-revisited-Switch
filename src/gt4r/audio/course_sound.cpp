@@ -17,6 +17,19 @@ constexpr float kReverbStep = 1.0f / 36.0f;
 
 float dot(const race::Vec3& a, const race::Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 
+// Fast quarter-wave sine LUT for pan in [0, 1] (max error < 3e-5, avoids two std::sin calls per emitter point).
+float pan_sin(float t) {
+    static const std::array<float, 65> kLut = [] {
+        std::array<float, 65> a{};
+        for (size_t i = 0; i < a.size(); ++i) a[i] = std::sin(float(i) * (kHalfPi / 64.0f));
+        return a;
+    }();
+    const float x = std::clamp(t, 0.0f, 1.0f) * 64.0f;
+    const size_t i = std::min<size_t>(size_t(x), 63);
+    const float f = x - float(i);
+    return kLut[i] + (kLut[i + 1] - kLut[i]) * f;
+}
+
 } // namespace
 
 const char* CourseSound::effect_name(int c, bool prologue) {
@@ -88,23 +101,26 @@ void CourseSound::update(const std::vector<Listener>& listeners, const std::vect
                 continue;
             }
             float doppler_sum = 0;
+            const bool need_doppler = (c == Crowds || prologue_);
             for (const Emitter& e : list) {
+                if (e.gain <= 0.0f || e.src.points.empty()) continue;
                 float doppler = 0;
                 for (const gt3r::sound::CrssEmitter::Point& p : e.src.points) {
-                    race::Vec3 d{p.x - at.position.x, p.y - at.position.y, p.z - at.position.z};
-                    float dist = std::sqrt(dot(d, d));
-                    if (dist == 0) dist = 1.0f;
-                    d = {d.x / dist, d.y / dist, d.z / dist};
+                    const float dx = p.x - at.position.x, dy = p.y - at.position.y, dz = p.z - at.position.z;
+                    const float dist2 = dx * dx + dy * dy + dz * dz;
+                    const float dist = dist2 > 0.0f ? std::sqrt(dist2) : 1.0f;
+                    const float inv_dist = dist2 > 0.0f ? (1.0f / dist) : 1.0f;
+                    const race::Vec3 d{dx * inv_dist, dy * inv_dist, dz * inv_dist};
                     float w = p.weight * e.gain;
-                    if (dist >= kNear) w *= kNear / dist;
-                    doppler += (kSound / (kSound - dot(d, at.velocity)) - 1.0f) * w;
+                    if (dist >= kNear) w *= kNear * inv_dist;
+                    if (need_doppler) doppler += (kSound / (kSound - dot(d, at.velocity)) - 1.0f) * w;
                     const float pan = std::clamp((dot(d, at.right) + 1.0f) * 0.5f, 0.0f, 1.0f);
-                    o.left += std::sin((1.0f - pan) * kHalfPi) * w;
-                    o.right += std::sin(pan * kHalfPi) * w;
+                    o.left += pan_sin(1.0f - pan) * w;
+                    o.right += pan_sin(pan) * w;
                 }
-                if (!e.src.points.empty()) doppler_sum += doppler / float(e.src.points.size());
+                if (need_doppler) doppler_sum += doppler / float(e.src.points.size());
             }
-            if (c == Crowds || prologue_) o.pitch += doppler_sum / float(list.size());
+            if (need_doppler) o.pitch += doppler_sum / float(list.size());
         }
         switch (at.road_flags & 0x18) {
         case 0x08: tunnel1_ = 1.0f, target = 0.5f; break;

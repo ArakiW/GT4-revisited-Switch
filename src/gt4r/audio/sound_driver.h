@@ -110,6 +110,8 @@ public:
     // --- held notes ---
     // Keys the program's first tone at key 60; 0 when the program is empty or no voice is free.
     u32 note_on(std::shared_ptr<const sound::InstBank> bank, int program, const SoundParams& p = {});
+    // Updates held note `id` if it is still playing, otherwise keys a new note under one mutex acquisition.
+    u32 note_hold(u32 id, const std::shared_ptr<const sound::InstBank>& bank, int program, const SoundParams& p = {});
     void set_note(u32 id, const SoundParams& p);
     void note_off(u32 id);
     bool note_playing(u32 id) const;

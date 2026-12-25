@@ -96,7 +96,9 @@ private:
     void skin(); // the skinned parts by the skeleton
     std::vector<std::unique_ptr<render::GpuModel>> posed_; // per part
     std::vector<std::vector<gt3r::scene::Mesh>> meshes_; // per part: its posed geometry
+    std::vector<std::vector<gt3r::scene::Vertex>> flat_verts_; // per part: reusable flattened vertex upload scratch
     mdls::Palette palette_; // the bones the posed geometry was made by (a pose that moves none: nothing to do)
+    mdls::Palette palette_scratch_; // reusable bone palette scratch buffer
 };
 
 } // namespace gt4r::race

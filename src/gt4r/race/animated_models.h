@@ -38,14 +38,17 @@ public:
         bool has_color = false;
     };
     struct Key {
-        gt3r::scene::Mesh first, second; // the ends of the blend (the same shape when it has one end)
-        std::vector<MorphDelta> deltas;  // vertices differing between first and second (empty => rigid/static)
+        mutable gt3r::scene::Mesh first, second; // the ends of the blend (the same shape when it has one end)
+        mutable std::vector<MorphDelta> deltas;  // vertices differing between first and second (empty => rigid/static)
         float union_center[3] = {0, 0, 0};
         float union_radius = 0;
+        bool valid = false;
+        bool has_deltas = false;
     };
     // Persistent GPU sync cache: all (model, key) meshes are pre-uploaded ONCE into `static_gpu`
-    // (non-morphing / rigid-move models, 0 GPU uploads per frame) and `morph_gpu` (morphing models,
-    // updated in place and uploaded with cycling only when a visible morph weight/layer changes).
+    // (non-morphing / rigid-move models, 0 GPU uploads per frame), `morph_gpu` (morphing models,
+    // GPU-morphed on GLES for 0 per-frame uploads), and optional `layered_gpu` (multi-layer models
+    // kept separate so layered models never disable GPU morphing for non-layered models).
     struct GpuCache {
         static constexpr u32 kNoMesh = ~0u;
         struct KeySlot {
@@ -56,10 +59,12 @@ public:
             std::vector<std::pair<int, float>> layers;
         };
         std::vector<u8> is_morph;
+        std::vector<u8> is_layered;
         std::vector<int> active_key;
         std::vector<std::array<float, 16>> move;
         std::vector<std::vector<KeySlot>> slots;
         std::vector<gt3r::scene::Vertex> morph_verts;
+        std::vector<gt3r::scene::Vertex> layered_verts;
         bool gpu_morph = false;
         bool valid = false;
     };
@@ -94,15 +99,21 @@ public:
     // Once per drawn frame: the draw scripts run, and what each model's program reads of the
     // registers (its key shape, weights and moves) is kept for build.
     void pose(std::span<const CarState> cars);
+    // Split Vls0-culled posing: begin_pose() snapshots cars once per frame and poses any models
+    // whose draw scripts share registers with other models; pose_wanted() lazily poses only the
+    // visible independent models in `wanted` (empty: all remaining), skipping already-posed ones.
+    void begin_pose(std::span<const CarState> cars);
+    void pose_wanted(std::span<const u8> wanted);
     // The models as pose left them, a mesh each (Mesh::node its number in the set): each model's
     // key shape blended by its weight. `wanted`: by model number, the ones to make (empty: all).
     void build(std::vector<gt3r::scene::Mesh>& out, std::span<const u8> wanted) const;
-    // Fast GPU sync: pre-uploads all key shapes once into `static_gpu` and `morph_gpu`.
+    // Fast GPU sync: pre-uploads all key shapes once into `static_gpu`, `morph_gpu`, and optional
+    // `layered_gpu` (so layered models stay CPU-morphed without blocking GPU morphing on `morph_gpu`).
     // Per frame: key switches toggle MeshInfo::hidden (0 GPU upload), rigid moves update
-    // MeshInfo::transform (0 GPU upload), and morphs update only `morph_gpu`'s vertex buffer
-    // with buffer cycling when a visible morphing model's weights/layers actually changed.
+    // MeshInfo::transform (0 GPU upload), GPU morph updates weights only (0 uploads), and CPU morph /
+    // layered models upload only when a visible model's weights/layers actually changed.
     void sync_gpu(gt3r::render::GpuModel& static_gpu, gt3r::render::GpuModel& morph_gpu, GpuCache& cache,
-                  std::span<const u8> wanted) const;
+                  std::span<const u8> wanted, gt3r::render::GpuModel* layered_gpu = nullptr) const;
     // pose, then build all of them.
     std::vector<gt3r::scene::Mesh> meshes(std::span<const CarState> cars);
 
@@ -114,9 +125,24 @@ public:
         double time = 0;
     };
     Saved saved() const { return {state_, time_}; }
-    void restore(const Saved& s) { state_ = s.state, time_ = s.time; }
+    void restore(const Saved& s) {
+        state_ = s.state, time_ = s.time;
+        for (TickMeta& tm : tick_meta_) tm.idle = false;
+        std::fill(posed_mask_.begin(), posed_mask_.end(), u8(0));
+    }
 
 private:
+    struct FastCar {
+        float px = 0, py = 0, pz = 0;
+        float vx = 0, vy = 0, vz = 0;
+    };
+    struct TickMeta {
+        bool sleepable = false;
+        bool idle = false;
+        float cx = 0, cy = 0, cz = 0;
+        float wake_r2 = 0;
+        std::vector<u16> writes;
+    };
     struct Animated {
         u32 model = 0;
         int switch_cell = -1, weight_cell = -1; // the registers its program reads; -1: none
@@ -125,6 +151,7 @@ private:
         std::vector<Move> moves;                // its moves by register, in program order
         std::array<float, 16> pivot{}, pivot_inverse{}; // the program's matrix at its first move, and its inverse
         std::vector<Key> keys;                  // one per case of the switch (one without a switch)
+        bool draw_independent = false;          // draw script writes no register read by any other model
     };
     // What pose read for a model: its key (-1: nothing drawn), weight, each layer's case and
     // weight, and the matrix of its moves.
@@ -134,13 +161,20 @@ private:
         std::vector<std::pair<int, float>> layers;
         std::array<float, 16> move{};
     };
-    float ask(u32 id, std::span<const u32> cells, std::span<const CarState> cars) const;
+    void analyze_scripts();
+    void fill_fast_cars(std::span<const CarState> cars);
+    void pose_one(size_t i);
+    static float ask_fast(u32 id, std::span<const u32> cells, std::span<const FastCar> cars);
     std::array<float, 16> move_matrix(std::span<const Move> moves) const;
 
     mdls::Script script_;
     mdls::ScriptState state_;
     std::vector<Animated> models_;
     std::vector<Pose> poses_; // one per models_ entry
+    std::vector<TickMeta> tick_meta_;
+    std::vector<FastCar> fast_cars_;
+    std::vector<u8> posed_mask_;
+    std::vector<u32> tick_snap_;
     gt3r::scene::Model textures_;
     int time_cell_ = -1, step_cell_ = -1;
     double time_ = 0;

@@ -10,7 +10,12 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <optional>
+
+#if defined(__SWITCH__)
+#include <switch.h>
+#endif
 
 
 namespace gt4r::audio {
@@ -96,11 +101,19 @@ std::optional<Opened> open_piece(gt3r::Vfs& vfs, const std::string& path, bool r
     if (o.blocks == 0) return std::nullopt;
     o.stream = std::make_shared<gt3r::Vfs::Stream>(std::move(*s));
     for (size_t c = 0; c < sides; ++c) o.side[c] = std::make_shared<Bytes>(o.blocks * il, u8(0));
-    o.load = [from = o.stream, side = o.side, sides, il, blocks = o.blocks, body = h.body_offset, repeat](size_t k0, size_t k1) {
+    auto scratch = std::make_shared<Bytes>();
+    o.load = [from = o.stream, side = o.side, scratch, sides, il, blocks = o.blocks, body = h.body_offset, repeat](size_t k0, size_t k1) {
+        if (k0 >= k1) return;
+        const size_t stride = sides * il;
+        const size_t total = (k1 - k0) * stride;
+        if (scratch->size() < total) scratch->resize(total);
+        from->read(body + k0 * stride, scratch->data(), total);
+        const u8* src = scratch->data();
         for (size_t k = k0; k < k1; ++k)
             for (size_t c = 0; c < sides; ++c) {
                 u8* to = side[c]->data() + k * il;
-                from->read(body + (k * sides + c) * il, to, il);
+                std::memcpy(to, src, il);
+                src += il;
                 for (size_t f = 0; f < il; f += 16) to[f + 1] = 0; // (the IOP's ring buffer's flags: none here)
                 if (k == 0 && repeat) to[1] = kLoopStart;
                 if (k + 1 == blocks) to[il - 16 + 1] = repeat ? kEndRepeat : kEnd;
@@ -184,6 +197,13 @@ bool StreamVoices::play(const std::string& path, bool repeat, float level) {
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     };
     loader_ = std::thread([this, opened, key, shape, async, repeat, clock = std::move(clock), hook = start_hook_, piece, path]() mutable {
+#if defined(__SWITCH__)
+        {
+            u64 core_mask = 0;
+            if (R_SUCCEEDED(svcGetInfo(&core_mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) && (core_mask & (1ull << 2)))
+                svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, u32(1u << 2));
+        }
+#endif
         try {
             gt3r::VoiceId voice;
             if (async) {

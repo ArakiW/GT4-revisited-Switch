@@ -394,11 +394,34 @@ void RaceFeedback::frame(gt3r::InputManager& input, int player, const FeedbackOp
     sent_ = true;
 #if defined(SDL_PLATFORM_SWITCH) || defined(__SWITCH__)
     if (options.vibration) {
-        if (!input.set_hd_rumble(player, hd_rumble(input.gt3_rumble(player)))) {
-            input.set_rumble(player, rumble(input.gt3_rumble(player), input.dualsense(player)));
+        gt3r::InputManager::SwitchHdRumble q = hd_rumble(input.gt3_rumble(player));
+        auto q_amp = [](float a) { return a <= 0.0f ? 0.0f : std::round(std::clamp(a, 0.0f, 1.0f) * 50.0f) * 0.02f; };
+        auto q_freq = [](float f) { return std::round(f * 0.5f) * 2.0f; };
+        q.l_amp_low = q_amp(q.l_amp_low), q.l_freq_low = q_freq(q.l_freq_low);
+        q.l_amp_high = q_amp(q.l_amp_high), q.l_freq_high = q_freq(q.l_freq_high);
+        q.r_amp_low = q_amp(q.r_amp_low), q.r_freq_low = q_freq(q.r_freq_low);
+        q.r_amp_high = q_amp(q.r_amp_high), q.r_freq_high = q_freq(q.r_freq_high);
+        const bool same = has_last_hd_ && q.l_amp_low == last_hd_.l_amp_low && q.l_freq_low == last_hd_.l_freq_low &&
+                          q.l_amp_high == last_hd_.l_amp_high && q.l_freq_high == last_hd_.l_freq_high &&
+                          q.r_amp_low == last_hd_.r_amp_low && q.r_freq_low == last_hd_.r_freq_low &&
+                          q.r_amp_high == last_hd_.r_amp_high && q.r_freq_high == last_hd_.r_freq_high;
+        if (!same) {
+            if (input.set_hd_rumble(player, q)) {
+                last_hd_ = q;
+                has_last_hd_ = true;
+            } else {
+                has_last_hd_ = false;
+                input.set_rumble(player, rumble(input.gt3_rumble(player), input.dualsense(player)));
+            }
         }
     } else {
-        input.set_hd_rumble(player, {});
+        if (!has_last_hd_ || last_hd_.l_amp_low != 0.0f || last_hd_.l_amp_high != 0.0f ||
+            last_hd_.r_amp_low != 0.0f || last_hd_.r_amp_high != 0.0f) {
+            const gt3r::InputManager::SwitchHdRumble zero{};
+            input.set_hd_rumble(player, zero);
+            last_hd_ = zero;
+            has_last_hd_ = true;
+        }
         input.set_rumble(player, {});
     }
 #else
@@ -422,6 +445,8 @@ void RaceFeedback::stop(gt3r::InputManager& input, int player) {
     if (!sent_) return;
     sent_ = false;
 #if defined(SDL_PLATFORM_SWITCH) || defined(__SWITCH__)
+    last_hd_ = {};
+    has_last_hd_ = false;
     input.set_hd_rumble(player, {});
 #endif
     input.set_rumble(player, {});

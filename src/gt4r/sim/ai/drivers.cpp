@@ -1843,7 +1843,8 @@ void Field::rubber_band() {
     const Cars& cars = *session_;
     const size_t n = cars.size();
     if (!band_.on || n == 0) return;
-    std::vector<size_t> order(n);
+    scratch_order_.resize(n);
+    std::vector<size_t>& order = scratch_order_;
     for (size_t i = 0; i < n; ++i) order[size_t(std::clamp(ranks_[i], 1, int(n))) - 1] = i;
     size_t ref = n;
     for (size_t pos = 0; pos < n && ref == n; ++pos) // (0x34E418: the first of the order whose control source is not 2)
@@ -1961,7 +1962,8 @@ void Field::begin_step(bool near_pass) {
     const Cars& cars = *session_;
     // The order by laps and distance (1 first).
     {
-        std::vector<size_t> order(cars.size());
+        scratch_order_.resize(cars.size());
+        std::vector<size_t>& order = scratch_order_;
         for (size_t i = 0; i < order.size(); ++i) order[i] = i;
         std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
             const double pa = double(cars.state(a).lap) * lines_.lap() + cars.state(a).course_v, pb = double(cars.state(b).lap) * lines_.lap() + cars.state(b).course_v;

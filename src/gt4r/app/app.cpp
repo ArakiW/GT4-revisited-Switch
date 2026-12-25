@@ -267,6 +267,13 @@ bool App::init(int argc, char** argv) {
         gt3r::log_file::open(dir);
     }
 #if defined(SDL_PLATFORM_SWITCH)
+    if (R_SUCCEEDED(apmInitialize())) {
+        switch_apm_inited_ = true;
+        // Official retail-safe handheld high-GPU profile (0x92220007: 1020 MHz CPU, 460.8 MHz GPU in handheld).
+        const Result rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, 0x92220007u);
+        if (R_SUCCEEDED(rc)) LOG_INFO("Switch: APM handheld performance configuration set (0x92220007, 460.8 MHz GPU)");
+        else LOG_WARN("Switch: apmSetPerformanceConfiguration(0x92220007) failed (0x%x)", rc);
+    }
     switch_dlc1_mounted_ = mount_switch_dlc(kSwitchDlc1Id, "dlc1");
     switch_dlc2_mounted_ = mount_switch_dlc(kSwitchDlc2Id, "dlc2");
 #endif
@@ -1599,6 +1606,10 @@ void App::shutdown() {
     if (switch_dlc1_mounted_) {
         romfsUnmount("dlc1");
         switch_dlc1_mounted_ = false;
+    }
+    if (switch_apm_inited_) {
+        apmExit();
+        switch_apm_inited_ = false;
     }
 #endif
     SDL_Quit();

@@ -3,6 +3,7 @@
 #include "gt4r/formats/model/car_model.h"
 #include "gt4r/formats/model/mdls.h"
 
+#include <cmath>
 #include <cstring>
 
 namespace gt4r::race {
@@ -108,7 +109,13 @@ DriverModels::DriverModels(render::GpuContext& ctx, ByteSpan set, const std::str
         if (!any) continue;
         if (parts_[i].skinned) {
             stored_[i] = m;
-            if (parts_[i].node < 0 && !skin_.empty()) bound_[i] = mdls::BoundSkin(m.meshes, skin_);
+            if (parts_[i].node < 0 && !skin_.empty()) {
+                bound_[i] = mdls::BoundSkin(m.meshes, skin_);
+                // The SKINNING part is never drawn directly from models_[i] (DriverFigure draws posed_[i]
+                // instead). Clearing m.meshes makes models_[i] a plain non-tex-array texture holder so
+                // posed_[i] uses scene::Vertex layout and fast update_vertices() without per-frame re-assembly.
+                m.meshes.clear();
+            }
         }
         if (keep) keep->emplace_back(&models_[i], render::GpuModel::prepare(ctx, m));
         else models_[i] = std::make_unique<render::GpuModel>(ctx, m);
@@ -131,26 +138,41 @@ void DriverFigure::skin() {
     // Each bone by the node of its name.
     u32 slots = 0;
     for (const mdls::Bone& b : models_.bones_) slots = std::max(slots, b.index + 1);
-    mdls::Palette palette(slots, render::Mat4::identity());
+    palette_scratch_.assign(slots, render::Mat4::identity());
     for (const mdls::Bone& b : models_.bones_)
         for (int n = 0; n < posture::kNodes; ++n)
-            if (b.name == posture::kNodeNames[n]) palette[b.index] = node_matrix(skeleton_[n]) * b.inverse_bind;
-    // The figure as it stands (a car at rest, a straight with the wheel still): its geometry already made.
+            if (b.name == posture::kNodeNames[n]) palette_scratch_[b.index] = node_matrix(skeleton_[n]) * b.inverse_bind;
+    // The figure as it stands (a car at rest, a straight with the wheel still): skip tiny micro-jitter.
     const auto same = [](const mdls::Palette& a, const mdls::Palette& b) {
         if (a.size() != b.size()) return false;
         for (size_t i = 0; i < a.size(); ++i)
-            if (a[i].m != b[i].m) return false;
+            for (int k = 0; k < 16; ++k)
+                if (std::fabs(a[i].m[k] - b[i].m[k]) > 1e-4f) return false;
         return true;
     };
-    if (!posed_.empty() && same(palette, palette_)) return;
-    palette_ = palette;
+    if (!posed_.empty() && same(palette_scratch_, palette_)) return;
+    palette_ = palette_scratch_;
     posed_.resize(models_.parts_.size());
     meshes_.resize(models_.parts_.size());
+    flat_verts_.resize(models_.parts_.size());
     for (size_t i = 0; i < models_.parts_.size(); ++i) {
         const DriverPart& p = models_.parts_[i];
         if (!p.skinned || p.node >= 0 || !models_.models_[i]) continue;
-        models_.bound_[i].pose(palette, meshes_[i]);
-        if (!posed_[i]) posed_[i] = std::make_unique<render::GpuModel>(models_.ctx_, *models_.models_[i]);
+        models_.bound_[i].pose(palette_, meshes_[i]);
+        if (!posed_[i]) {
+            posed_[i] = std::make_unique<render::GpuModel>(models_.ctx_, *models_.models_[i]);
+            if (!posed_[i]->update_geometry(meshes_[i])) posed_[i].reset(), palette_.clear();
+            continue;
+        }
+        // Fast path: topology & indices never change across poses — upload flattened vertices in place,
+        // skipping GpuModel::assemble(), sqrt() bounds, index_nodes(), and index buffer uploads.
+        if (!posed_[i]->uses_tex_array()) {
+            std::vector<gt3r::scene::Vertex>& flat = flat_verts_[i];
+            flat.clear();
+            for (const gt3r::scene::Mesh& mesh : meshes_[i])
+                flat.insert(flat.end(), mesh.vertices.begin(), mesh.vertices.end());
+            if (flat.size() == posed_[i]->vertex_count() && posed_[i]->update_vertices(flat)) continue;
+        }
         if (!posed_[i]->update_geometry(meshes_[i])) posed_[i].reset(), palette_.clear();
     }
 }

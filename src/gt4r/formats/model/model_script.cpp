@@ -1,7 +1,5 @@
 #include "gt4r/formats/model/model_script.h"
 
-#include "base/ee_math.h"
-
 #include <cmath>
 #include <cstring>
 #include <random>
@@ -80,25 +78,23 @@ void ScriptState::set_host_f(int cell, float value) { set_host(cell, bits(value)
 
 bool run_script(const Script& s, s32 entry, ScriptState& st, const ScriptCallback& callback) {
     if (entry < 0 || size_t(entry) >= s.code.size()) return false;
-    const ByteSpan code(s.code);
+    const u8* const cp = s.code.data();
+    const size_t code_sz = s.code.size();
     u32 stack[256] = {};
     // A frame's cells 0 and 1 are the caller's frame and the place to return to; a routine's own
     // start at 2.
     int sp = 2, fp = 0, depth = 0;
     size_t pc = size_t(entry);
     static std::minstd_rand rng(12345);
-    auto segment = [&](u32 operand) -> std::vector<u32>* {
-        switch (operand >> 14) {
-        case 0: return &st.registers;
-        case 1: return &st.second;
-        case 2: return &st.host;
-        default: return nullptr;
-        }
+    u32* const seg_ptr[3] = {st.registers.data(), st.second.data(), st.host.data()};
+    const size_t seg_sz[3] = {st.registers.size(), st.second.size(), st.host.size()};
+    auto rd16_at = [cp](size_t at) -> u16 { return u16(u32(cp[at]) | (u32(cp[at + 1]) << 8)); };
+    auto rd32_at = [cp](size_t at) -> u32 {
+        return u32(cp[at]) | (u32(cp[at + 1]) << 8) | (u32(cp[at + 2]) << 16) | (u32(cp[at + 3]) << 24);
     };
-    auto need = [&](size_t n) { return pc + n <= code.size(); };
     for (int steps = 0; steps < 10000; ++steps) {
-        if (!need(1)) return false;
-        const u8 op = code[pc++];
+        if (pc >= code_sz) return false;
+        const u8 op = cp[pc++];
         auto push = [&](u32 v) {
             if (sp < 256) stack[sp++] = v;
         };
@@ -122,15 +118,15 @@ bool run_script(const Script& s, s32 entry, ScriptState& st, const ScriptCallbac
             push(u32(r));
             continue;
         }
-        if (op >= 0x80 && op <= 0x8A) { // f32
-            const gt3r::ee::F eb = gt3r::ee::F::raw(pop()), ea = gt3r::ee::F::raw(pop());
-            const float b = as_f(eb.bits), a = as_f(ea.bits);
+        if (op >= 0x80 && op <= 0x8A) { // f32 (purely visual model scripts: native hardware IEEE-754)
+            const u32 rb = pop(), ra = pop();
+            const float b = as_f(rb), a = as_f(ra);
             switch (op) {
-            case 0x80: push((ea + eb).bits); break; // (the EE's arithmetic)
-            case 0x81: push((ea - eb).bits); break;
-            case 0x82: push((ea * eb).bits); break;
-            case 0x83: push((ea / eb).bits); break;
-            case 0x84: push(bits(std::fmod(a, b))); break;
+            case 0x80: push(bits(a + b)); break;
+            case 0x81: push(bits(a - b)); break;
+            case 0x82: push(bits(a * b)); break;
+            case 0x83: push(b != 0.0f ? bits(a / b) : ((ra ^ rb) & 0x80000000u) | 0x7FFFFFFFu); break;
+            case 0x84: push(bits(b != 0.0f ? std::fmod(a, b) : 0.0f)); break;
             case 0x85: push(a < b); break;
             case 0x86: push(a <= b); break;
             case 0x87: push(a > b); break;
@@ -142,8 +138,8 @@ bool run_script(const Script& s, s32 entry, ScriptState& st, const ScriptCallbac
         }
         switch (op) {
         case 0x10: case 0x13: { // push / pop a local
-            if (!need(2)) return false;
-            const int at = fp + s16(rd16(code, pc));
+            if (pc + 2 > code_sz) return false;
+            const int at = fp + s16(rd16_at(pc));
             pc += 2;
             if (at < 0 || at >= 256) return false;
             if (op == 0x10) push(stack[at]);
@@ -151,42 +147,42 @@ bool run_script(const Script& s, s32 entry, ScriptState& st, const ScriptCallbac
             break;
         }
         case 0x11:
-            if (!need(4)) return false;
-            push(rd32(code, pc)), pc += 4;
+            if (pc + 4 > code_sz) return false;
+            push(rd32_at(pc)), pc += 4;
             break;
         case 0x12: case 0x14: { // push / pop a variable (a segment the set lacks reads 0)
-            if (!need(2)) return false;
-            const u32 operand = rd16(code, pc);
+            if (pc + 2 > code_sz) return false;
+            const u32 operand = rd16_at(pc);
             pc += 2;
-            std::vector<u32>* seg = segment(operand);
+            const u32 seg_idx = operand >> 14;
             const size_t cell = operand & 0x3FFF;
-            if (op == 0x12) push(seg && cell < seg->size() ? (*seg)[cell] : 0);
+            if (op == 0x12) push(seg_idx < 3 && cell < seg_sz[seg_idx] ? seg_ptr[seg_idx][cell] : 0);
             else {
                 const u32 v = pop();
-                if (seg && cell < seg->size()) (*seg)[cell] = v;
+                if (seg_idx < 3 && cell < seg_sz[seg_idx]) seg_ptr[seg_idx][cell] = v;
             }
             break;
         }
         case 0x20:
-            if (!need(1)) return false;
-            sp = std::min(256, sp + code[pc++]);
+            if (pc + 1 > code_sz) return false;
+            sp = std::min(256, sp + cp[pc++]);
             break;
         case 0x21: // a call begins: the frame's two cells
             push(u32(fp)), push(0);
             break;
         case 0x22: { // u8 arguments, u16 place
-            if (!need(3)) return false;
-            const int args = code[pc];
-            const size_t place = rd16(code, pc + 1);
+            if (pc + 3 > code_sz) return false;
+            const int args = cp[pc];
+            const size_t place = rd16_at(pc + 1);
             pc += 3;
             const int frame = sp - args - 2;
-            if (frame < 0 || place >= code.size()) return false;
+            if (frame < 0 || place >= code_sz) return false;
             stack[frame + 1] = u32(pc);
             fp = frame, pc = place, ++depth;
             break;
         }
         case 0x23: { // return: the top cell is the result; the outermost frame ends the run
-            if (!need(1)) return false;
+            if (pc + 1 > code_sz) return false;
             ++pc;
             if (depth == 0) return true;
             const u32 result = pop();
@@ -196,24 +192,24 @@ bool run_script(const Script& s, s32 entry, ScriptState& st, const ScriptCallbac
             break;
         }
         case 0x24:
-            if (!need(2)) return false;
-            pc = rd16(code, pc);
+            if (pc + 2 > code_sz) return false;
+            pc = rd16_at(pc);
             break;
         case 0x25: case 0x26: case 0x27: { // jump by an offset from the next command; when 0; when not 0
-            if (!need(2)) return false;
-            const s32 rel = s16(rd16(code, pc));
+            if (pc + 2 > code_sz) return false;
+            const s32 rel = s16(rd16_at(pc));
             pc += 2;
             const bool take = op == 0x25 || (pop() == 0) == (op == 0x26);
             if (take) {
                 const s64 to = s64(pc) + rel;
-                if (to < 0 || size_t(to) >= code.size()) return false;
+                if (to < 0 || size_t(to) >= code_sz) return false;
                 pc = size_t(to);
             }
             break;
         }
         case 0x28: pop(); break;
         case 0x3B: push(u32(-s32(pop()))); break;
-        case 0x3C: push(gt3r::ee::int_to_f(s32(pop())).bits); break;
+        case 0x3C: push(bits(float(s32(pop())))); break;
         case 0x40: { const u32 b = pop(); push(pop() & b); break; }
         case 0x41: { const u32 b = pop(); push(pop() | b); break; }
         case 0x42: { const u32 b = pop(); push(pop() ^ b); break; }
@@ -235,19 +231,20 @@ bool run_script(const Script& s, s32 entry, ScriptState& st, const ScriptCallbac
         case 0xB0: { const float b = as_f(pop()), a = as_f(pop()); push(bits(std::pow(a, b))); break; }
         case 0xB1: { const float b = as_f(pop()), a = as_f(pop()); push(bits(std::atan2(a, b))); break; }
         case 0xB2: { // the fraction of a / b
-            const gt3r::ee::F b = gt3r::ee::F::raw(pop()), a = gt3r::ee::F::raw(pop()), q = a / b;
-            push((q - gt3r::ee::int_to_f(gt3r::ee::to_int(q))).bits);
+            const float b = as_f(pop()), a = as_f(pop());
+            const float q = b != 0.0f ? a / b : 0.0f;
+            push(bits(std::isfinite(q) ? q - std::trunc(q) : 0.0f));
             break;
         }
         case 0xC0: case 0xC1: { // ask the owner: an i32 or an f32 answer
-            if (!need(4)) return false;
-            const u32 id = rd16(code, pc), operand = rd16(code, pc + 2);
+            if (pc + 4 > code_sz) return false;
+            const u32 id = rd16_at(pc), operand = rd16_at(pc + 2);
             pc += 4;
             float answer = 0;
             if (callback) {
-                const std::vector<u32>* seg = segment(operand);
+                const u32 seg_idx = operand >> 14;
                 const size_t cell = operand & 0x3FFF;
-                answer = callback(id, seg && cell < seg->size() ? std::span<const u32>(*seg).subspan(cell) : std::span<const u32>{});
+                answer = callback(id, seg_idx < 3 && cell < seg_sz[seg_idx] ? std::span<const u32>(seg_ptr[seg_idx] + cell, seg_sz[seg_idx] - cell) : std::span<const u32>{});
             }
             push(op == 0xC0 ? u32(s32(answer)) : bits(answer));
             break;

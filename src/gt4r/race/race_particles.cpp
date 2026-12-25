@@ -130,9 +130,11 @@ void RaceParticles::emit_sparks(const CarState& car, const Mat4& body, std::span
 }
 
 void RaceParticles::emit_leaves(const CarState& car, const course::Runway& road) {
+    if (!road.has_leaf_triangles()) return;
     for (int w = 0; w < 4; ++w) {
         const WheelState& ws = car.wheels[w];
         if (!ws.on_ground || std::fabs(ws.slip_speed) < 2.0f) continue; // (a leaf's throw is at most 0.95 of it, at least 2 m/s)
+        if (ws.ground_given && !(ws.surface & 0x20)) continue; // Session::ground_contact already read the wheel's triangle kind
         const std::optional<RoadPoint> g = road_point(road, ws.center.x, ws.center.z, ws.center.y + 1.0f);
         if (!g || !(g->flags & 0x20)) continue;
         ex::TyreEffect e{};

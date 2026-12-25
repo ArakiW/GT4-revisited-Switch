@@ -476,6 +476,7 @@ private:
     u32 mods_generation_ = 0;
     bool switch_dlc1_mounted_ = false;
     bool switch_dlc2_mounted_ = false;
+    bool switch_apm_inited_ = false;
     gt3r::IniDocument config_;
     std::string data_dir_, config_path_;
     MenuInput menu_;

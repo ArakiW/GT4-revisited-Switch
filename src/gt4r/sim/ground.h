@@ -87,6 +87,14 @@ private:
 
     const course::Runway* road_;
     std::vector<std::array<gt3r::ee::F, 3>> vf_; // the vertices as the program reads them
+    // Flattened per-cluster 2D host-float triangle coordinates for bit-exact conservative EE pre-filtering.
+    struct ClusterTri {
+        float x0 = 0, z0 = 0, x1 = 0, z1 = 0, x2 = 0, z2 = 0;
+        u16 ti = 0;
+        u8 safe = 0; // 1 when all 6 coordinates have |v| < 2^30 (guaranteed no overflow/underflow in host reject)
+    };
+    std::vector<u32> cluster_start_;
+    std::vector<ClusterTri> cluster_tris_;
     size_t first_ = 0; // the checkpoint with the least distance
     // The walls on a grid of cells for the wall search.
     struct WallSeg {

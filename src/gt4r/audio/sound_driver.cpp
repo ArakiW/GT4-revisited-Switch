@@ -742,15 +742,59 @@ u32 SoundDriver::note_on(std::shared_ptr<const sound::InstBank> bank, int progra
     return next_id_++;
 }
 
+u32 SoundDriver::note_hold(u32 id, const std::shared_ptr<const sound::InstBank>& bank, int program, const SoundParams& p) {
+    std::lock_guard lock(mutex_);
+    if (id != 0) {
+        const int gl = note_gain(p.left), gr = note_gain(p.right), pf = int(p.pitch * 4096.0f);
+        bool alive = false;
+        for (Voice& v : voices_) {
+            if (v.kind != Kind::Note || v.owner != id) continue;
+            if (!mixer_.playing(v.id)) continue;
+            alive = true;
+            if (v.gain_l != gl || v.gain_r != gr || v.pan_sequence != p.pan || v.pitch_factor != pf) {
+                v.gain_l = gl;
+                v.gain_r = gr;
+                v.pan_sequence = p.pan;
+                v.pitch_factor = pf;
+                v.dirty = true;
+            }
+            if (v.slot >= 0 && slots_[size_t(v.slot)].busy && slots_[size_t(v.slot)].id == v.id) slots_[size_t(v.slot)].priority = p.priority;
+        }
+        if (alive) return id;
+    }
+    const Program* g = bank ? bank->program(program) : nullptr;
+    if (!g || g->tones.empty() || g->tones[0].empty()) return 0;
+    const Tone& tone = g->tones[0];
+    Voice v;
+    v.kind = Kind::Note;
+    v.owner = next_id_;
+    v.key = 60;
+    v.key16 = kNoteKey16;
+    v.gain_l = note_gain(p.left);
+    v.gain_r = note_gain(p.right);
+    v.pan_sequence = p.pan;
+    v.pan_channel = tone.pan;
+    v.pitch_factor = int(p.pitch * 4096.0f);
+    Claim c;
+    c.take = Claim::Take::ByPriority;
+    c.priority = p.priority;
+    if (!key_on(*bank, bank->adpcm, *g, tone, v, tone.flags != 0 && !p.dry, c, SlotSetup{p.priority, -1, false})) return 0;
+    notes_.push_back({next_id_, bank});
+    return next_id_++;
+}
+
 void SoundDriver::set_note(u32 id, const SoundParams& p) {
     std::lock_guard lock(mutex_);
+    const int gl = note_gain(p.left), gr = note_gain(p.right), pf = int(p.pitch * 4096.0f);
     for (Voice& v : voices_)
         if (v.kind == Kind::Note && v.owner == id) {
-            v.gain_l = note_gain(p.left);
-            v.gain_r = note_gain(p.right);
-            v.pan_sequence = p.pan;
-            v.pitch_factor = int(p.pitch * 4096.0f);
-            v.dirty = true;
+            if (v.gain_l != gl || v.gain_r != gr || v.pan_sequence != p.pan || v.pitch_factor != pf) {
+                v.gain_l = gl;
+                v.gain_r = gr;
+                v.pan_sequence = p.pan;
+                v.pitch_factor = pf;
+                v.dirty = true;
+            }
             if (v.slot >= 0 && slots_[size_t(v.slot)].busy && slots_[size_t(v.slot)].id == v.id) slots_[size_t(v.slot)].priority = p.priority;
         }
 }

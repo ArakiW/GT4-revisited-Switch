@@ -155,12 +155,13 @@ bool RaceSound::add_car(int sound_id, int variant) {
 void RaceSound::set_course(ByteSpan crss, std::shared_ptr<const course::Runway> road) {
     quiet_course();
     road_ = std::move(road);
-    ground_ = road_ ? std::make_unique<sim::RoadGround>(*road_) : nullptr;
+    last_reverb_depth_ = -1;
     course_.clear();
     if (crss.empty()) return;
     try {
         const gt3r::sound::CrssData data = gt3r::sound::CrssData::parse(crss);
-        const auto distance = [this](const race::Vec3& p, float* d) { return ground_ && ground_->distance_along(p, *d); };
+        std::unique_ptr<sim::RoadGround> tmp_ground = road_ ? std::make_unique<sim::RoadGround>(*road_) : nullptr;
+        const auto distance = [&tmp_ground](const race::Vec3& p, float* d) { return tmp_ground && tmp_ground->distance_along(p, *d); };
         course_.load(data, distance, road_ ? road_->length : 0.0f);
     } catch (const std::exception& e) {
         LOG_WARN("Race sound: the course's ambience: %s", e.what());
@@ -197,10 +198,7 @@ void RaceSound::send(Held& h, float left, float right, float pitch) {
     SoundParams p;
     p.left = left, p.right = right, p.pitch = pitch;
     p.priority = level_priority(std::max(std::fabs(left), std::fabs(right)));
-    if (h.id && driver_.note_playing(h.id))
-        driver_.set_note(h.id, p);
-    else
-        h.id = driver_.note_on(h.bank, h.program, p);
+    h.id = driver_.note_hold(h.id, h.bank, h.program, p);
 }
 
 bool RaceSound::play_effect(const char* name, float level) {
@@ -506,7 +504,7 @@ void RaceSound::stop() {
 }
 
 void RaceSound::update(std::span<const CarSoundState> states, const SoundListener& camera, int target) {
-    if (paused_) return;
+    if (paused_ || defer_audio_) return;
     // The master level. In a replay the duck is asked for every step (RaceBase virtual 75): the
     // step toward it is worked out again from where the master is.
     if (replay_) duck();
@@ -519,8 +517,8 @@ void RaceSound::update(std::span<const CarSoundState> states, const SoundListene
     const float master = mix_->master;
 
     // The cars.
-    std::vector<std::pair<int, float>> places; // (each car's race position and distance)
-    places.reserve(states.size());
+    places_scratch_.clear();
+    places_scratch_.reserve(states.size());
     for (size_t i = 0; i < states.size() && i < cars_.size(); ++i) {
         CarSoundState s = states[i];
         // (the recorder keeps the step's strongest of every kind)
@@ -528,26 +526,31 @@ void RaceSound::update(std::span<const CarSoundState> states, const SoundListene
         contact_[i] = 0;
         if (i > 0 && i <= more_cameras_.size()) cars_[i]->update(s, more_cameras_[i - 1], true);
         else cars_[i]->update(s, camera, int(i) == target);
-        places.emplace_back(s.rank, s.course_distance);
+        places_scratch_.emplace_back(s.rank, s.course_distance);
     }
 
     // The course. The crowds' gates count the cars in the race's order (the program's list of the race's cars, sorted by
     // position: the first counts 1, each further 0.8 of the last); cars without a position stay in the grid's order.
-    std::stable_sort(places.begin(), places.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    std::vector<float> distances;
-    for (const auto& p : places) distances.push_back(p.second);
-    std::vector<CourseSound::Listener> listeners;
+    std::stable_sort(places_scratch_.begin(), places_scratch_.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    distances_scratch_.clear();
+    distances_scratch_.reserve(places_scratch_.size());
+    for (const auto& p : places_scratch_) distances_scratch_.push_back(p.second);
+    listeners_scratch_.clear();
+    listeners_scratch_.reserve(more_cameras_.size() + 1);
     for (size_t k = 0; k <= more_cameras_.size(); ++k) {
         const SoundListener& from = k == 0 ? camera : more_cameras_[k - 1];
         CourseSound::Listener at;
         at.position = from.position, at.velocity = from.velocity, at.right = from.right;
-        if (ground_) {
-            sim::GroundHit hit;
-            if (ground_->under(from.position, hit)) at.road_flags = hit.flags;
+        if (road_) {
+            float y = 0.0f;
+            int tri = -1;
+            if (road_->height_at(from.position.x, from.position.z, from.position.y + 5.0f, y, &tri) &&
+                tri >= 0 && size_t(tri) < road_->triangles.size())
+                at.road_flags = road_->triangles[size_t(tri)].kind;
         }
-        listeners.push_back(at);
+        listeners_scratch_.push_back(at);
     }
-    course_.update(listeners, distances);
+    course_.update(listeners_scratch_, distances_scratch_);
     for (int c = 0; c < CourseSound::kChannels; ++c) {
         const CourseSound::Out& o = course_.channel(c);
         const float l = std::min(o.left * master, 1.0f), r = std::min(o.right * master, 1.0f);
@@ -561,7 +564,10 @@ void RaceSound::update(std::span<const CarSoundState> states, const SoundListene
     send(refueling_, refueling_on_ ? master : 0.0f, refueling_on_ ? master : 0.0f, 1);
     report_.tunnel1 = t1, report_.tunnel2 = t2, report_.reverb = course_.reverb();
     const s16 depth = s16(course_.reverb() * 32767.0f);
-    mixer_.set_reverb_depth(depth, depth);
+    if (int(depth) != last_reverb_depth_) {
+        last_reverb_depth_ = int(depth);
+        mixer_.set_reverb_depth(depth, depth);
+    }
 
     // The racing music: the playlist's next piece when one ends.
     if (racing_ && !music_held_ && !music_muted_ && music_.playing && !music_.playing()) play_racing();
@@ -587,11 +593,17 @@ void RaceSound::replay_piece() {
 void RaceSound::update(const sim::Session& session, const SoundListener& camera, int target) {
     // (A replay of the run just driven, the race run again: its steps counted as the recorded states' are.)
     if (replay_) replay_piece(), ++replay_step_;
-    std::vector<CarSoundState> s;
-    s.reserve(session.cars().size());
-    for (size_t i = 0; i < session.cars().size(); ++i) s.push_back(sound_state(session, i, &mix_->tables));
-    if (!replay_ && recorded_.size() < kRecordSteps) recorded_.push_back(s);
-    update(s, camera, target);
+    states_scratch_.clear();
+    states_scratch_.reserve(session.cars().size());
+    for (size_t i = 0; i < session.cars().size(); ++i) states_scratch_.push_back(sound_state(session, i, &mix_->tables));
+    if (!replay_ && recorded_.size() < kRecordSteps) recorded_.push_back(states_scratch_);
+    if (defer_audio_) {
+        // Carry peak contacts from this skipped catch-up substep forward to the rendered substep.
+        for (size_t i = 0; i < states_scratch_.size() && i < contact_.size(); ++i)
+            if (states_scratch_[i].contact > contact_[i]) contact_[i] = states_scratch_[i].contact, contact_kind_[i] = states_scratch_[i].contact_kind;
+        return;
+    }
+    update(states_scratch_, camera, target);
 }
 
 void RaceSound::update(std::span<const race::CarState> cars, const SoundListener& camera, int target) {

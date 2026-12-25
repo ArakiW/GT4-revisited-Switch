@@ -477,6 +477,7 @@ private:
     Pace pace_;
     std::vector<ValuePtr<Driver>> drivers_; // by car index (null: not driven)
     std::vector<int> ranks_;
+    std::vector<size_t> scratch_order_;
     u64 steps_ = 0;
     std::vector<std::array<bool, 2>> marks_; // per car: on the pit lane, a tire out
     bool first_step_ = true;

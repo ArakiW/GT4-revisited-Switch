@@ -12,6 +12,7 @@
 #include <map>
 #include <set>
 #include <thread>
+#include <unordered_map>
 #ifdef __SWITCH__
 #include <switch.h>
 #endif
@@ -492,11 +493,207 @@ AnimatedModels::AnimatedModels(ByteSpan set, float color_scale, const gt3r::gtm1
             for (const Layer& l : a.layers)
                 for (const Key& lk : l.keys) grow_r(lk.first.vertices), grow_r(lk.second.vertices);
             key.union_radius = std::sqrt(r2);
+            key.valid = true;
+            key.has_deltas = !key.deltas.empty();
         }
     }
+    analyze_scripts();
     // (Every script draws from one generator of random numbers, the main thread's.)
     if (!gt3r::render::DeferredUploads::current()) restart();
     LOG_INFO("Animated models: %zu of the set's, %d key shapes at most, %zu poses decoded", models_.size(), most_cases, meshes);
+}
+
+void AnimatedModels::analyze_scripts() {
+    tick_meta_.assign(script_.models.size(), {});
+    for (Animated& a : models_) a.draw_independent = false;
+    if (script_.code.empty()) return;
+
+    struct ScriptScan {
+        bool ok = true;
+        bool uses_cb = false;
+        bool uses_rng = false;
+        std::vector<u16> reads;
+        std::vector<u16> writes;
+    };
+    const ByteSpan code(script_.code);
+    std::vector<u8> visited(code.size(), 0);
+    std::vector<size_t> work;
+    auto scan = [&](s32 entry) -> ScriptScan {
+        ScriptScan out;
+        if (entry < 0 || size_t(entry) >= code.size()) {
+            out.ok = false;
+            return out;
+        }
+        std::fill(visited.begin(), visited.end(), u8(0));
+        work.clear();
+        work.push_back(size_t(entry));
+        while (!work.empty()) {
+            size_t pc = work.back();
+            work.pop_back();
+            while (pc < code.size() && !visited[pc]) {
+                visited[pc] = 1;
+                const u8 op = code[pc++];
+                if ((op >= 0x30 && op <= 0x3C) || (op >= 0x80 && op <= 0x8C) ||
+                    op == 0x21 || op == 0x28 || op == 0x40 || op == 0x41 || op == 0x42 ||
+                    op == 0x44 || op == 0x45 || op == 0x46 ||
+                    (op >= 0xA1 && op <= 0xA5) || (op >= 0xB0 && op <= 0xB2)) {
+                    continue;
+                }
+                if (op == 0xA0) {
+                    out.uses_rng = true;
+                    continue;
+                }
+                switch (op) {
+                case 0x10: case 0x13:
+                    if (pc + 2 > code.size()) { out.ok = false; return out; }
+                    pc += 2;
+                    break;
+                case 0x11:
+                    if (pc + 4 > code.size()) { out.ok = false; return out; }
+                    pc += 4;
+                    break;
+                case 0x12: case 0x14: {
+                    if (pc + 2 > code.size()) { out.ok = false; return out; }
+                    const u16 opnd = rd16(code, pc);
+                    pc += 2;
+                    if (op == 0x12) out.reads.push_back(opnd);
+                    else out.writes.push_back(opnd);
+                    break;
+                }
+                case 0x20:
+                    if (pc + 1 > code.size()) { out.ok = false; return out; }
+                    pc += 1;
+                    break;
+                case 0x22: {
+                    if (pc + 3 > code.size()) { out.ok = false; return out; }
+                    const size_t place = rd16(code, pc + 1);
+                    pc += 3;
+                    if (place >= code.size()) { out.ok = false; return out; }
+                    work.push_back(place);
+                    break;
+                }
+                case 0x23:
+                    if (pc + 1 > code.size()) { out.ok = false; return out; }
+                    ++pc;
+                    goto next_path;
+                case 0x24:
+                    if (pc + 2 > code.size()) { out.ok = false; return out; }
+                    pc = rd16(code, pc);
+                    if (pc >= code.size()) { out.ok = false; return out; }
+                    break;
+                case 0x25: {
+                    if (pc + 2 > code.size()) { out.ok = false; return out; }
+                    const s32 rel = s16(rd16(code, pc));
+                    pc += 2;
+                    const s64 to = s64(pc) + rel;
+                    if (to < 0 || size_t(to) >= code.size()) { out.ok = false; return out; }
+                    pc = size_t(to);
+                    break;
+                }
+                case 0x26: case 0x27: {
+                    if (pc + 2 > code.size()) { out.ok = false; return out; }
+                    const s32 rel = s16(rd16(code, pc));
+                    pc += 2;
+                    const s64 to = s64(pc) + rel;
+                    if (to < 0 || size_t(to) >= code.size()) { out.ok = false; return out; }
+                    work.push_back(size_t(to));
+                    break;
+                }
+                case 0xC0: case 0xC1: {
+                    if (pc + 4 > code.size()) { out.ok = false; return out; }
+                    const u32 id = rd16(code, pc), opnd = rd16(code, pc + 2);
+                    pc += 4;
+                    out.uses_cb = true;
+                    const u32 cnt = id == 2 ? 6u : 3u;
+                    for (u32 k = 0; k < cnt; ++k) out.reads.push_back(u16(opnd + k));
+                    break;
+                }
+                default:
+                    out.ok = false;
+                    return out;
+                }
+            }
+        next_path:;
+        }
+        return out;
+    };
+
+    // Map each global cell operand -> sole reader model index (or -2 if multiple models read it).
+    std::unordered_map<u16, int> reader_owner;
+    auto mark_read = [&](u16 opnd, int owner) {
+        auto [it, ins] = reader_owner.emplace(opnd, owner);
+        if (!ins && it->second != owner) it->second = -2;
+    };
+    std::vector<ScriptScan> tick_scans(script_.models.size());
+    std::vector<ScriptScan> draw_scans(script_.models.size());
+    for (size_t m = 0; m < script_.models.size(); ++m) {
+        const mdls::Script::Entries& e = script_.models[m];
+        if (e.tick >= 0) {
+            tick_scans[m] = scan(e.tick);
+            for (u16 r : tick_scans[m].reads) mark_read(r, int(m));
+        }
+        if (e.draw >= 0) {
+            draw_scans[m] = scan(e.draw);
+            for (u16 r : draw_scans[m].reads) mark_read(r, int(m));
+        }
+    }
+    for (const Animated& a : models_) {
+        const int owner = int(a.model);
+        auto mark_reg = [&](int cell) {
+            if (cell >= 0 && cell < 0x4000) mark_read(u16(cell), owner);
+        };
+        mark_reg(a.switch_cell);
+        mark_reg(a.switch2_cell);
+        mark_reg(a.weight_cell);
+        for (const Layer& l : a.layers) mark_reg(l.switch_cell), mark_reg(l.weight_cell);
+        for (const Move& mv : a.moves) {
+            const int cnt = mv.op == 0x44 ? 16 : (mv.op == 0x45 || mv.op == 0x46) ? 3 : mv.op == 0x48 ? 4 : 1;
+            for (int k = 0; k < cnt; ++k) mark_reg(mv.cell + k);
+        }
+    }
+
+    auto writes_self_only = [&](const ScriptScan& sc, int owner) {
+        if (!sc.ok || sc.uses_rng) return false;
+        for (u16 w : sc.writes) {
+            if ((w >> 14) > 1u) return false; // writes host segment
+            const auto it = reader_owner.find(w);
+            if (it != reader_owner.end() && it->second != owner) return false;
+        }
+        return true;
+    };
+
+    const u16 time_opnd = time_cell_ >= 0 ? u16((2u << 14) | u32(time_cell_)) : u16(0xFFFFu);
+    for (size_t m = 0; m < script_.models.size(); ++m) {
+        if (script_.models[m].tick < 0) continue;
+        const ScriptScan& sc = tick_scans[m];
+        if (!sc.uses_cb || !writes_self_only(sc, int(m))) continue;
+        bool reads_time = false;
+        if (time_cell_ >= 0) {
+            for (u16 r : sc.reads)
+                if (r == time_opnd) { reads_time = true; break; }
+        }
+        if (reads_time) continue;
+        TickMeta& tm = tick_meta_[m];
+        tm.sleepable = true;
+        tm.writes = sc.writes;
+        std::sort(tm.writes.begin(), tm.writes.end());
+        tm.writes.erase(std::unique(tm.writes.begin(), tm.writes.end()), tm.writes.end());
+    }
+    for (Animated& a : models_) {
+        if (a.model >= script_.models.size() || script_.models[a.model].draw < 0) {
+            a.draw_independent = true;
+        } else {
+            a.draw_independent = writes_self_only(draw_scans[a.model], int(a.model));
+        }
+    }
+}
+
+void AnimatedModels::fill_fast_cars(std::span<const CarState> cars) {
+    fast_cars_.resize(cars.size());
+    for (size_t i = 0; i < cars.size(); ++i) {
+        const CarState& c = cars[i];
+        fast_cars_[i] = {c.position.x, c.position.y, c.position.z, c.velocity.x, c.velocity.y, c.velocity.z};
+    }
 }
 
 std::vector<u32> AnimatedModels::models() const {
@@ -508,14 +705,14 @@ std::vector<u32> AnimatedModels::models() const {
 // The questions of a course's people (docs/formats/course.md): 0 the distance to the nearest
 // car, 1 the time until one is level with the place, 2 the nearest car's bearing from the
 // person's facing.
-float AnimatedModels::ask(u32 id, std::span<const u32> cells, std::span<const CarState> cars) const {
+float AnimatedModels::ask_fast(u32 id, std::span<const u32> cells, std::span<const FastCar> cars) {
     if (cells.size() < 3 || id > 2) return 0;
     const float x = as_f(cells[0]), y = as_f(cells[1]), z = as_f(cells[2]);
     if (id == 1) {
         float soonest = 1e9f;
-        for (const CarState& c : cars) {
-            const float dx = x - c.position.x, dy = y - c.position.y, dz = z - c.position.z;
-            const float closing = c.velocity.x * dx + c.velocity.y * dy + c.velocity.z * dz;
+        for (const FastCar& c : cars) {
+            const float dx = x - c.px, dy = y - c.py, dz = z - c.pz;
+            const float closing = c.vx * dx + c.vy * dy + c.vz * dz;
             if (std::fabs(closing) > 1e-3f) {
                 const float t = (dx * dx + dy * dy + dz * dz) / closing;
                 if (std::fabs(t) < std::fabs(soonest)) soonest = t;
@@ -527,8 +724,8 @@ float AnimatedModels::ask(u32 id, std::span<const u32> cells, std::span<const Ca
     size_t best = cars.size();
     float bdx = 0, bdz = 0;
     for (size_t i = 0; i < cars.size(); ++i) {
-        const CarState& c = cars[i];
-        const float dx = x - c.position.x, dy = y - c.position.y, dz = z - c.position.z;
+        const FastCar& c = cars[i];
+        const float dx = x - c.px, dy = y - c.py, dz = z - c.pz;
         const float d2 = dx * dx + dy * dy + dz * dz;
         if (d2 < nearest2) {
             nearest2 = d2;
@@ -548,6 +745,8 @@ void AnimatedModels::restart() {
     if (script_.empty()) return;
     state_ = mdls::ScriptState(script_);
     time_ = 0;
+    for (TickMeta& tm : tick_meta_) tm.idle = false;
+    std::fill(posed_mask_.begin(), posed_mask_.end(), u8(0));
     const mdls::ScriptCallback none = [](u32, std::span<const u32>) { return 1e9f; };
     for (const mdls::Script::Entries& e : script_.models)
         if (e.setup >= 0) mdls::run_script(script_, e.setup, state_, none);
@@ -559,9 +758,78 @@ void AnimatedModels::tick(float seconds, std::span<const CarState> cars) {
     time_ += std::trunc(double(seconds) * 1000.0);
     state_.set_host(time_cell_, u32(s32(time_)));
     state_.set_host_f(step_cell_, seconds);
-    const mdls::ScriptCallback cb = [&](u32 id, std::span<const u32> cells) { return ask(id, cells, cars); };
-    for (const mdls::Script::Entries& e : script_.models)
-        if (e.tick >= 0) mdls::run_script(script_, e.tick, state_, cb);
+    fill_fast_cars(cars);
+    const std::span<const FastCar> fcars(fast_cars_);
+    const bool can_sleep = !fcars.empty() && seconds <= 0.1f;
+    auto read_cell = [&](u16 opnd) -> u32 {
+        const u32 seg = opnd >> 14, cell = opnd & 0x3FFFu;
+        if (seg == 0) return cell < state_.registers.size() ? state_.registers[cell] : 0u;
+        if (seg == 1) return cell < state_.second.size() ? state_.second[cell] : 0u;
+        return 0u;
+    };
+    const mdls::ScriptCallback plain_cb = [&](u32 id, std::span<const u32> cells) { return ask_fast(id, cells, fcars); };
+    constexpr float kWakeMargin = 220.0f;
+    for (size_t m = 0; m < script_.models.size(); ++m) {
+        const s32 entry = script_.models[m].tick;
+        if (entry < 0) continue;
+        if (!can_sleep || m >= tick_meta_.size() || !tick_meta_[m].sleepable) {
+            mdls::run_script(script_, entry, state_, plain_cb);
+            continue;
+        }
+        TickMeta& tm = tick_meta_[m];
+        if (tm.idle) {
+            float min_d2 = 1e30f;
+            for (const FastCar& c : fcars) {
+                const float dx = tm.cx - c.px, dy = tm.cy - c.py, dz = tm.cz - c.pz;
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < min_d2) min_d2 = d2;
+            }
+            if (min_d2 > tm.wake_r2) continue;
+            tm.idle = false;
+        }
+        tick_snap_.resize(tm.writes.size());
+        for (size_t k = 0; k < tm.writes.size(); ++k) tick_snap_[k] = read_cell(tm.writes[k]);
+        u32 q_count = 0;
+        float q_lo[3] = {1e30f, 1e30f, 1e30f}, q_hi[3] = {-1e30f, -1e30f, -1e30f};
+        const mdls::ScriptCallback track_cb = [&](u32 id, std::span<const u32> cells) {
+            if (cells.size() >= 3 && id <= 2) {
+                const float q[3] = {as_f(cells[0]), as_f(cells[1]), as_f(cells[2])};
+                for (int j = 0; j < 3; ++j) {
+                    if (q[j] < q_lo[j]) q_lo[j] = q[j];
+                    if (q[j] > q_hi[j]) q_hi[j] = q[j];
+                }
+                ++q_count;
+            }
+            return ask_fast(id, cells, fcars);
+        };
+        mdls::run_script(script_, entry, state_, track_cb);
+        bool changed = false;
+        for (size_t k = 0; k < tm.writes.size(); ++k) {
+            if (read_cell(tm.writes[k]) != tick_snap_[k]) {
+                changed = true;
+                break;
+            }
+        }
+        if (!changed && q_count > 0) {
+            const float cx = 0.5f * (q_lo[0] + q_hi[0]);
+            const float cy = 0.5f * (q_lo[1] + q_hi[1]);
+            const float cz = 0.5f * (q_lo[2] + q_hi[2]);
+            const float ex = q_hi[0] - cx, ey = q_hi[1] - cy, ez = q_hi[2] - cz;
+            const float wake_r = kWakeMargin + std::sqrt(ex * ex + ey * ey + ez * ez);
+            const float wake_r2 = wake_r * wake_r;
+            float min_d2 = 1e30f;
+            for (const FastCar& c : fcars) {
+                const float dx = cx - c.px, dy = cy - c.py, dz = cz - c.pz;
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < min_d2) min_d2 = d2;
+            }
+            if (min_d2 > wake_r2) {
+                tm.cx = cx, tm.cy = cy, tm.cz = cz;
+                tm.wake_r2 = wake_r2;
+                tm.idle = true;
+            }
+        }
+    }
 }
 
 // The registers' matrix commands in program order, as the draw program applies them to its matrix
@@ -591,33 +859,63 @@ std::array<float, 16> AnimatedModels::move_matrix(std::span<const Move> moves) c
     return out;
 }
 
-void AnimatedModels::pose(std::span<const CarState> cars) {
-    const mdls::ScriptCallback cb = [&](u32 id, std::span<const u32> cells) { return ask(id, cells, cars); };
-    poses_.resize(models_.size());
-    auto weight = [&](int cell) { return cell >= 0 ? std::clamp(state_.register_f(u32(cell)), 0.0f, 1.0f) : 0.0f; };
-    for (size_t i = 0; i < models_.size(); ++i) {
-        const Animated& a = models_[i];
-        Pose& p = poses_[i];
-        // Each model's draw script, then what its program reads of the registers (a later model's script may change them).
-        if (script_.models[a.model].draw >= 0) mdls::run_script(script_, script_.models[a.model].draw, state_, cb);
-        p.key = -1;
-        // A switch value without a case draws nothing.
-        int k = a.switch_cell >= 0 && a.layers.empty() ? state_.register_i(u32(a.switch_cell)) : 0;
-        if (a.switch2_cell >= 0) {
-            const int kb = state_.register_i(u32(a.switch2_cell));
-            if (k < 0 || kb < 0 || kb >= a.cases2 || size_t(k) >= a.keys.size() / size_t(a.cases2)) continue;
-            k = k * a.cases2 + kb;
-        }
-        if (k < 0 || size_t(k) >= a.keys.size() || a.keys[size_t(k)].first.vertices.empty()) continue;
-        p.key = k;
-        p.weight = a.layers.empty() ? weight(a.weight_cell) : 0.0f;
-        p.layers.clear();
-        for (const Layer& l : a.layers) p.layers.push_back({state_.register_i(u32(l.switch_cell)), weight(l.weight_cell)});
-        // The model moved and turned as its program asks by the registers (row vectors: v' = v M). The shapes as decoded
-        // stand where the program's matrix put them without the moves: taken back into the frame the moves turn in (the
-        // matrix at the first move), moved, and put back.
-        if (!a.moves.empty()) p.move = mul(mul(a.pivot_inverse, move_matrix(a.moves)), a.pivot);
+void AnimatedModels::pose_one(size_t i) {
+    const Animated& a = models_[i];
+    Pose& p = poses_[i];
+    if (script_.models[a.model].draw >= 0) {
+        const std::span<const FastCar> fcars(fast_cars_);
+        const mdls::ScriptCallback cb = [&](u32 id, std::span<const u32> cells) { return ask_fast(id, cells, fcars); };
+        mdls::run_script(script_, script_.models[a.model].draw, state_, cb);
     }
+    p.key = -1;
+    // A switch value without a case draws nothing.
+    int k = a.switch_cell >= 0 && a.layers.empty() ? state_.register_i(u32(a.switch_cell)) : 0;
+    if (a.switch2_cell >= 0) {
+        const int kb = state_.register_i(u32(a.switch2_cell));
+        if (k < 0 || kb < 0 || kb >= a.cases2 || size_t(k) >= a.keys.size() / size_t(a.cases2)) return;
+        k = k * a.cases2 + kb;
+    }
+    if (k < 0 || size_t(k) >= a.keys.size() || !a.keys[size_t(k)].valid) return;
+    auto weight = [&](int cell) { return cell >= 0 ? std::clamp(state_.register_f(u32(cell)), 0.0f, 1.0f) : 0.0f; };
+    p.key = k;
+    p.weight = a.layers.empty() ? weight(a.weight_cell) : 0.0f;
+    p.layers.clear();
+    for (const Layer& l : a.layers) p.layers.push_back({state_.register_i(u32(l.switch_cell)), weight(l.weight_cell)});
+    // The model moved and turned as its program asks by the registers (row vectors: v' = v M). The shapes as decoded
+    // stand where the program's matrix put them without the moves: taken back into the frame the moves turn in (the
+    // matrix at the first move), moved, and put back.
+    if (!a.moves.empty()) p.move = mul(mul(a.pivot_inverse, move_matrix(a.moves)), a.pivot);
+}
+
+void AnimatedModels::begin_pose(std::span<const CarState> cars) {
+    fill_fast_cars(cars);
+    poses_.resize(models_.size());
+    posed_mask_.assign(models_.size(), 0);
+    for (size_t i = 0; i < models_.size(); ++i) {
+        if (!models_[i].draw_independent) {
+            pose_one(i);
+            posed_mask_[i] = 1;
+        }
+    }
+}
+
+void AnimatedModels::pose_wanted(std::span<const u8> wanted) {
+    if (poses_.size() != models_.size()) poses_.resize(models_.size());
+    if (posed_mask_.size() != models_.size()) posed_mask_.assign(models_.size(), 0);
+    for (size_t i = 0; i < models_.size(); ++i) {
+        if (posed_mask_[i]) continue;
+        const Animated& a = models_[i];
+        if (!wanted.empty() && (a.model >= wanted.size() || !wanted[a.model])) continue;
+        pose_one(i);
+        posed_mask_[i] = 1;
+    }
+}
+
+void AnimatedModels::pose(std::span<const CarState> cars) {
+    fill_fast_cars(cars);
+    poses_.resize(models_.size());
+    posed_mask_.assign(models_.size(), 1);
+    for (size_t i = 0; i < models_.size(); ++i) pose_one(i);
 }
 
 void AnimatedModels::build(std::vector<scene::Mesh>& out, std::span<const u8> wanted) const {
@@ -692,7 +990,7 @@ void AnimatedModels::build(std::vector<scene::Mesh>& out, std::span<const u8> wa
 }
 
 void AnimatedModels::sync_gpu(gt3r::render::GpuModel& static_gpu, gt3r::render::GpuModel& morph_gpu, GpuCache& cache,
-                              std::span<const u8> wanted) const {
+                              std::span<const u8> wanted, gt3r::render::GpuModel* layered_gpu) const {
     const size_t n = std::min(models_.size(), poses_.size());
     if (n == 0) return;
     auto morph_sparse = [](scene::Vertex* dst, const Key& key, float w) {
@@ -745,46 +1043,74 @@ void AnimatedModels::sync_gpu(gt3r::render::GpuModel& static_gpu, gt3r::render::
         }
     };
 
-    // One-time pre-upload of all (model, key) meshes into static_gpu (never uploaded again)
-    // and morph_gpu (GPU-morphed on GLES for zero per-frame uploads; CPU fallback otherwise).
+    // One-time pre-upload of all (model, key) meshes into static_gpu (never uploaded again),
+    // morph_gpu (GPU-morphed on GLES for zero per-frame uploads; CPU fallback otherwise), and
+    // layered_gpu (CPU-morphed multi-layer models kept isolated from morph_gpu).
     if (!cache.valid || cache.slots.size() != models_.size()) {
         const size_t total_models = models_.size();
         cache.is_morph.assign(total_models, 0);
+        cache.is_layered.assign(total_models, 0);
         cache.active_key.assign(total_models, -1);
         cache.move.assign(total_models, kId);
         cache.slots.clear();
         cache.slots.resize(total_models);
         cache.morph_verts.clear();
+        cache.layered_verts.clear();
         bool any_layers = false;
         for (const Animated& a : models_)
             if (!a.layers.empty()) any_layers = true;
-        cache.gpu_morph = !any_layers && morph_gpu.context() && morph_gpu.context()->gles_morph();
-        std::vector<scene::Mesh> static_meshes, morph_first, morph_second;
+        // When a separate layered_gpu is supplied, layered models never disable GPU morphing.
+        const bool separate_layered = layered_gpu != nullptr && any_layers;
+        cache.gpu_morph = (!any_layers || separate_layered) && morph_gpu.context() && morph_gpu.context()->gles_morph();
+        std::vector<scene::Mesh> static_meshes, morph_first, morph_second, layered_meshes;
         for (size_t i = 0; i < total_models; ++i) {
             const Animated& a = models_[i];
-            bool morph = !a.layers.empty();
-            if (!morph) {
+            const bool is_layered = separate_layered && !a.layers.empty();
+            bool morph = !is_layered && !a.layers.empty();
+            if (!is_layered && !morph) {
                 for (const Key& k : a.keys)
-                    if (!k.deltas.empty()) {
+                    if (k.has_deltas) {
                         morph = true;
                         break;
                     }
             }
+            cache.is_layered[i] = is_layered ? 1 : 0;
             cache.is_morph[i] = morph ? 1 : 0;
             cache.slots[i].resize(a.keys.size());
             for (size_t k = 0; k < a.keys.size(); ++k) {
                 const Key& key = a.keys[k];
-                if (key.first.vertices.empty()) continue;
+                if (!key.valid || key.first.vertices.empty()) continue;
                 GpuCache::KeySlot& slot = cache.slots[i][k];
-                if (!morph) {
+                if (is_layered) {
+                    slot.mesh_idx = u32(layered_meshes.size());
+                    slot.vert_count = u32(key.first.vertices.size());
+                    slot.vert_offset = u32(cache.layered_verts.size());
+                    cache.layered_verts.insert(cache.layered_verts.end(), key.first.vertices.begin(), key.first.vertices.end());
+                    layered_meshes.push_back(key.first);
+                } else if (!morph) {
                     slot.mesh_idx = u32(static_meshes.size());
-                    static_meshes.push_back(key.first);
+                    if (cache.gpu_morph) {
+                        static_meshes.push_back(std::move(key.first));
+                        key.second = {};
+                        std::vector<MorphDelta>().swap(key.deltas);
+                    } else {
+                        static_meshes.push_back(key.first);
+                    }
                 } else {
                     slot.mesh_idx = u32(morph_first.size());
                     slot.vert_count = u32(key.first.vertices.size());
                     if (cache.gpu_morph) {
-                        morph_first.push_back(key.first);
-                        morph_second.push_back(key.second.vertices.size() == key.first.vertices.size() ? key.second : key.first);
+                        // Move CPU key meshes directly into upload staging to avoid doubling peak RAM
+                        // on courses with large GPU morph buffers (e.g. Grand Canyon's 476 models).
+                        if (key.second.vertices.size() == key.first.vertices.size()) {
+                            morph_first.push_back(std::move(key.first));
+                            morph_second.push_back(std::move(key.second));
+                        } else {
+                            morph_second.push_back(key.first);
+                            morph_first.push_back(std::move(key.first));
+                            key.second = {};
+                        }
+                        std::vector<MorphDelta>().swap(key.deltas);
                     } else {
                         slot.vert_offset = u32(cache.morph_verts.size());
                         cache.morph_verts.insert(cache.morph_verts.end(), key.first.vertices.begin(), key.first.vertices.end());
@@ -795,8 +1121,10 @@ void AnimatedModels::sync_gpu(gt3r::render::GpuModel& static_gpu, gt3r::render::
         }
         if (!static_meshes.empty()) {
             static_gpu.update_geometry(static_meshes);
+            static_meshes.clear();
+            static_meshes.shrink_to_fit();
             for (size_t i = 0; i < total_models; ++i) {
-                if (cache.is_morph[i]) continue;
+                if (cache.is_morph[i] || cache.is_layered[i]) continue;
                 for (size_t k = 0; k < cache.slots[i].size(); ++k) {
                     const u32 midx = cache.slots[i][k].mesh_idx;
                     if (midx == GpuCache::kNoMesh) continue;
@@ -810,6 +1138,10 @@ void AnimatedModels::sync_gpu(gt3r::render::GpuModel& static_gpu, gt3r::render::
         if (!morph_first.empty()) {
             if (cache.gpu_morph) morph_gpu.update_morph_geometry(morph_first, morph_second);
             else morph_gpu.update_geometry(morph_first);
+            morph_first.clear();
+            morph_first.shrink_to_fit();
+            morph_second.clear();
+            morph_second.shrink_to_fit();
             for (size_t i = 0; i < total_models; ++i) {
                 if (!cache.is_morph[i]) continue;
                 for (size_t k = 0; k < cache.slots[i].size(); ++k) {
@@ -822,19 +1154,37 @@ void AnimatedModels::sync_gpu(gt3r::render::GpuModel& static_gpu, gt3r::render::
                 }
             }
         }
+        if (layered_gpu && !layered_meshes.empty()) {
+            layered_gpu->update_geometry(layered_meshes);
+            layered_meshes.clear();
+            layered_meshes.shrink_to_fit();
+            for (size_t i = 0; i < total_models; ++i) {
+                if (!cache.is_layered[i]) continue;
+                for (size_t k = 0; k < cache.slots[i].size(); ++k) {
+                    const u32 midx = cache.slots[i][k].mesh_idx;
+                    if (midx == GpuCache::kNoMesh) continue;
+                    const Key& key = models_[i].keys[k];
+                    layered_gpu->set_mesh_bounds(midx, {key.union_center[0], key.union_center[1], key.union_center[2]},
+                                                 key.union_radius);
+                    layered_gpu->set_mesh_hidden(midx, true);
+                }
+            }
+        }
         cache.valid = true;
     }
 
     // Per-frame fast path: toggle hidden flag on key switch, update MeshInfo::transform on move,
-    // and update GPU morph weight (0 uploads!) or CPU morph fallback when layers are present.
-    bool morph_dirty = false;
+    // update GPU morph weight (0 uploads!) on GLES, or upload only dirty vertex ranges on CPU fallback / layered_gpu.
+    u32 morph_dirty_lo = ~0u, morph_dirty_hi = 0;
+    bool layered_dirty = false;
     for (size_t i = 0; i < n; ++i) {
         const Animated& a = models_[i];
         const bool want = wanted.empty() || (a.model < wanted.size() && wanted[a.model] != 0);
         if (!want) continue;
         const Pose& p = poses_[i];
+        const bool is_layered = cache.is_layered[i] != 0 && layered_gpu != nullptr;
         const bool is_morph = cache.is_morph[i] != 0;
-        gt3r::render::GpuModel& dst = is_morph ? morph_gpu : static_gpu;
+        gt3r::render::GpuModel& dst = is_layered ? *layered_gpu : is_morph ? morph_gpu : static_gpu;
         int k_new = -1;
         if (p.key >= 0 && size_t(p.key) < cache.slots[i].size() && cache.slots[i][size_t(p.key)].mesh_idx != GpuCache::kNoMesh)
             k_new = p.key;
@@ -851,27 +1201,47 @@ void AnimatedModels::sync_gpu(gt3r::render::GpuModel& static_gpu, gt3r::render::
             cache.move[i] = p.move;
             dst.set_mesh_transform(slot.mesh_idx, gt3r::render::Mat4::from(p.move));
         }
+        if (is_layered) {
+            const Key& key = a.keys[size_t(k_new)];
+            if (p.layers != slot.layers) {
+                apply_layers(cache.layered_verts.data() + slot.vert_offset, slot.vert_count, key, a, p);
+                slot.layers = p.layers;
+                layered_dirty = true;
+            }
+            continue;
+        }
         if (!is_morph) continue;
         const Key& key = a.keys[size_t(k_new)];
         if (cache.gpu_morph) {
-            const float w = key.deltas.empty() ? 0.0f : p.weight;
+            const float w = !key.has_deltas ? 0.0f : p.weight;
             if (switched || std::fabs(w - slot.weight) > 1e-5f) {
                 slot.weight = w;
                 morph_gpu.set_mesh_morph_weight(slot.mesh_idx, w);
             }
         } else if (a.layers.empty()) {
-            if (!key.deltas.empty() && std::fabs(p.weight - slot.weight) > 1e-5f) {
+            if (key.has_deltas && std::fabs(p.weight - slot.weight) > 1e-5f) {
                 morph_sparse(cache.morph_verts.data() + slot.vert_offset, key, p.weight);
                 slot.weight = p.weight;
-                morph_dirty = true;
+                morph_dirty_lo = std::min(morph_dirty_lo, slot.vert_offset);
+                morph_dirty_hi = std::max(morph_dirty_hi, slot.vert_offset + slot.vert_count);
             }
         } else if (p.layers != slot.layers) {
             apply_layers(cache.morph_verts.data() + slot.vert_offset, slot.vert_count, key, a, p);
             slot.layers = p.layers;
-            morph_dirty = true;
+            morph_dirty_lo = std::min(morph_dirty_lo, slot.vert_offset);
+            morph_dirty_hi = std::max(morph_dirty_hi, slot.vert_offset + slot.vert_count);
         }
     }
-    if (morph_dirty && !cache.morph_verts.empty()) morph_gpu.update_vertices(cache.morph_verts);
+    if (morph_dirty_lo < morph_dirty_hi && !cache.morph_verts.empty()) {
+        const u32 count = morph_dirty_hi - morph_dirty_lo;
+        if (morph_dirty_lo == 0 && count == u32(cache.morph_verts.size()))
+            morph_gpu.update_vertices(cache.morph_verts);
+        else
+            morph_gpu.update_vertex_range(cache.morph_verts.data() + morph_dirty_lo, morph_dirty_lo, count);
+    }
+    if (layered_dirty && layered_gpu && !cache.layered_verts.empty()) {
+        layered_gpu->update_vertices(cache.layered_verts);
+    }
 }
 
 std::vector<scene::Mesh> AnimatedModels::meshes(std::span<const CarState> cars) {

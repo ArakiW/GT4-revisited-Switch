@@ -175,6 +175,7 @@ struct RaceHud::Impl {
     // Touch screens: the chase panel's groups tied to the right and to the left side, drawn smaller where the controls leave them
     // too little room beside the sideways G meter (ours; the shared engine's race display shrinks its meters the same way).
     Shrink lower_shrink[2]; // (0 left, 1 right)
+    std::vector<SDL_Vertex> dial_verts; // reusable scratch buffer for draw_dial()
 
     SDL_Texture* make_texture(const gt3r::Tex1::Image& img) {
         if (!img.width || !img.height) return nullptr;
@@ -1297,7 +1298,8 @@ void RaceHud::Impl::draw_dial(const DisplayRect& at, const std::string& face, co
         const float from = race::needle_angle(std::max(red_from, min), min, max, a0, a1), to = a1 + 90;
         const float r0 = 0.6833f * radius, r1 = r0 + 0.3109f * radius;
         const int steps = std::max(2, int((to - from) / 10.0f)); // (about 10 degrees a step, whole steps, at least 2)
-        std::vector<SDL_Vertex> v;
+        std::vector<SDL_Vertex>& v = dial_verts;
+        v.clear();
         for (int k = 0; k < steps; ++k) {
             const SDL_FPoint d0 = dir(from + (to - from) * float(k) / float(steps)), d1 = dir(from + (to - from) * float(k + 1) / float(steps));
             const float a = opacity / 3.0f;
@@ -1313,7 +1315,8 @@ void RaceHud::Impl::draw_dial(const DisplayRect& at, const std::string& face, co
     const float angle = race::needle_angle(value, min, max, a0, a1);
     if (!needle_set) last_angle = angle;
     const int copies = 5;
-    std::vector<SDL_Vertex> v;
+    std::vector<SDL_Vertex>& v = dial_verts;
+    v.clear();
     for (int k = 0; k < copies; ++k) {
         const float a = last_angle + (angle - last_angle) * float(k + 1) / float(copies);
         const SDL_FPoint d = dir(a), n{-d.y, d.x};

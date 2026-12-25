@@ -207,6 +207,9 @@ private:
     struct AnimatedSet {
         AnimatedModels models;
         std::unique_ptr<render::GpuModel> textures, gpu, morph_gpu;
+        // Layered models (multi-layer CPU morphs) live in their own non-tex-array GpuModel so they
+        // never disable 2D texture arrays or GPU vertex morphing for all non-layered models.
+        std::unique_ptr<render::GpuModel> layered_textures, layered_gpu;
         // The frame's shapes are made only for the models a view draws (a course's crowd is hundreds of people, few of them
         // in a view's list): by model number, the ones in gpu; `all`: every one of them is.
         std::vector<u8> is_animated; // 1 at model numbers animated by `models`
@@ -248,9 +251,16 @@ private:
     std::vector<std::vector<u16>> gadget_nodes_, gadget_shadow_nodes_; // per kind: its shape's model, its shadow's
     struct GadgetLight {
         bool known = false;
+        bool from_body = false;
         course::Vec3 at;
+        std::array<float, 9> rot{1, 0, 0, 0, 1, 0, 0, 0, 1};
         float sun = 1, sky = 1;
         std::array<float, 4> plane{0, 1, 0, 0};
+        render::Mat4 place_mat;
+        bool has_shadow = false;
+        render::Mat4 shadow_mat;
+        float shadow_alpha = 0;
+        std::array<float, 3> light_scale{1, 1, 1};
     };
     mutable std::vector<GadgetLight> gadget_light_;
     std::array<gt3r::course::Visibility, 5> vis_; // slot 1's lists per View

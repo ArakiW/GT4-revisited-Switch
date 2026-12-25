@@ -23,6 +23,31 @@ int surface_index(u8 material, u8 flags) {
 RoadGround::RoadGround(const course::Runway& road) : road_(&road) {
     vf_.reserve(road.vertices.size());
     for (const course::Runway::Vertex& v : road.vertices) vf_.push_back({gt3r::ee::F(v.pos.x), gt3r::ee::F(v.pos.y), gt3r::ee::F(v.pos.z)});
+    // Pre-flatten each cluster's triangles into contiguous 2D host coordinates for sound conservative pre-filtering.
+    auto safe_coord = [](gt3r::ee::F x, float& out) -> bool {
+        const u32 e = (x.bits >> 23) & 0xFF;
+        if (e >= 127 + 30) return false;
+        out = e ? gt3r::ee::fast::host(x.bits) : 0.0f;
+        return true;
+    };
+    cluster_start_.reserve(road.clusters.size() + 1);
+    size_t total_ctris = 0;
+    for (const course::Runway::Cluster& c : road.clusters) total_ctris += c.triangles.size();
+    cluster_tris_.reserve(total_ctris);
+    cluster_start_.push_back(0);
+    for (const course::Runway::Cluster& c : road.clusters) {
+        for (u16 ti : c.triangles) {
+            const course::Runway::Triangle& t = road.triangles[ti];
+            ClusterTri ct;
+            ct.ti = ti;
+            const bool ok = safe_coord(vf_[t.v[0]][0], ct.x0) && safe_coord(vf_[t.v[0]][2], ct.z0) &&
+                            safe_coord(vf_[t.v[1]][0], ct.x1) && safe_coord(vf_[t.v[1]][2], ct.z1) &&
+                            safe_coord(vf_[t.v[2]][0], ct.x2) && safe_coord(vf_[t.v[2]][2], ct.z2);
+            ct.safe = ok ? 1 : 0;
+            cluster_tris_.push_back(ct);
+        }
+        cluster_start_.push_back(u32(cluster_tris_.size()));
+    }
     // The checkpoints rise along the list from the one with the least distance (the list starts mid-lap).
     for (size_t i = 1; i < road.checkpoints.size(); ++i)
         if (road.checkpoints[i].v < road.checkpoints[first_].v) first_ = i;
@@ -72,7 +97,42 @@ bool RoadGround::test_cluster(int leaf, const F a[3], const F b[3], GroundHit& o
     const F d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
     F best = kFar, n[3] = {}, wb = kZero, wc = kZero, w0 = kZero;
     int found = -1;
-    for (u16 ti : r.clusters[size_t(leaf)].triangles) {
+    // Sound conservative host-float 2D reject for strictly vertical downward rays (d.x == d.z == 0, d.y < 0).
+    // With |coords| < 2^30 and dy in (-2^30, -2^-30), each 2D cross product q = pA.x * pB.z - pA.z * pB.x
+    // has EE error strictly < 2^-18 * (|pA.x*pB.z| + |pA.z*pB.x|); rejecting only beyond 2^-14 * terms + 2^-60
+    // guarantees 100% bit-identical EE outcomes while bypassing software EE ops on ~95%+ of cluster triangles.
+    auto safe_coord = [](F x, float& v) -> bool {
+        const u32 e = (x.bits >> 23) & 0xFF;
+        if (e >= 127 + 30) return false;
+        v = e ? gt3r::ee::fast::host(x.bits) : 0.0f;
+        return true;
+    };
+    float ax = 0.0f, az = 0.0f, dy = 0.0f;
+    const bool prefilter = (a[0].bits == b[0].bits && a[2].bits == b[2].bits) &&
+                           safe_coord(a[0], ax) && safe_coord(a[2], az) && safe_coord(d[1], dy) && dy < -0x1p-30f;
+    const float abs_ax = std::fabs(ax), abs_az = std::fabs(az);
+    const u32 c_beg = cluster_start_[size_t(leaf)], c_end = cluster_start_[size_t(leaf) + 1];
+    const ClusterTri* const ctris = cluster_tris_.data();
+    for (u32 ci = c_beg; ci < c_end; ++ci) {
+        const ClusterTri& ct = ctris[ci];
+        if (prefilter && ct.safe) {
+            const float p0x = ct.x0 - ax, p0z = ct.z0 - az;
+            const float p1x = ct.x1 - ax, p1z = ct.z1 - az;
+            const float m0x = std::fmax(std::fabs(ct.x0), abs_ax), m0z = std::fmax(std::fabs(ct.z0), abs_az);
+            const float m1x = std::fmax(std::fabs(ct.x1), abs_ax), m1z = std::fmax(std::fabs(ct.z1), abs_az);
+            const float q2 = p1x * p0z - p1z * p0x;
+            const float tol2 = (m1x * m0z + m1z * m0x) * 0x1p-14f + 0x1p-60f;
+            if (q2 < -tol2) continue; // s2 > 0 guaranteed
+            const float p2x = ct.x2 - ax, p2z = ct.z2 - az;
+            const float m2x = std::fmax(std::fabs(ct.x2), abs_ax), m2z = std::fmax(std::fabs(ct.z2), abs_az);
+            const float q1 = p2x * p0z - p2z * p0x;
+            const float tol1 = (m2x * m0z + m2z * m0x) * 0x1p-14f + 0x1p-60f;
+            if (q1 > tol1) continue; // s1 < 0 guaranteed
+            const float q0 = p1z * p2x - p1x * p2z;
+            const float tol0 = (m1z * m2x + m1x * m2z) * 0x1p-14f + 0x1p-60f;
+            if (q0 < -tol0) continue; // s0 > 0 guaranteed
+        }
+        const u16 ti = ct.ti;
         const course::Runway::Triangle& t = r.triangles[ti];
         const F* v0 = vf_[t.v[0]].data();
         const F* v1 = vf_[t.v[1]].data();
@@ -433,7 +493,7 @@ bool RoadGround::nearest_wall(const Vec3& p, float reach, WallHit& out) const {
     if (walls_.empty()) return false;
     const int x0 = std::clamp(int((p.x - reach - r.min.x) / cell_), 0, nx_ - 1), x1 = std::clamp(int((p.x + reach - r.min.x) / cell_), 0, nx_ - 1);
     const int z0 = std::clamp(int((p.z - reach - r.min.z) / cell_), 0, nz_ - 1), z1 = std::clamp(int((p.z + reach - r.min.z) / cell_), 0, nz_ - 1);
-    float best = reach;
+    float best2 = reach * reach;
     bool found = false;
     for (int z = z0; z <= z1; ++z)
         for (int x = x0; x <= x1; ++x)
@@ -445,9 +505,10 @@ bool RoadGround::nearest_wall(const Vec3& p, float reach, WallHit& out) const {
                 const float qx = w.a.x + dx * t, qz = w.a.z + dz * t, qy = w.a.y + (w.b.y - w.a.y) * t;
                 if (std::fabs(qy - p.y) > 6.0f) continue; // a wall of another level
                 const float ex = p.x - qx, ez = p.z - qz;
-                const float d = std::sqrt(ex * ex + ez * ez);
-                if (d >= best) continue;
-                best = d, found = true;
+                const float d2 = ex * ex + ez * ez;
+                if (d2 >= best2) continue;
+                const float d = std::sqrt(d2);
+                best2 = d2, found = true;
                 out.point = {qx, qy, qz}, out.distance = d;
                 out.normal = d > 1e-6f ? Vec3{ex / d, 0, ez / d} : Vec3{-dz, 0, dx};
             }

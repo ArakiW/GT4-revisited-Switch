@@ -93,6 +93,10 @@ private:
     static constexpr double kHold = 0.1;
     double age_ = 1e9; // seconds since the last step
     bool sent_ = false;
+#if defined(SDL_PLATFORM_SWITCH) || defined(__SWITCH__)
+    gt3r::InputManager::SwitchHdRumble last_hd_{};
+    bool has_last_hd_ = false;
+#endif
 };
 
 } // namespace gt4r::input

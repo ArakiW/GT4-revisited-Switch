@@ -218,7 +218,7 @@ std::unique_ptr<render::GpuModel> CourseScene::build_set(render::GpuContext& ctx
             scene::Model holder = animated->models.textures();
             holder.name = label + "/animated";
 #ifdef __SWITCH__
-            const bool anim_array = !animated->models.has_layers() && ctx.gles_morph_array();
+            const bool anim_array = ctx.gles_morph_array();
 #else
             const bool anim_array = false;
 #endif
@@ -227,6 +227,17 @@ std::unique_ptr<render::GpuModel> CourseScene::build_set(render::GpuContext& ctx
             animated->gpu->keep_geometry();
             animated->morph_gpu = std::make_unique<render::GpuModel>(ctx, *animated->textures);
             animated->morph_gpu->keep_geometry();
+            if (animated->models.has_layers()) {
+                // Keep layered models on a plain scene::Vertex (non-tex-array) GpuModel so update_vertices
+                // matches vertex stride while non-layered models keep full tex-array GPU morphing.
+                if (anim_array) {
+                    animated->layered_textures = std::make_unique<render::GpuModel>(ctx, holder, false, false, false);
+                    animated->layered_gpu = std::make_unique<render::GpuModel>(ctx, *animated->layered_textures);
+                } else {
+                    animated->layered_gpu = std::make_unique<render::GpuModel>(ctx, *animated->textures);
+                }
+                animated->layered_gpu->keep_geometry();
+            }
             if (!moving.empty()) {
                 animated->is_animated.assign(size_t(moving.back()) + 1, 0);
                 for (u32 n : moving) animated->is_animated[n] = 1;
@@ -473,8 +484,9 @@ void CourseScene::upload_animations(std::span<const CarState> cars) {
     const Uint64 t1 = time_clut ? SDL_GetTicksNS() : 0;
     if (time_clut) gt4r_frame_work.clut += double(t1 - t0) / 1e6;
     if (animated_.gpu) {
-        // Posed now; shaped and uploaded as the frame's views ask for them (add_items).
-        animated_.models.pose(cars);
+        // Snapshot cars and pose any shared-register models now; independent models are posed
+        // lazily on Vls0 visibility inside make_animated().
+        animated_.models.begin_pose(cars);
         animated_.made.assign(animated_.made.size(), 0);
         animated_.all = false;
         animated_.synced = false;
@@ -483,7 +495,8 @@ void CourseScene::upload_animations(std::span<const CarState> cars) {
     if (prof) gt4r_frame_work.anim_pose += double(t2 - t1) / 1e6;
     if (animated_sky_.gpu && animated_sky_.morph_gpu) {
         animated_sky_.models.pose(cars);
-        animated_sky_.models.sync_gpu(*animated_sky_.gpu, *animated_sky_.morph_gpu, animated_sky_.cache, {});
+        animated_sky_.models.sync_gpu(*animated_sky_.gpu, *animated_sky_.morph_gpu, animated_sky_.cache, {},
+                                      animated_sky_.layered_gpu.get());
     }
     if (prof) gt4r_frame_work.anim += double(SDL_GetTicksNS() - t1) / 1e6;
 }
@@ -502,14 +515,20 @@ void CourseScene::make_animated(const std::vector<u16>* nodes) const {
         }
     }
     if (!more) return;
+    const std::span<const u8> wanted = a.all ? std::span<const u8>{} : std::span<const u8>(a.made);
     const bool prof = gt4r_profile_enabled();
     const Uint64 t0 = prof ? SDL_GetTicksNS() : 0;
-    a.models.sync_gpu(*a.gpu, *a.morph_gpu, a.cache, a.all ? std::span<const u8>{} : std::span<const u8>(a.made));
+    a.models.pose_wanted(wanted);
+    const Uint64 t1 = prof ? SDL_GetTicksNS() : 0;
+    a.models.sync_gpu(*a.gpu, *a.morph_gpu, a.cache, wanted, a.layered_gpu.get());
     a.synced = true;
     if (prof) {
-        const double dt = double(SDL_GetTicksNS() - t0) / 1e6;
-        gt4r_frame_work.anim += dt;
-        gt4r_frame_work.anim_sync += dt;
+        const Uint64 t2 = SDL_GetTicksNS();
+        const double dp = double(t1 - t0) / 1e6;
+        const double ds = double(t2 - t1) / 1e6;
+        gt4r_frame_work.anim_pose += dp;
+        gt4r_frame_work.anim_sync += ds;
+        gt4r_frame_work.anim += dp + ds;
     }
 }
 
@@ -1103,12 +1122,13 @@ void CourseScene::add_items(std::vector<render::DrawItem>& items, const render::
     const render::GpuModel* sky = mirror && mirror_sky_ ? mirror_sky_.get() : sky_.get();
     const render::GpuModel* planes_s = !(mirror && mirror_sky_) && animated_sky_.gpu && animated_sky_.gpu->valid() ? animated_sky_.gpu.get() : nullptr;
     const render::GpuModel* planes_m = !(mirror && mirror_sky_) && animated_sky_.morph_gpu && animated_sky_.morph_gpu->valid() ? animated_sky_.morph_gpu.get() : nullptr;
-    const render::GpuModel* sky_models[3] = {sky, planes_s, planes_m};
+    const render::GpuModel* planes_l = !(mirror && mirror_sky_) && animated_sky_.layered_gpu && animated_sky_.layered_gpu->valid() ? animated_sky_.layered_gpu.get() : nullptr;
+    const render::GpuModel* sky_models[4] = {sky, planes_s, planes_m, planes_l};
     int last_sky = -1;
-    for (int k = 0; k < 3; ++k)
+    for (int k = 0; k < 4; ++k)
         if (sky_models[k]) last_sky = k;
     bool sky_first = true;
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < 4; ++k) {
         const render::GpuModel* model = sky_models[k];
         if (!model) continue;
         // With its own depth (the dome's flat top lies behind its upper ring and must not cover
@@ -1159,6 +1179,11 @@ void CourseScene::add_items(std::vector<render::DrawItem>& items, const render::
             it.in_order_join = true;
             items.push_back(it);
         }
+        if (animated_.layered_gpu && animated_.layered_gpu->valid()) {
+            it.model = animated_.layered_gpu.get();
+            it.in_order_join = true;
+            items.push_back(it);
+        }
     }
     if (line_ && line_shown_ && (!mirror || line_in_mirror_)) {
         render::DrawItem it{line_.get(), {}, 0};
@@ -1177,6 +1202,7 @@ void CourseScene::add_items(std::vector<render::DrawItem>& items, const render::
         const render::Vec3 raw_l{-env_.scene_light0_dir[0], -env_.scene_light0_dir[1], -env_.scene_light0_dir[2]};
         const float l_len = render::length(raw_l);
         const render::Vec3 shadow_l = l_len > 1e-6f ? raw_l * (1.0f / l_len) : render::Vec3{0, -1, 0};
+        if (gadget_light_.size() != gadgets_.placements.size()) gadget_light_.assign(gadgets_.placements.size(), {});
         for (size_t g = 0; g < gadgets_.placements.size(); ++g) {
             const Gadgets::Placement& p = gadgets_.placements[g];
             if (p.kind < 0 || size_t(p.kind) >= gadget_nodes_.size()) continue;
@@ -1186,16 +1212,12 @@ void CourseScene::add_items(std::vector<render::DrawItem>& items, const render::
             const course::Vec3 pos = body ? body->pos : p.position;
             const float dx = pos.x - eye.x, dy = pos.y - eye.y, dz = pos.z - eye.z;
             if (dx * dx + dy * dy + dz * dz > gadget_distance * gadget_distance) continue;
-            const std::array<float, 9> r = body ? body->rot : Gadgets::rotation(p.angles);
-            render::Mat4 at;
-            for (int i = 0; i < 3; ++i)
-                for (int j = 0; j < 3; ++j) at.at(i, j) = r[size_t(i * 3 + j)];
-            at.at(0, 3) = pos.x, at.at(1, 3) = pos.y, at.at(2, 3) = pos.z;
-            // The light on the road under it, and the road's plane there (0x3E29F8).
-            if (gadget_light_.size() != gadgets_.placements.size()) gadget_light_.assign(gadgets_.placements.size(), {});
             GadgetLight& l = gadget_light_[g];
-            if (!l.known || l.at.x != pos.x || l.at.y != pos.y || l.at.z != pos.z) {
-                l.known = true, l.at = pos;
+            const bool pos_changed = !l.known || l.at.x != pos.x || l.at.y != pos.y || l.at.z != pos.z;
+            const bool rot_changed = !l.known || (body != nullptr) != l.from_body || (body && body->rot != l.rot);
+            // The light on the road under it, and the road's plane there (0x3E29F8).
+            if (pos_changed) {
+                l.at = pos;
                 road_.light_at(pos.x, pos.z, pos.y + 1.0f, l.sun, l.sky);
                 float y;
                 int tri = -1;
@@ -1213,31 +1235,47 @@ void CourseScene::add_items(std::vector<render::DrawItem>& items, const render::
                     if (k.index == p.kind)
                         for (const course::Vec3& h : k.hull) low = std::min(low, h.y);
                 if (l.plane[0] * pos.x + l.plane[1] * (pos.y + low) + l.plane[2] * pos.z + l.plane[3] > 0.3f) l.plane = {0, 1, 0, -(pos.y + low)};
+                l.shadow_alpha = std::max(env_.shadow_factor(l.sun, l.sky), 0.0f);
+                if (env_.car_light_mask) l.light_scale = env_.light_scale(l.sun, l.sky);
             }
-            if (cone_shadows && size_t(p.kind) < gadget_shadow_nodes_.size()) {
-                // Its shadow: the kind's second model thrown onto the road's plane along the light (0x3E4968), as strong as the
-                // light there makes it (0x3983E0 -> 0x4A60E0).
-                const float nl = l.plane[0] * shadow_l.x + l.plane[1] * shadow_l.y + l.plane[2] * shadow_l.z;
-                if (nl < -0.05f) {
-                    // p - L (n . p + d) / (n . L)
-                    render::Mat4 flat;
-                    const float Lv[3] = {shadow_l.x, shadow_l.y, shadow_l.z};
-                    for (int i = 0; i < 3; ++i) {
-                        for (int j = 0; j < 3; ++j) flat.at(i, j) = (i == j ? 1.0f : 0.0f) - Lv[i] * l.plane[size_t(j)] / nl;
-                        flat.at(i, 3) = -Lv[i] * l.plane[3] / nl;
+            if (pos_changed || rot_changed) {
+                l.from_body = body != nullptr;
+                l.rot = body ? body->rot : Gadgets::rotation(p.angles);
+                l.place_mat = render::Mat4::identity();
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) l.place_mat.at(i, j) = l.rot[size_t(i * 3 + j)];
+                l.place_mat.at(0, 3) = pos.x, l.place_mat.at(1, 3) = pos.y, l.place_mat.at(2, 3) = pos.z;
+                l.has_shadow = false;
+                if (cone_shadows && size_t(p.kind) < gadget_shadow_nodes_.size()) {
+                    // Its shadow: the kind's second model thrown onto the road's plane along the light (0x3E4968), as strong as the
+                    // light there makes it (0x3983E0 -> 0x4A60E0).
+                    const float nl = l.plane[0] * shadow_l.x + l.plane[1] * shadow_l.y + l.plane[2] * shadow_l.z;
+                    if (nl < -0.05f) {
+                        // p - L (n . p + d) / (n . L)
+                        render::Mat4 flat;
+                        const float Lv[3] = {shadow_l.x, shadow_l.y, shadow_l.z};
+                        for (int i = 0; i < 3; ++i) {
+                            for (int j = 0; j < 3; ++j) flat.at(i, j) = (i == j ? 1.0f : 0.0f) - Lv[i] * l.plane[size_t(j)] / nl;
+                            flat.at(i, 3) = -Lv[i] * l.plane[3] / nl;
+                        }
+                        flat.at(1, 3) += 0.005f;
+                        l.shadow_mat = flat * l.place_mat;
+                        l.has_shadow = true;
                     }
-                    flat.at(1, 3) += 0.005f;
-                    render::DrawItem sh{gadget_model_.get(), flat * at, 0};
-                    sh.nodes = &gadget_shadow_nodes_[size_t(p.kind)];
-                    sh.alpha = std::max(env_.shadow_factor(l.sun, l.sky), 0.0f);
-                    items.push_back(sh);
                 }
+                l.known = true;
             }
-            render::DrawItem it{gadget_model_.get(), at, 0};
+            if (l.has_shadow) {
+                render::DrawItem sh{gadget_model_.get(), l.shadow_mat, 0};
+                sh.nodes = &gadget_shadow_nodes_[size_t(p.kind)];
+                sh.alpha = l.shadow_alpha;
+                items.push_back(sh);
+            }
+            render::DrawItem it{gadget_model_.get(), l.place_mat, 0};
             it.nodes = &gadget_nodes_[size_t(p.kind)];
             it.lights = lights;
             if (env_.car_light_mask)
-                for (int k = 0; k < 3; ++k) it.light_scale[k] = env_.light_scale(l.sun, l.sky)[size_t(k)];
+                for (int k = 0; k < 3; ++k) it.light_scale[k] = l.light_scale[size_t(k)];
             items.push_back(it);
         }
     }

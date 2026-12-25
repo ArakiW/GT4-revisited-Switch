@@ -378,10 +378,7 @@ void CarSound::send(Loop& loop, const Effect& e, float level, const Placement& a
     p.left = l, p.right = r;
     p.pitch = pitch;
     p.priority = level_priority(level);
-    if (loop.id && effects_->note_playing(loop.id))
-        effects_->set_note(loop.id, p);
-    else
-        loop.id = effects_->note_on(e.bank, e.program, p);
+    loop.id = effects_->note_hold(loop.id, e.bank, e.program, p);
 }
 
 void CarSound::play_once(const Effect& e, float strength, float gain, const Placement& at) {

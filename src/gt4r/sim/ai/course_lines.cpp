@@ -122,6 +122,15 @@ CourseLines::CourseLines(const course::AiData& data, const RoadGround& ground, c
                 q.dist = p.dist.host(), q.radius = p.radius.host(), q.slope = p.slope.host(), q.bank = p.bank.host(), q.heading = p.heading.host();
                 lines_[k].push_back(q);
             }
+        for (size_t k = 0; k < 8; ++k) {
+            bool mono = true;
+            for (size_t i = 1; i < lines_[k].size(); ++i)
+                if (F(lines_[k][i].dist) < F(lines_[k][i - 1].dist)) {
+                    mono = false;
+                    break;
+                }
+            monotonic_[k] = mono;
+        }
         return;
     }
     for (int k = 0; k < 8; ++k)
@@ -140,6 +149,15 @@ CourseLines::CourseLines(const course::AiData& data, const RoadGround& ground, c
         }
     // In the program's order (0x46A510).
     for (u8 k : tables.order) prepare(k);
+    for (size_t k = 0; k < 8; ++k) {
+        bool mono = true;
+        for (size_t i = 1; i < lines_[k].size(); ++i)
+            if (F(lines_[k][i].dist) < F(lines_[k][i - 1].dist)) {
+                mono = false;
+                break;
+            }
+        monotonic_[k] = mono;
+    }
 }
 
 bool CourseLines::empty() const {
@@ -424,7 +442,12 @@ int CourseLines::mode_at(int line, F s) const {
     const std::vector<LinePoint>& p = lines_[size_t(k)];
     const size_t n = p.size();
     size_t i = 0;
-    while (i < n && !(s < F(p[i].dist))) ++i;
+    if (monotonic_[size_t(k)]) {
+        const auto it = std::upper_bound(p.begin(), p.end(), s, [](F target, const LinePoint& pt) { return target < F(pt.dist); });
+        i = size_t(it - p.begin());
+    } else {
+        while (i < n && !(s < F(p[i].dist))) ++i;
+    }
     size_t at = (i + n - 1) % n;
     if (p[at].speed_adjust == -128) at = (at + n - 1) % n;
     return p[at].kind;

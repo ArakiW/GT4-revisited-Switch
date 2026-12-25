@@ -190,6 +190,13 @@ struct RaceWorld::Impl {
     int env_face = 0; // the cube's face to redraw next (the car's reflection map)
     int wet_frame = 0;         // the frames the road's reflection has been drawn in
     SDL_GPUTexture* wet_texture = nullptr; // the road's reflection picture (the one before, if it is not redrawn)
+    bool wet_sky_cached = false;           // true when wet_texture holds a reflection_sky_-only pass
+    const render::View3D* wet_sky_view = nullptr;
+    RVec wet_sky_fwd{}, wet_sky_up{};
+    float wet_sky_px = 0, wet_sky_py = 0;
+#ifdef __SWITCH__
+    mutable int pending_anim_steps = 0; // deferred course_->animate() steps coalesced across catch-up ticks
+#endif
     std::map<std::string, std::unique_ptr<race::CarVisual>> visuals_by_model;
     std::unique_ptr<audio::RaceSound> sound;
     // The afterfire's flames and their glow on the road (race/after_fire.mdl under the course's color and sizes), drawn as the
@@ -218,7 +225,7 @@ struct RaceWorld::Impl {
     render::DetailPlan detail; // automatic car detail, by car
     bool eyes = false;         // collect(): a headset's eyes
     std::vector<render::DrawItem> mirror_items;
-    std::vector<render::DrawItem> items, env_items, wet_items;
+    std::vector<render::DrawItem> items, env_items, wet_items, wet_frame_items;
     gt3r::race::SunGlare sun;
     gt3r::race::SunDisc sun_disc;
     gt3r::race::LampGlows lamps;
@@ -957,6 +964,10 @@ void RaceWorld::restart_world() {
     gadget_bodies_.reset(course_->gadgets(), course_->road());
     course_->restart_animations();
     impl_->weather_steps = 0, impl_->weather_heard = 0;
+    impl_->wet_sky_cached = false;
+#ifdef __SWITCH__
+    impl_->pending_anim_steps = 0;
+#endif
     for (auto& [key, visual] : impl_->visuals_by_model)
         if (visual) visual->restart_animation();
     for (size_t i = 0; i < impl_->motions.size() && i < car_visuals_.size(); ++i)
@@ -970,6 +981,9 @@ void RaceWorld::begin_animations(float countdown_seconds) {
     course_->restart_animations();
     course_->restart_colors(countdown_seconds);
     impl_->weather_steps = 0, impl_->weather_heard = 0;
+#ifdef __SWITCH__
+    impl_->pending_anim_steps = 0;
+#endif
     impl_->billboards.clut_animations().restart(countdown_seconds), impl_->wet.clut_animations().restart(countdown_seconds);
 }
 
@@ -979,10 +993,20 @@ void RaceWorld::animate_colors(float seconds) {
 }
 
 RaceWorld::Animations RaceWorld::animations() const {
+#ifdef __SWITCH__
+    if (impl_->pending_anim_steps > 0 && sim_) {
+        const int steps = std::min(impl_->pending_anim_steps, 4);
+        impl_->pending_anim_steps = 0;
+        course_->animate(setup_.rate.length() * float(steps), sim_->cars());
+    }
+#endif
     return {course_->animation_state(), impl_->billboards.clut_animations().state(), impl_->wet.clut_animations().state(), impl_->weather_steps};
 }
 
 void RaceWorld::set_animations(const Animations& a) {
+#ifdef __SWITCH__
+    impl_->pending_anim_steps = 0;
+#endif
     course_->set_animation_state(a.course);
     impl_->billboards.clut_animations().set_state(a.billboards), impl_->wet.clut_animations().set_state(a.wet);
     // (a jump of the weather's clock: no thunder for the strikes it passed)
@@ -1002,6 +1026,13 @@ void RaceWorld::pause_sound(bool paused) {
 }
 
 void RaceWorld::animate_on(int steps, std::span<const race::CarState> cars) {
+#ifdef __SWITCH__
+    if (impl_->pending_anim_steps > 0) {
+        const int pending = std::min(impl_->pending_anim_steps, 4);
+        impl_->pending_anim_steps = 0;
+        course_->animate(setup_.rate.length() * float(pending), cars);
+    }
+#endif
     for (int i = 0; i < steps; ++i) course_->animate(setup_.rate.length(), cars), animate_colors(setup_.rate.length());
     impl_->weather_steps += u32(std::max(steps, 0));
 }
@@ -1062,7 +1093,19 @@ void RaceWorld::step(std::span<const race::CarInput> inputs, bool hold, bool pla
         service_.push_back({false, net::ServiceEvent::Driver, u32(session_->gt4_record(0).aids.tcs_class) | u32(session_->gt4_record(0).drive.shift_factor) << 8});
     if (!hold) step_pit_scene();
     if (!hold) step_license_scene();
+#ifdef __SWITCH__
+    if (!playing_) {
+        // Defer cosmetic course_->animate() to collect() so Switch catch-up frames (2-4 physics steps)
+        // never pay duplicate spectator script ticks; colors & weather still advance every step.
+        animate_colors(setup_.rate.length());
+        ++impl_->weather_steps;
+        ++impl_->pending_anim_steps;
+    } else {
+        animate_on(1, sim_->cars());
+    }
+#else
     animate_on(1, sim_->cars()); // (through the hold too: 0x389B08's tick of the course has no word of it)
+#endif
     // The cones and boards the cars run into: each car's box (0x3E5108) at its center of mass, by its heading,
     // its body's extents (❓ the program reads them from its car record +0x48C .. +0x494, taken here as the
     // collision body's: P +0x00 .. +0x08, half the width).
@@ -2416,6 +2459,13 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
     const bool prof = gt4r_profile_enabled();
     m.pit_shown = int(focus);
     if (first_view && !(lens_ && lens_->same_frame)) {
+#ifdef __SWITCH__
+        if (m.pending_anim_steps > 0) {
+            const int steps = std::min(m.pending_anim_steps, 4);
+            m.pending_anim_steps = 0;
+            course_->animate(setup_.rate.length() * float(steps), cars);
+        }
+#endif
         course_->upload_animations(cars);
         const Uint64 tc0 = prof ? SDL_GetTicksNS() : 0;
         m.billboards.clut_animations().upload(), m.wet.clut_animations().upload();
@@ -2461,6 +2511,9 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
     // (Ours: the course's cut-outs, its fences, trees and crowds, by alpha-to-coverage where the view has MSAA: DrawItem::alpha_coverage.
     // Not the cars', whose alpha is their reflectivity.)
     for (size_t k = 0; k < s.wet_at; ++k) m.items[k].alpha_coverage = true;
+    // Reserve 3 null-model placeholder slots (clear/mask/composite) so draw_view fills them in place
+    // without mid-vector insert/erase shifting every car/shadow/particle DrawItem twice per frame.
+    if (s.wet) m.items.resize(s.wet_at + 3);
     const Uint64 t_cars0 = prof ? SDL_GetTicksNS() : 0;
     const size_t n = cars_hidden_ ? 0 : std::min(cars.size(), car_visuals_.size());
     bool skip_headlamp_pool = false;
@@ -2794,7 +2847,9 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
     const int hidden = scene.hidden;
     // The road's reflection: the mirrored scenery and its sky drawn into a small picture, which
     // goes on the road (where the road's mask lets it) after the scenery and before the cars.
+    constexpr size_t kMaxWetFrameItems = 3;
     size_t wet_items = 0;
+    bool wet_inserted = false;
     const Uint64 t_w0 = SDL_GetTicksNS();
     if (scene.wet && m.wet.mask_visible(pose.view, proj, pose.eye)) {
         // The picture every frame, or every other one: the reflection is a blurred mirror, so a frame old is the same to
@@ -2832,27 +2887,58 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
                 }
                 m.streaks.add_items(m.wet_items, pose.view, m.streak_cars);
             }
-            if (lens_ && (lens_->gloss_u != 0 || lens_->gloss_v != 0)) gloss_reflection(m.wet_items, sky_end, car_mirrors, pose.eye);
-            // (GT4's at full strength: the composite's color weighs it, Env0 +0xC10..+0xC1C. Prologue's at the engine's composite.)
-            if (!m.wet.gt4())
-                for (render::DrawItem& it : m.wet_items) it.tint = course_->reflection_gain();
-            race::light_at_picture_scale(m.wet_items, 0, course_->color_scale());
-            render::DrawOptions wo = draw_options(*course_, far, !app_.db()->prologue());
-            race::draw_below_picture_scale(wo, course_->color_scale());
-            const bool prof = gt4r_profile_enabled();
-            const Uint64 t_wi = prof ? SDL_GetTicksNS() : 0;
-            if (prof) gt4r_frame_work.wet_items += double(t_wi - t_w0) / 1e6;
-            view3d.begin_batch();
-            wet_t = m.wet.render(view3d, pose.view, proj, pose.eye, m.wet_items, wo);
-            if (prof) gt4r_frame_work.wet_render += double(SDL_GetTicksNS() - t_wi) / 1e6;
-            if (wet_t) m.wet_texture = wet_t;
+            // Dry-track optimization: when only reflection_sky_ is visible (no mirrored scenery nodes,
+            // cars, or streaks), the 64x64 blurred sky sheen depends only on view orientation & FOV;
+            // reuse the cached texture while camera rotation is < 1 deg.
+            bool sky_only = !lens_;
+            for (size_t k = sky_end; k < m.wet_items.size() && sky_only; ++k) {
+                if (!m.wet_items[k].nodes || !m.wet_items[k].nodes->empty()) sky_only = false;
+            }
+            const RVec cam_fwd{-pose.view.at(2, 0), -pose.view.at(2, 1), -pose.view.at(2, 2)};
+            const RVec cam_up{pose.view.at(1, 0), pose.view.at(1, 1), pose.view.at(1, 2)};
+            const bool reuse_sky =
+                sky_only && m.wet_texture && m.wet_sky_cached && m.wet_sky_view == &view3d &&
+                render::dot(cam_fwd, m.wet_sky_fwd) > 0.99985f && render::dot(cam_up, m.wet_sky_up) > 0.99985f &&
+                std::fabs(proj.at(0, 0) - m.wet_sky_px) < 1e-3f && std::fabs(proj.at(1, 1) - m.wet_sky_py) < 1e-3f;
+            if (!reuse_sky) {
+                if (lens_ && (lens_->gloss_u != 0 || lens_->gloss_v != 0)) gloss_reflection(m.wet_items, sky_end, car_mirrors, pose.eye);
+                // (GT4's at full strength: the composite's color weighs it, Env0 +0xC10..+0xC1C. Prologue's at the engine's composite.)
+                if (!m.wet.gt4())
+                    for (render::DrawItem& it : m.wet_items) it.tint = course_->reflection_gain();
+                race::light_at_picture_scale(m.wet_items, 0, course_->color_scale());
+                render::DrawOptions wo = draw_options(*course_, far, !app_.db()->prologue());
+                race::draw_below_picture_scale(wo, course_->color_scale());
+                const bool prof = gt4r_profile_enabled();
+                const Uint64 t_wi = prof ? SDL_GetTicksNS() : 0;
+                if (prof) gt4r_frame_work.wet_items += double(t_wi - t_w0) / 1e6;
+                view3d.begin_batch();
+                wet_t = m.wet.render(view3d, pose.view, proj, pose.eye, m.wet_items, wo);
+                if (prof) gt4r_frame_work.wet_render += double(SDL_GetTicksNS() - t_wi) / 1e6;
+                if (wet_t) {
+                    m.wet_texture = wet_t;
+                    m.wet_sky_cached = sky_only;
+                    m.wet_sky_view = &view3d;
+                    m.wet_sky_fwd = cam_fwd;
+                    m.wet_sky_up = cam_up;
+                    m.wet_sky_px = proj.at(0, 0);
+                    m.wet_sky_py = proj.at(1, 1);
+                } else {
+                    m.wet_sky_cached = false;
+                }
+            }
         }
         if (wet_t) {
-            std::vector<render::DrawItem> frame;
-            m.wet.add_frame_items(frame, pose.view, frustum, wet_t, pose.near);
-            race::scenery_multiply(frame, 0, frame.size(), course_->scenery_fix());
-            m.items.insert(m.items.begin() + std::ptrdiff_t(scene.wet_at), frame.begin(), frame.end());
-            wet_items = frame.size();
+            m.wet_frame_items.clear();
+            m.wet.add_frame_items(m.wet_frame_items, pose.view, frustum, wet_t, pose.near);
+            race::scenery_multiply(m.wet_frame_items, 0, m.wet_frame_items.size(), course_->scenery_fix());
+            wet_items = m.wet_frame_items.size();
+            if (wet_items <= kMaxWetFrameItems && scene.wet_at + kMaxWetFrameItems <= m.items.size()) {
+                for (size_t k = 0; k < wet_items; ++k) m.items[scene.wet_at + k] = m.wet_frame_items[k];
+                for (size_t k = wet_items; k < kMaxWetFrameItems; ++k) m.items[scene.wet_at + k] = {};
+            } else {
+                m.items.insert(m.items.begin() + std::ptrdiff_t(scene.wet_at), m.wet_frame_items.begin(), m.wet_frame_items.end());
+                wet_inserted = true;
+            }
         }
     }
     gt4r_frame_work.wet += double(SDL_GetTicksNS() - t_w0) / 1e6;
@@ -2927,7 +3013,24 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
     // Each view's own history: its grid shifted each frame, each light's occlusion the mean over the cycle.
     gt3r::race::OcclusionHistory& hist = m.occlusion[&view3d];
     hist.begin(pose.eye, pose.view);
-    m.sun.add(m.overlay, rect, pose.view, frustum, m.sun.params().visibility(pose.eye, pose.fovy(), hits, &hist));
+    {
+        // Reject sun behind camera or outside view rect before running 16-32 BVH occlusion rays.
+        const gt3r::race::SunParams& sp = m.sun.params();
+        bool sun_on_screen = false;
+        if (sp.enabled && sp.glare_size > 0.0f) {
+            const RVec d = sp.direction();
+            const float cx = pose.view.at(0, 0) * d.x + pose.view.at(0, 1) * d.y + pose.view.at(0, 2) * d.z;
+            const float cy = pose.view.at(1, 0) * d.x + pose.view.at(1, 1) * d.y + pose.view.at(1, 2) * d.z;
+            const float cz = pose.view.at(2, 0) * d.x + pose.view.at(2, 1) * d.y + pose.view.at(2, 2) * d.z;
+            if (cz < -1e-3f) {
+                const float px = frustum.screen_x(cx, -cz, rect.x, rect.w);
+                const float py = frustum.screen_y(cy, -cz, rect.y, rect.h);
+                const float half = sp.glare_size * frustum.per_metre(1.0f, rect.h);
+                sun_on_screen = !(px + half < rect.x || px - half > rect.x + rect.w || py + half < rect.y || py - half > rect.y + rect.h);
+            }
+        }
+        if (sun_on_screen) m.sun.add(m.overlay, rect, pose.view, frustum, sp.visibility(pose.eye, pose.fovy(), hits, &hist));
+    }
     m.lamps.add(m.overlay, rect, pose.view, pose.eye, frustum, blocked, &proj, &hist, hdr_forward);
     if (!hdr_forward) {
         if (gt3r::race::CarLampGlows& glows = m.car_lamps.active() ? m.car_lamps : m.car_lamps_lit; glows.active()) {
@@ -3083,7 +3186,12 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
         gt4r_frame_work.gles_passes += gp.passes;
     }
 #endif
-    if (wet_items) m.items.erase(m.items.begin() + std::ptrdiff_t(scene.wet_at), m.items.begin() + std::ptrdiff_t(scene.wet_at + wet_items));
+    if (wet_items) {
+        if (wet_inserted)
+            m.items.erase(m.items.begin() + std::ptrdiff_t(scene.wet_at), m.items.begin() + std::ptrdiff_t(scene.wet_at + wet_items));
+        else
+            for (size_t k = 0; k < wet_items; ++k) m.items[scene.wet_at + k] = {};
+    }
 }
 
 int RaceWorld::accumulated() const {

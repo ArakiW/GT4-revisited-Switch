@@ -129,6 +129,8 @@ public:
     void update(std::span<const CarSoundState> cars, const SoundListener& camera, int target);
     void update(const sim::Session& session, const SoundListener& camera, int target);
     void update(std::span<const race::CarState> cars, const SoundListener& camera, int target);
+    // Defer audio synthesis/mutex work on non-final catch-up substeps (keeps replay recording and contact peaks intact).
+    void set_defer_audio(bool defer) { defer_audio_ = defer; }
 
     // --- events ---
     // Every step of the count with the steps left to the start: a beep at 180, 120 and 60; the
@@ -258,9 +260,14 @@ private:
     std::vector<int> contact_kind_;
     CourseSound course_;
     std::shared_ptr<const course::Runway> road_;
-    std::unique_ptr<sim::RoadGround> ground_;
     Held ambience_[CourseSound::kChannels], tunnel_[4], heri_, refueling_;
     std::vector<SoundListener> more_cameras_;
+    std::vector<std::pair<int, float>> places_scratch_;
+    std::vector<float> distances_scratch_;
+    std::vector<CourseSound::Listener> listeners_scratch_;
+    std::vector<CarSoundState> states_scratch_;
+    bool defer_audio_ = false;
+    int last_reverb_depth_ = -1;
     bool helicopter_ = false, refueling_on_ = false, paused_ = false, music_held_ = false, music_muted_ = false, racing_ = false, started_ = false;
     float fade_ = 0, fade_target_ = 1, fade_step_ = 1.0f / 18.0f;
     RaceSong song_;       // the racing song last started

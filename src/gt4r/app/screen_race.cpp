@@ -5928,13 +5928,25 @@ public:
         const double paced = pacer_.step(dt);
         clock_ += paced;
         const float length = race_->step_length(); // (a recording of Europe's own: 50 steps a second)
-        int due = online_ ? online_->steps(paced) : std::min(4, int(clock_ / length));
-        if (due > 0 && !online_) clock_ = due == 4 ? 0 : clock_ - due * double(length);
+#ifdef __SWITCH__
+        const bool fast_replay = race_->viewing() || (monitor_ && race_->watched() && !race_->replaying()) || scrub_speed_applies();
+        const int max_due = fast_replay ? 4 : 2;
+#else
+        constexpr int max_due = 4;
+#endif
+        int due = online_ ? online_->steps(paced) : std::min(max_due, int(clock_ / length));
+        if (due > 0 && !online_) {
+            clock_ = due == max_due ? 0 : clock_ - due * double(length);
+#ifdef __SWITCH__
+            if (!fast_replay && clock_ > double(length) * 1.25) clock_ = double(length);
+#endif
+        }
         // (A video of an online race: one step a frame, the frames held to the clock by the recording; video_recorder.h.)
         // (A replay's video export: a step whenever the last one's renders are drawn, a few a frame at most, as fast as the
         // frames draw; each step's sound captured after it.)
         const bool filmed = (online_ && app.recording() && online_->phase() == net::NetRace::Phase::Racing) || export_ || benchmark_ != nullptr;
         if (filmed) due = benchmark_ ? 1 : !export_ ? 1 : export_->want_step() ? 1 : 0;
+        audio::RaceSound* const sound = race_->world().sound();
         for (int n = 0; n < due; ++n) {
             // (the Race Monitor up: its speed's steps a frame, RaceBase::vf74 0x389A48 with vf30's scale from 0x3D8B00)
             int steps = race_->viewing() ? race_->view().speed() : monitor_ && race_->watched() && !race_->replaying() ? monitor_speed_ : 1;
@@ -5944,7 +5956,15 @@ public:
                 steps = int(scrub_steps_);
                 scrub_steps_ -= steps;
             }
-            for (int k = steps; k-- > 0;) race_->step(player_input_, setup_.auto_drive || spectator_ || (setup_.auto_after > 0 && race_->run_steps() >= size_t(setup_.auto_after)));
+#ifdef __SWITCH__
+            const bool defer_outer = sound && !filmed && !online_ && !race_->replaying() && (n + 1 < due);
+#else
+            const bool defer_outer = false;
+#endif
+            for (int k = steps; k-- > 0;) {
+                if (sound) sound->set_defer_audio(defer_outer || (k > 0 && !filmed && !online_ && !race_->replaying()));
+                race_->step(player_input_, setup_.auto_drive || spectator_ || (setup_.auto_after > 0 && race_->run_steps() >= size_t(setup_.auto_after)));
+            }
             if (benchmark_) benchmark_->note_sim_ticks(steps);
             if (setup_.section) race_->note_section_step();
             if (const sim::Session* session = race_->world().session(); session && playing()) feedback_.step(input::car_feel(*session, 0), length);
@@ -5953,6 +5973,7 @@ public:
                 if (n + 1 == due && due < 8 && export_->want_step()) ++due; // (a step with no renders: the next at once)
             }
         }
+        if (sound) sound->set_defer_audio(false);
         if (playing()) feedback_.frame(app.input(), 0, input::FeedbackOptions::from(controllers_.port[0], wheel_.wheel), dt);
         else feedback_.stop(app.input(), 0);
         float blend = filmed ? 1.0f : online_ ? online_->alpha() : float(clock_ / length);

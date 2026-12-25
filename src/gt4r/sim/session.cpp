@@ -50,6 +50,8 @@ class SimPool {
 public:
     SimPool() {
         for (int w = 0; w < 2; ++w) {
+            gen_[w].store(0, std::memory_order_relaxed);
+            sleeping_[w].store(false, std::memory_order_relaxed);
             workers_[w] = std::thread([this, w] { worker_loop(w); });
         }
     }
@@ -57,26 +59,42 @@ public:
         stop_.store(true, std::memory_order_release);
         {
             std::lock_guard lk(mu_);
-            gen_.fetch_add(1, std::memory_order_release);
+            gen_[0].fetch_add(1, std::memory_order_release);
+            gen_[1].fetch_add(1, std::memory_order_release);
         }
         cv_.notify_all();
         for (std::thread& t : workers_)
             if (t.joinable()) t.join();
     }
     void run(size_t n, const std::function<void(size_t, size_t)>& fn) {
-        if (n < 4) {
+        if (n < 2) {
             fn(0, n);
+            return;
+        }
+        fn_ = &fn;
+        if (n == 2) {
+            // 2-car rally races: Core 0 runs car 0, Core 1 runs car 1, leaving Core 2 untouched for audio & I/O.
+            ranges_[0] = {1, 2};
+            pending_.store(1, std::memory_order_release);
+            gen_[0].fetch_add(1, std::memory_order_seq_cst);
+            if (sleeping_[0].load(std::memory_order_seq_cst)) {
+                std::lock_guard lk(mu_);
+                cv_.notify_all();
+            }
+            fn(0, 1);
+            while (pending_.load(std::memory_order_acquire) > 0) {
+                __asm__ volatile("yield" ::: "memory");
+            }
             return;
         }
         const size_t c1 = (n + 2) / 3;
         const size_t c2 = (2 * n + 2) / 3;
-        fn_ = &fn;
         ranges_[0] = {c1, c2};
         ranges_[1] = {c2, n};
         pending_.store(2, std::memory_order_release);
-        const u64 next = gen_.load(std::memory_order_relaxed) + 1;
-        gen_.store(next, std::memory_order_seq_cst);
-        if (sleeping_.load(std::memory_order_seq_cst) > 0) {
+        gen_[0].fetch_add(1, std::memory_order_seq_cst);
+        gen_[1].fetch_add(1, std::memory_order_seq_cst);
+        if (sleeping_[0].load(std::memory_order_seq_cst) || sleeping_[1].load(std::memory_order_seq_cst)) {
             std::lock_guard lk(mu_);
             cv_.notify_all();
         }
@@ -95,20 +113,20 @@ private:
         }
         u64 seen = 0;
         for (;;) {
-            u64 g = gen_.load(std::memory_order_acquire);
+            u64 g = gen_[id].load(std::memory_order_acquire);
             if (g == seen) {
-                for (int spin = 0; spin < 2000; ++spin) {
-                    g = gen_.load(std::memory_order_acquire);
+                for (int spin = 0; spin < 250; ++spin) {
+                    g = gen_[id].load(std::memory_order_acquire);
                     if (g != seen || stop_.load(std::memory_order_acquire)) break;
                     __asm__ volatile("yield" ::: "memory");
                 }
             }
             if (g == seen && !stop_.load(std::memory_order_acquire)) {
                 std::unique_lock lk(mu_);
-                sleeping_.fetch_add(1, std::memory_order_seq_cst);
-                cv_.wait(lk, [this, seen] { return stop_.load(std::memory_order_acquire) || gen_.load(std::memory_order_seq_cst) != seen; });
-                sleeping_.fetch_sub(1, std::memory_order_acq_rel);
-                g = gen_.load(std::memory_order_acquire);
+                sleeping_[id].store(true, std::memory_order_seq_cst);
+                cv_.wait(lk, [this, id, seen] { return stop_.load(std::memory_order_acquire) || gen_[id].load(std::memory_order_seq_cst) != seen; });
+                sleeping_[id].store(false, std::memory_order_release);
+                g = gen_[id].load(std::memory_order_acquire);
             }
             if (stop_.load(std::memory_order_acquire)) return;
             seen = g;
@@ -123,9 +141,9 @@ private:
     std::thread workers_[2];
     const std::function<void(size_t, size_t)>* fn_ = nullptr;
     std::pair<size_t, size_t> ranges_[2]{};
-    std::atomic<u64> gen_{0};
+    std::atomic<u64> gen_[2]{};
     std::atomic<int> pending_{0};
-    std::atomic<int> sleeping_{0};
+    std::atomic<bool> sleeping_[2]{};
     std::atomic<bool> stop_{false};
 };
 
@@ -982,7 +1000,7 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
         }
     };
 #ifdef __SWITCH__
-    if (gt4_rules_ && !prologue_ && cars_.size() >= 4) sim_pool().run(cars_.size(), run_prep);
+    if (gt4_rules_ && !prologue_ && cars_.size() >= 2) sim_pool().run(cars_.size(), run_prep);
     else run_prep(0, cars_.size());
 #else
     run_prep(0, cars_.size());
@@ -1137,7 +1155,7 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
         }
     };
 #ifdef __SWITCH__
-    if (gt4_rules_ && !prologue_ && cars_.size() >= 4) sim_pool().run(cars_.size(), run_dynamics);
+    if (gt4_rules_ && !prologue_ && cars_.size() >= 2) sim_pool().run(cars_.size(), run_dynamics);
     else run_dynamics(0, cars_.size());
 #else
     run_dynamics(0, cars_.size());
@@ -1163,7 +1181,7 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
         for (size_t i = 0; i < cars_.size(); ++i) prologue::part_step(cars_[i], prologue_cars_[i], prologue_feel_[i]); // phase 15 (0x3B1C58)
     }
 #ifdef __SWITCH__
-    if (gt4_rules_ && !prologue_ && cars_.size() >= 4) {
+    if (gt4_rules_ && !prologue_ && cars_.size() >= 2) {
         scratch_per_emits_.resize(cars_.size());
         for (auto& pe : scratch_per_emits_) pe.clear();
         auto& per_emits = scratch_per_emits_;
