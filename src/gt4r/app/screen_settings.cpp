@@ -20,6 +20,7 @@
 #include "gt4r/app/texture_dump.h"
 #include "gt4r/input/player_controls.h"
 #include "gt4r/settings/mod_files.h"
+#include "disc/disc.h"
 #include "formats/pcsx2_textures.h"
 #include "race/custom_cameras.h"
 
@@ -33,6 +34,7 @@
 #include "platform/music_folder.h"
 #include "platform/render_scale.h"
 #include "platform/user_files.h"
+#include "render/mod_shaders.h"
 #include "vfs/mod_archive.h"
 
 #include <algorithm>
@@ -267,7 +269,10 @@ private:
         case kControls: return controls(app);
         case kViews: return views(app);
         case kDisc: return disc(app);
-        default: return mod_.empty() ? mods(app) : mod(app);
+        default:
+            // Both the list and a mod's details show counts, including for disabled mods after a rescan.
+            if (app.vfs()) app.vfs()->list_textures();
+            return mod_.empty() ? mods(app) : mod(app);
         }
     }
 
@@ -320,13 +325,19 @@ private:
                      {tr("Lowest input delay", "关闭（最低延迟）", "關閉（最低延遲）", "オフ（低遅延）"), tr("No tearing", "开启（防撕裂）", "開啟（防撕裂）", "オン（ティアリング防止）")},
                      v.vsync, [set](size_t i) { set([&](auto& n) { n.vsync = i == 1; }); });
         {
-            const double hz = app.refresh_rate(), rate = settings::limited_rate(hz, true);
-            const std::string all = hz > 0 ? std::string(tr("The display's, ", "跟随屏幕 (", "跟隨螢幕 (", "ディスプレイ同期 (")) + std::to_string(int(std::lround(hz))) + " fps" + (ui_lang() == UiLang::En ? "" : ")")
-                                           : std::string(tr("The display's", "跟随屏幕", "跟隨螢幕", "ディスプレイ同期"));
+            const double hz = app.frame_rate_setting_hz(), rate = settings::limited_rate(hz, true);
+            const std::string all = hz > 0 ? std::string(tr("Match display (", "跟随屏幕 (", "跟隨螢幕 (", "ディスプレイ同期 (")) + std::to_string(int(std::lround(hz))) + " fps)"
+                                           : std::string(tr("Match display", "跟随屏幕", "跟隨螢幕", "ディスプレイ同期"));
             const std::string less = rate > 0 ? std::to_string(int(std::lround(rate))) + " fps" : hz > 0 ? all : "60 fps";
             PageRow& r = rows_.choice(tr("Frame rate", "帧率上限", "幀率上限", "フレームレート"), {all, less}, v.limit_60fps, [set](size_t i) { set([&](auto& n) { n.limit_60fps = i == 1; }); });
             if (hz > 0 && rate <= 0) r.enabled = false, r.value = all;
         }
+#if defined(SDL_PLATFORM_ANDROID) && !GT3R_XR
+        // ([video] thermal: the frame rate stepped down as the device warms and back up as it cools; app/app_thermal.cpp)
+        rows_.choice(tr("Thermal control", "温控降频", "溫控降頻", "サーマル制御"),
+                     {tr("Automatic", "自动", "自動", "自動"), tr("Off", "关闭", "關閉", "オフ")}, !v.thermal,
+                     [set](size_t i) { set([&](auto& n) { n.thermal = i == 0; }); });
+#endif
         rows_.choice(tr("Frame rate counter", "帧率显示 (FPS)", "幀率顯示 (FPS)", "FPSカウンター"),
                      {tr("Hidden", "隐藏", "隱藏", "非表示"), tr("Shown", "显示", "顯示", "表示")}, v.show_fps, [set](size_t i) { set([&](auto& n) { n.show_fps = i == 1; }); });
         rows_.slider(tr("Gamma", "伽马亮度", "伽瑪亮度", "ガンマ"), v.gamma, gt3r::render::kGammaMin, gt3r::render::kGammaMax, gt3r::render::kGammaStep,
@@ -392,11 +403,13 @@ private:
         const std::vector<settings::Resolution> sizes = settings::resolutions(automatic, v.dynamic_resolution ? std::max(automatic, gt3r::platform::dynamic_ceiling(pw, ph)) : automatic,
                                                                               gt3r::platform::supersample_limit(float(pw), float(ph)));
         names.clear();
+        const auto [picture_w, picture_h] = settings::race_picture_pixels(v.aspect, pw, ph); // (a split screen's views share it)
         for (const settings::Resolution& r : sizes) {
-            if (!r.scale && r.name.rfind("Automatic (", 0) == 0 && r.name.size() > 12 && r.name.back() == ')')
+            const std::string label = settings::resolution_name(r, picture_w, picture_h); // (its pixels beside the percent)
+            if (!r.scale && label.rfind("Automatic (", 0) == 0 && label.size() > 12 && label.back() == ')')
                 names.push_back(std::string(tr("Automatic (", "自动（", "自動（", "自動（")) +
-                                r.name.substr(11, r.name.size() - 12) + tr(")", "）", "）", "）"));
-            else names.push_back(r.name);
+                                label.substr(11, label.size() - 12) + tr(")", "）", "）", "）"));
+            else names.push_back(label);
         }
         rows_.choice(tr("3D resolution", "3D 渲染分辨率", "3D 渲染解析度", "3D解像度"), names, settings::resolution_index(sizes, v.render_scale), [set, sizes](size_t i) { set([&](auto& n) { n.render_scale = sizes[i].scale; }); }).enabled = app.gpu() != nullptr;
         std::string lowered = tr("Lowered when the GPU is too slow", "开启（稳锁 60 FPS）", "開啟（穩鎖 60 FPS）", "オン（60fps維持）");
@@ -1080,7 +1093,7 @@ private:
         const std::string current = app.disc() ? app.config().get("game", "disc").value_or("") : "";
         if (app.disc()) {
             const DiscInfo& d = app.disc()->info();
-            rows_.info(tr("Disc", "当前光盘", "目前光碟", "現在のディスク"), d.description + (d.serial.empty() ? std::string() : ", " + d.key + " v" + d.version));
+            rows_.info(tr("Disc", "当前光盘", "目前光碟", "現在のディスク"), d.description + (d.serial.empty() ? std::string() : ", " + gt3r::short_serial(d.serial) + " v" + d.version));
             rows_.info(tr("Its files", "光盘校验", "光碟校驗", "ファイル検証"),
                        d.verified ? tr("a tested release's own", "已验证官方原版", "已驗證官方原版", "検証済みオリジナル")
                        : d.modified ? tr("a modified copy of a tested release", "修改版光盘镜像", "修改版光碟映像", "改変コピー")
@@ -1090,6 +1103,11 @@ private:
                 PageRow& r = rows_.info(tr("The image", "镜像完整性", "映像完整性", "イメージ状態"), tr("not complete", "不完整", "不完整", "不完全"));
                 r.bad = true;
                 for (const std::string& line : Ui::wrap(d.problem, 560)) rows_.info(line, "");
+            }
+            if (d.mod == DiscMod::SpecII) {
+                rows_.info("Spec II was created by TheAdmiester and the Spec II Mod contributors.", "");
+                rows_.info("Spec II in GT4 Revisited is an independent implementation of the game, not an emulator.", "");
+                rows_.info("Please report bugs to matt-pulsipher/GT4-Revisited on GitHub.", "");
             }
         }
 #if defined(SDL_PLATFORM_SWITCH)
@@ -1162,6 +1180,18 @@ private:
                 a->save_config();
             });
         }
+        // The liveries other players' cars wear (online_liveries.cpp): downloaded, asked about first, or their cars in the livery's paint.
+        {
+            const std::string v = online_livery_setting(app.config());
+            rows_.choice(tr("Other players' liveries", "其他玩家涂装", "其他玩家塗裝", "他プレイヤーのリバリー"),
+                         {tr("Download", "自动下载", "自動下載", "ダウンロード"),
+                          tr("Ask first", "下载前询问", "下載前詢問", "毎回確認"),
+                          tr("Off", "关闭", "關閉", "オフ")},
+                         v == "show" ? 0 : v == "off" ? 2 : 1, [a](size_t i) {
+                             a->config().set("online", "liveries", i == 0 ? "show" : i == 2 ? "off" : "ask");
+                             a->save_config();
+                         });
+        }
         updates_rows(app);
         rows_.heading(tr("This app", "程序设置", "程式設定", "このアプリ"));
         rows_.choice(tr("Starts in", "开机默认进入", "開機預設進入", "起動時の画面"),
@@ -1221,10 +1251,12 @@ private:
                    up.min_online().known() ? "v" + up.min_online().number() + "+" : std::string(tr("any version", "任意版本", "任意版本", "任意")));
         const gt3r::net::UpdateLinks links = up.links();
         const bool due = up.prompt() != gt3r::net::UpdatePrompt::None;
-        if (!launcher)
-            rows_.action(tr("Download update", "下载更新", "下載更新", "更新をダウンロード"),
-                         due ? "v" + up.latest().number() : up.known() ? std::string(tr("up to date", "已是最新", "已是最新", "最新です")) : std::string(tr("no release known", "暂无更新信息", "暫無更新資訊", "情報なし")),
+        if (!launcher) {
+            const std::string version = due ? "v" + gt3r::net::prompt_version(up.latest(), up.min_online()).number()
+                                            : up.latest().known() ? std::string(tr("up to date", "已是最新", "已是最新", "最新です")) : std::string(tr("no release known", "暂无更新信息", "暫無更新資訊", "情報なし"));
+            rows_.action(tr("Download update", "下载更新", "下載更新", "更新をダウンロード"), version,
                          tr("open the update", "打开更新", "開啟更新", "開く"), [] { updates().open_dialog(); }).enabled = due;
+        }
         rows_.action(tr("Release notes", "更新日志", "更新日誌", "リリースノート"),
                      links.notes.empty() ? std::string(tr("not known yet", "暂无", "暫無", "未取得")) : links.notes,
                      tr("open the page", "打开页面", "開啟頁面", "ページを開く"), [] { updates().open_notes(); }).enabled = !links.notes.empty();
@@ -1330,9 +1362,14 @@ private:
         std::string out;
         const auto add = [&out](const std::string& s) { out += (out.empty() ? "" : ", ") + s; };
         if (!m.files.empty()) add(tr_count(m.files.size(), "file", "files", "个文件", "個檔案", "ファイル"));
-        if (!m.makers.empty()) add(tr_count(m.makers.size(), "maker", "makers", "个厂商", "個廠商", "メーカー"));
+        if (!m.makers.empty()) add(tr_count(m.makers.size(), "manufacturer", "manufacturers", "个厂商", "個廠商", "メーカー"));
         if (!m.cars.empty()) add(tr_count(m.cars.size(), "car", "cars", "辆车", "輛車", "車種"));
+        if (!m.courses.empty()) add(tr_count(m.courses.size(), "course", "courses", "条赛道", "條賽道", "コース"));
+        if (!m.events.empty()) add(tr_count(m.events.size(), "event", "events", "个赛事", "個賽事", "イベント"));
+        if (!m.liveries.empty()) add(tr_count(m.liveries.size(), "livery", "liveries", "套涂装", "套塗裝", "リバリー"));
+        if (!m.wheels.empty()) add(tr_count(m.wheels.size(), "wheel", "wheels", "款轮毂", "款輪圈", "ホイール"));
         if (m.texture_count() != 0) add(tr_count(m.texture_count(), "texture", "textures", "张贴图", "張貼圖", "テクスチャ"));
+        if (!m.shaders.empty()) add(tr_count(m.shaders.size(), "shader pass", "shader passes", "个着色器", "個著色器", "シェーダー"));
         return out.empty() ? std::string(tr("nothing this game reads", "无可用内容", "無可用內容", "対象データなし")) : out;
     }
 
@@ -1452,10 +1489,21 @@ private:
         rows_.info(tr("Holds", "包含内容", "包含內容", "内容"), contents(*m));
         if (!m->author.empty()) rows_.info(tr("By", "作者", "作者", "作者"), m->author);
         for (const std::string& line : Ui::wrap(m->description, 560)) rows_.info(line, "");
+        mod_shader_errors(app, *m);
         mod_makers(app, *m);
         mod_cars(app, *m);
         mod_events(app, *m);
-        if (!m->liveries.empty()) rows_.info(tr("Liveries of mods are not read by this game yet", "当前版本暂不支持 Mod 涂装", "目前版本暫不支援 Mod 塗裝", "Modリバリーは未対応です"), "");
+    }
+    // A mod's shader passes that are not drawn (the engine's render/mod_shaders.h), each with the first of the compiler's
+    // messages (all of them in the log).
+    void mod_shader_errors(App& app, const gt3r::ModInfo& m) {
+        gt3r::render::ModShaders* shaders = app.gpu() ? app.gpu()->mod_shaders() : nullptr;
+        if (!shaders || !m.active()) return;
+        for (const gt3r::render::ModShaders::Error& e : shaders->errors()) {
+            if (std::find(m.shaders.begin(), m.shaders.end(), e.path) == m.shaders.end()) continue;
+            const size_t slash = e.path.find_last_of("/\\");
+            rows_.info((slash == std::string::npos ? e.path : e.path.substr(slash + 1)) + " is not drawn", e.message.substr(0, e.message.find('\n')));
+        }
     }
     // A mod's events (formats/db/mod_events.h): each one's title and hall, or why it is not in the game, and what of its file
     // this game does otherwise or leaves out.

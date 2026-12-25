@@ -61,16 +61,30 @@ public:
         if (runs_.empty()) return;
         const int prev = sel_;
         sel_ = std::clamp(sel_ + m.vertical(), 0, int(runs_.size()) - 1);
-        if (sel_ != prev) confirm_delete_ = false, error_.clear();
+        if (sel_ != prev) confirm_delete_ = false, action_ = 0, error_.clear();
 
         if (m.horizontal() != 0 && !confirm_delete_) action_ = action_ == 0 ? 1 : 0;
 
         bool activate = m.pressed(PadButton::Cross);
         for (const RowPointer::Hit& h : mouse_.read(app)) {
-            if (h.row >= 0 && h.row < int(runs_.size())) {
-                if (sel_ != h.row) confirm_delete_ = false, error_.clear();
+            if (h.list == 1) {
+                if (!h.click) continue;
+                if (confirm_delete_ && h.row != 1) {
+                    confirm_delete_ = false;
+                    action_ = 0;
+                    return;
+                }
+                action_ = h.row;
+                activate = true;
+            } else if (h.row >= 0 && h.row < int(runs_.size())) {
+                if (sel_ != h.row) confirm_delete_ = false, action_ = 0, error_.clear();
                 sel_ = h.row;
-                if (h.click) activate = true;
+                if (h.click) {
+                    // A tap on a race never confirms deletion.
+                    activate = !confirm_delete_;
+                    confirm_delete_ = false;
+                    action_ = 0;
+                }
             }
         }
         if (!activate) return;
@@ -82,16 +96,21 @@ public:
                 return;
             }
             confirm_delete_ = false;
-            suspend_saves_of(app).remove_run(run_id);
+            suspend_saves_of(app).remove_run(run_id, run.older_format() ? rs::RunList::IncludeOlder : rs::RunList::Current);
             error_.clear();
             refresh(app, true);
             return;
         }
-        resume_selected(app, run);
+        if (run.older_format()) app.pop();
+        else resume_selected(app, run);
     }
 
     void render(App& app, Ui& ui) override {
-        page_header(app, ui, tr("RESUME RACE", "继续挂起比赛", "繼續暫停比賽", "中断レースを再開"), GT4R_VERSION);
+        page_header(app, ui,
+                    !runs_.empty() && runs_.front().older_format()
+                        ? tr("SUSPENDED RACE", "旧版挂起比赛", "舊版暫停比賽", "中断レース")
+                        : tr("RESUME RACE", "继续挂起比赛", "繼續暫停比賽", "中断レースを再開"),
+                    GT4R_VERSION);
         mouse_.begin();
         if (runs_.empty()) {
             ui.text_center(140, tr("No suspended races.", "当前没有挂起保存的比赛。", "目前沒有中斷儲存的比賽。", "中断保存されたレースはありません。"), colors::kText);
@@ -121,15 +140,22 @@ public:
         y += 12.0f;
         const gt3r::UiRect b_resume{rx, y, 98, 22};
         const gt3r::UiRect b_delete{rx + 108, y, 108, 22};
-        ui.button(b_resume, tr("Resume", "继续比赛", "繼續比賽", "再開"), action_ == 0 && !confirm_delete_, false, action_ == 0 && !confirm_delete_);
+        mouse_.place(1, 0, b_resume);
+        mouse_.place(1, 1, b_delete);
+        ui.button(b_resume, cur.older_format() ? tr("Back", "返回", "返回", "戻る") : tr("Resume", "继续比赛", "繼續比賽", "再開"), action_ == 0 && !confirm_delete_, false, action_ == 0 && !confirm_delete_);
         ui.button(b_delete, confirm_delete_ ? tr("Confirm delete", "确认删除", "確認刪除", "削除確定") : tr("Delete", "删除", "刪除", "削除"), action_ == 1 || confirm_delete_, false,
                   action_ == 1 || confirm_delete_);
         y += 34.0f;
-        if (!error_.empty()) {
-            for (const std::string& line : Ui::wrap(error_, 216)) {
-                ui.text(rx, y, line, colors::kBad);
-                y += 12.0f;
-            }
+        std::string message = error_;
+        if (cur.older_format()) {
+            const std::string& version = cur.probe.identity->app_version;
+            message = !version.empty() && version.size() <= 24 && version.find_first_not_of("0123456789.") == std::string::npos
+                          ? "Saved by GT4 Revisited " + version + ". Use that build to resume this race."
+                          : rs::failure_message(rs::FailureKind::IncompatibleBuild);
+        }
+        for (const std::string& line : Ui::wrap(message, 216)) {
+            ui.text(rx, y, line, cur.older_format() ? colors::kAccent : colors::kBad);
+            y += 12.0f;
         }
         ui.footer(tr("{Up/Down}: select  {Left/Right}: action  {Cross}: confirm  {Triangle}: back",
                      "{Up/Down}: 选择  {Left/Right}: 切换按钮  {Cross}: 确认  {Triangle}: 返回",
@@ -143,7 +169,10 @@ private:
         const std::string now = saves.stamp();
         if (!force && now == stamp_) return;
         stamp_ = now;
-        runs_ = saves.runs();
+        confirm_delete_ = false;
+        action_ = 0;
+        error_.clear();
+        runs_ = saves.runs(rs::RunList::IncludeOlder);
         sel_ = runs_.empty() ? 0 : std::clamp(sel_, 0, int(runs_.size()) - 1);
     }
 

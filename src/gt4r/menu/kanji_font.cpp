@@ -157,7 +157,7 @@ const KanjiFace* KanjiFont::face_for_height(int height) const {
     return best;
 }
 
-std::vector<std::string> kanji_font_paths(std::string_view language) {
+std::vector<std::string> kanji_font_paths(std::string_view language, bool online_test) {
     // Ordered primary + per-glyph fallback fonts:
     // Retail GT4 CN (SCCS-60002) cn_menu.kf holds only 1,942 glyphs and misses 261 characters in rtext/CN.rt2;
     // chaining cn_race.kf, tw_menu.kf, tw_race.kf, unicode.kf and big5.kf (all identical 22x22 Unicode KNJI)
@@ -168,23 +168,38 @@ std::vector<std::string> kanji_font_paths(std::string_view language) {
     if (language == "CN") return {"font/cn_menu.kf", "font/cn_race.kf", "font/tw_menu.kf", "font/tw_race.kf", "font/unicode.kf", "font/big5.kf"};
     // Chinese-translated GT4 Spec II (SCUS-97436) puts Simplified Chinese in FR and Traditional Chinese in US;
     // KanjiFont only renders codepoints >= 0x300, so Latin text in retail US/FR discs is unaffected.
-    if (language == "FR") return {"font/cn_menu.kf", "font/tw_menu.kf", "font/cn_race.kf", "font/tw_race.kf", "font/unicode.kf", "font/big5.kf"};
-    if (language == "US") return {"font/tw_menu.kf", "font/cn_menu.kf", "font/tw_race.kf", "font/cn_race.kf", "font/big5.kf", "font/unicode.kf"};
+    if (language == "FR") {
+        if (online_test) return {"font/cn_menu.kf", "font/tw_menu.kf", "font/jp_menu.kf", "font/cn_race.kf", "font/tw_race.kf", "font/unicode.kf", "font/big5.kf"};
+        return {"font/cn_menu.kf", "font/tw_menu.kf", "font/cn_race.kf", "font/tw_race.kf", "font/unicode.kf", "font/big5.kf"};
+    }
+    if (language == "US") {
+        if (online_test) return {"font/jp_menu.kf", "font/tw_menu.kf", "font/cn_menu.kf", "font/tw_race.kf", "font/cn_race.kf", "font/big5.kf", "font/unicode.kf"};
+        return {"font/tw_menu.kf", "font/cn_menu.kf", "font/tw_race.kf", "font/cn_race.kf", "font/big5.kf", "font/unicode.kf"};
+    }
+    if (online_test) return {"font/jp_menu.kf"};
     return {};
 }
 
-std::string race_kanji_font_path(std::string_view region) {
+std::string race_kanji_font_path(std::string_view region, bool online_test) {
     if (region == "jp" || region == "kr" || region == "tw" || region == "cn") return "font/" + std::string(region) + "_race.kf";
+    if (online_test) return "font/jp_race.kf";
     return {};
 }
 
-std::vector<std::string> race_kanji_font_paths(std::string_view region, std::string_view language) {
-    if (language == "FR") return {"font/cn_menu.kf", "font/cn_race.kf", "font/tw_menu.kf", "font/tw_race.kf", "font/unicode.kf", "font/big5.kf"};
-    if (language == "US") return {"font/tw_menu.kf", "font/tw_race.kf", "font/cn_menu.kf", "font/cn_race.kf", "font/big5.kf", "font/unicode.kf"};
+std::vector<std::string> race_kanji_font_paths(std::string_view region, std::string_view language, bool online_test) {
+    if (language == "FR") {
+        if (online_test) return {"font/cn_menu.kf", "font/cn_race.kf", "font/tw_menu.kf", "font/tw_race.kf", "font/jp_race.kf", "font/unicode.kf", "font/big5.kf"};
+        return {"font/cn_menu.kf", "font/cn_race.kf", "font/tw_menu.kf", "font/tw_race.kf", "font/unicode.kf", "font/big5.kf"};
+    }
+    if (language == "US") {
+        if (online_test) return {"font/tw_menu.kf", "font/tw_race.kf", "font/cn_menu.kf", "font/cn_race.kf", "font/jp_race.kf", "font/big5.kf", "font/unicode.kf"};
+        return {"font/tw_menu.kf", "font/tw_race.kf", "font/cn_menu.kf", "font/cn_race.kf", "font/big5.kf", "font/unicode.kf"};
+    }
     if (region == "cn" || language == "CN") return {"font/cn_race.kf", "font/cn_menu.kf", "font/tw_menu.kf", "font/tw_race.kf", "font/unicode.kf", "font/big5.kf"};
     if (region == "tw" || language == "TW") return {"font/tw_race.kf", "font/tw_menu.kf", "font/cn_menu.kf", "font/cn_race.kf", "font/big5.kf", "font/unicode.kf"};
     if (region == "jp" || language == "JP") return {"font/jp_race.kf", "font/jp_menu.kf", "font/unicode.kf"};
     if (region == "kr" || language == "KR") return {"font/kr_race.kf", "font/kr_menu.kf", "font/hangul.kf", "font/unicode.kf"};
+    if (online_test) return {"font/jp_race.kf", "font/cn_menu.kf", "font/tw_menu.kf", "font/tw_race.kf", "font/cn_race.kf", "font/unicode.kf", "font/big5.kf"};
     return {"font/cn_menu.kf", "font/tw_menu.kf", "font/tw_race.kf", "font/cn_race.kf", "font/unicode.kf", "font/big5.kf"};
 }
 

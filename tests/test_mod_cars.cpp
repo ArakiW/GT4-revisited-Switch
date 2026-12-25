@@ -1,6 +1,7 @@
 // Mod cars (formats/db/mod_cars.*): the car file, then a car made of a disc car's rows on the discs of GT4R_DISC.
 
 #include "test_framework.h"
+#include "title_page.h"
 #include "menu_run_flow.h"
 
 #include "game/data/mod_car_dealer.h"
@@ -17,6 +18,7 @@
 #include "gt4r/sim/equipment.h"
 
 #include "base/file.h"
+#include "formats/png_writer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -313,7 +315,8 @@ TEST(mod_car_at_its_dealer) {
     if (page() == "MovieRoot") press({menu::Key::Start});
     CHECK(rt->finished() && rt->advance());
     rt->settle();
-    press({menu::Key::Down, menu::Key::Accept});
+    CHECK(test::title_item(*rt, "GTmode"));
+    press({menu::Key::Accept});
     CHECK(rt->finished() && rt->wanted_project() == "gtmode" && rt->advance());
     rt->settle();
     rt->set_focus(*rt->current_page(), rt->current_page()->child("ScrollWindow")->child("clip")->child("space")->child("DealerItaly"));
@@ -393,7 +396,8 @@ TEST(mod_car_added_later) {
     if (rt->current_page() && rt->current_page()->name == "MovieRoot") press({menu::Key::Start});
     CHECK(rt->finished() && rt->advance());
     rt->settle();
-    press({menu::Key::Down, menu::Key::Accept});
+    CHECK(test::title_item(*rt, "GTmode"));
+    press({menu::Key::Accept});
     CHECK(rt->finished() && rt->wanted_project() == "gtmode" && rt->advance());
     rt->settle();
     rt->set_focus(*rt->current_page(), rt->current_page()->child("ScrollWindow")->child("clip")->child("space")->child("DealerItaly"));
@@ -426,7 +430,8 @@ TEST(mod_car_dealer_pages) {
     if (rt->current_page() && rt->current_page()->name == "MovieRoot") press({menu::Key::Start});
     CHECK(rt->finished() && rt->advance());
     rt->settle();
-    press({menu::Key::Down, menu::Key::Accept});
+    CHECK(test::title_item(*rt, "GTmode"));
+    press({menu::Key::Accept});
     CHECK(rt->finished() && rt->wanted_project() == "gtmode" && rt->advance());
     rt->settle();
     const auto items = [&](const char* module, const char* maker) {
@@ -477,7 +482,8 @@ TEST(mod_car_tuner_dealer) {
     if (rt->current_page() && rt->current_page()->name == "MovieRoot") press({menu::Key::Start});
     CHECK(rt->finished() && rt->advance());
     rt->settle();
-    press({menu::Key::Down, menu::Key::Accept});
+    CHECK(test::title_item(*rt, "GTmode"));
+    press({menu::Key::Accept});
     CHECK(rt->finished() && rt->wanted_project() == "gtmode" && rt->advance());
     rt->settle();
     menu::Database& d = menu::natives_of(*rt)->db();
@@ -662,7 +668,10 @@ TEST(mod_car_dealer_warning_at_load) {
 TEST(mod_car_save_without_its_mod) {
     Disc* disc = gt4_disc();
     if (!disc) SKIP("no Gran Turismo 4 disc");
-    Flow h(*disc);
+    // (A folder for the game: Spec II's garage page reads the saved one.)
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "gt4r-test-mod-car-menus";
+    std::filesystem::remove_all(dir);
+    Flow h(*disc, "US", test::spec_ii(*disc) ? dir.string() : std::string());
     CHECK(h.gt_mode_with_a_car());
     const std::string list = write_car("gt4r_test_alfa_26.ini", "[car]\nlabel = gt4r_test_alfa_26\nname = Alfa Test `26\nprice = 23456\ndonor = _147_20_twinspark_02\n");
     db::SpecDb with = open_db(*disc, list), without = open_db(*disc, "");
@@ -705,11 +714,13 @@ TEST(mod_car_save_without_its_mod) {
     CHECK(h.page() == "HomeRoot");
     h.focus_on("Garage");
     h.press({menu::Key::Accept});
+    if (test::spec_ii(*disc) && h.page() == "ConfirmDialog") h.press({menu::Key::Right, menu::Key::Accept}); // (its garage reads the card, which has no game here: no retry)
     CHECK(h.page() == "GarageRoot");
-    std::printf("  garage: %s\n", h.text_of("cars").c_str());
+    std::printf("  garage: %s (page %s)\n", h.text_of("cars").c_str(), h.page().c_str());
     const std::string count = h.text_of("cars"); // (the US disc's "1/1 cars", Europe's "1 of 1 cars")
     CHECK(count.size() > 2 && count[0] == '1' && count.find('1', 1) != std::string::npos);
     CHECK(h.clean());
+    std::filesystem::remove_all(dir);
 }
 
 #include "gt4r/formats/db/race_events.h"
@@ -887,7 +898,8 @@ TEST(mod_car_removed_later) {
     if (rt->current_page() && rt->current_page()->name == "MovieRoot") press({menu::Key::Start});
     CHECK(rt->finished() && rt->advance());
     rt->settle();
-    press({menu::Key::Down, menu::Key::Accept});
+    CHECK(test::title_item(*rt, "GTmode"));
+    press({menu::Key::Accept});
     CHECK(rt->finished() && rt->wanted_project() == "gtmode" && rt->advance());
     rt->settle();
     rt->set_focus(*rt->current_page(), rt->current_page()->child("ScrollWindow")->child("clip")->child("space")->child("DealerItaly"));
@@ -956,6 +968,76 @@ TEST(mod_car_default_wheel) {
     CHECK(race::mod_car_wheel(sdb, "impreza_wrx_sti_00", "bbs_001w") == "bbs_001w");
     db::SpecDb no_default = open_db(*disc, write_car("wheel_plain.ini", kCar));
     CHECK(race::mod_car_wheel(no_default, "gt4r_test_coupe_26").empty());
+}
+
+// [model] tire / tire_blur: the tires' pictures (PNG) read for the body, the turning one the still one when left out; a picture
+// that cannot be read leaves the body car's tires.
+TEST(mod_car_tire_picture) {
+    Disc* disc = gt4_disc();
+    if (!disc) SKIP("no Gran Turismo 4 disc");
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "gt4r_test_mod_cars";
+    std::filesystem::create_directories(dir / "models");
+    const auto png = [](u32 w, u32 h, u32 rgba) { return gt3r::encode_png(w, h, std::vector<u32>(size_t(w) * h, rgba)); };
+    gt3r::write_host_file((dir / "models" / "tire_still.png").string(), png(128, 64, 0xFF00FFFFu));
+    gt3r::write_host_file((dir / "models" / "tire_turning.png").string(), png(64, 32, 0xFF0000FFu));
+    gt3r::write_host_file((dir / "models" / "tire_huge.png").string(), png(4096, 8, 0xFF000000u));
+    using Pictures = std::array<std::shared_ptr<const gt3r::scene::Texture>, 2>;
+    const auto body = [&](const std::string& file, const std::string& keys) {
+        db::SpecDb sdb = open_db(*disc, write_car(file, std::string(kCar) + "\n[model]\n" + keys));
+        CHECK(sdb.mod_cars().def("gt4r_test_coupe_26"));
+        const std::optional<race::ModCarBody> b = race::mod_car_body(sdb, "gt4r_test_coupe_26", false, 0, 0);
+        return std::pair{b, b ? b->tire_pictures() : Pictures{}}; // (read after the database is gone: the reader keeps them)
+    };
+    {
+        const auto [b, t] = body("tire_both.ini", "tire = models/tire_still.png\ntire_blur = models/tire_turning.png\n");
+        CHECK(b && t[0] && t[1] && !b->glb);
+        CHECK(t[0] && t[1] && t[0]->width == 128 && t[0]->height == 64 && t[1]->width == 64);
+    }
+    {
+        const auto [b, t] = body("tire_still.ini", "tire = models/tire_still.png\n");
+        CHECK(b && t[0] && t[1] == t[0]); // (turning: the still one)
+    }
+    {
+        const auto [b, t] = body("tire_blur_bad.ini", "tire = models/tire_still.png\ntire_blur = models/no_such_tire.png\n");
+        CHECK(b && t[0] && t[1] == t[0]); // (a turning picture not read: the still one turns)
+    }
+    for (const char* keys : {"tire = models/no_such_tire.png\n", "tire = models/tire_huge.png\n", "tire = ../tire_still.png\n", "tire_blur = models/tire_turning.png\n"}) {
+        const auto [b, t] = body("tire_bad.ini", keys);
+        CHECK(!t[0] && !t[1]); // (the body car's tires)
+    }
+    // A rescan opens a new database. Both a picture and a failed read last only until then, even at the same path.
+    const std::string list = write_car("tire_rescan.ini", std::string(kCar) + "\n[model]\ntire = models/tire_still.png\ntire_blur = models/tire_turning.png\n");
+    db::SpecDb first = open_db(*disc, list);
+    const Pictures before = race::mod_car_body(first, "gt4r_test_coupe_26", true, 0, 0)->tire_pictures();
+    const Pictures again = race::mod_car_body(first, "gt4r_test_coupe_26", false, 0, 0)->tire_pictures();
+    CHECK(before[0] && before == again);
+    gt3r::write_host_file((dir / "models" / "tire_still.png").string(), png(128, 64, 0xFFABCDEFu));
+    std::filesystem::remove(dir / "models" / "tire_turning.png");
+    db::SpecDb second = open_db(*disc, list);
+    const Pictures edited = race::mod_car_body(second, "gt4r_test_coupe_26", true, 0, 0)->tire_pictures();
+    CHECK(edited[0] && edited[0]->rgba.front() == 0xFFABCDEFu && edited[1] == edited[0]);
+    CHECK(before[0] && before[0]->rgba.front() == 0xFF00FFFFu);
+    gt3r::write_host_file((dir / "models" / "tire_turning.png").string(), png(64, 32, 0xFF123456u));
+    db::SpecDb third = open_db(*disc, list);
+    const Pictures repaired = race::mod_car_body(third, "gt4r_test_coupe_26", false, 0, 0)->tire_pictures();
+    CHECK(repaired[1] && repaired[1] != repaired[0] && repaired[1]->rgba.front() == 0xFF123456u);
+    CHECK(db::decode_tire_picture(png(2048, 2048, 0)).width == 2048);
+
+    // Two cars' largest pictures (still and turning, 2048 x 2048) stay decoded: going back to the first decodes nothing.
+    for (const char* name : {"a0", "a1", "b0", "b1"}) gt3r::write_host_file((dir / "models" / (std::string(name) + ".png")).string(), png(2048, 2048, 0xFF000000u));
+    const db::ModCars& cars = third.mod_cars();
+    const auto at = [&](const char* name) { return cars.tire_picture((dir / "models" / (std::string(name) + ".png")).string()); };
+    const auto a0 = at("a0"), a1 = at("a1"), b0 = at("b0"), b1 = at("b1");
+    const gt3r::scene::Texture *pa0 = a0.get(), *pa1 = a1.get();
+    CHECK(pa0 && pa1 && b0 && b1);
+    for (const char* name : {"a0", "a1"}) std::filesystem::remove(dir / "models" / (std::string(name) + ".png")); // (a decode now would fail)
+    CHECK(at("a0").get() == pa0 && at("a1").get() == pa1);
+    // Past the budget the least recently used (b0) leaves it; a picture still held is found again all the same.
+    std::filesystem::remove(dir / "models" / "b0.png");
+    gt3r::write_host_file((dir / "models" / "c0.png").string(), png(2048, 2048, 0xFF000000u));
+    CHECK(at("c0"));
+    CHECK(at("b0") == b0 && at("a0").get() == pa0);
+    for (const char* name : {"a0", "a1", "b0", "b1", "c0"}) std::filesystem::remove(dir / "models" / (std::string(name) + ".png"));
 }
 
 TEST(mod_car_upgrades_and_body_mounts) {

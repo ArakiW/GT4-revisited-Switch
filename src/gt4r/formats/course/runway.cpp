@@ -204,18 +204,17 @@ void Runway::index_walls() {
     wall_grid = std::move(g);
 }
 
-int Runway::cluster_at(float x, float z) const { return cluster_at(x, (min.y + max.y) * 0.5f, z); }
-
-int Runway::cluster_at(float x, float y, float z) const {
+int Runway::cluster_at(float x, float z, std::optional<float> y) const {
     if (tree.empty() || clusters.empty()) return -1;
     float lo[3] = {min.x, min.y, min.z}, hi[3] = {max.x, max.y, max.z};
-    const float p[3] = {x, y, z};
+    const float p[3] = {x, y.value_or(0), z};
     size_t node = 0, leaf = 0;
     // A subtree of depth d holds 2^d - 1 nodes: the left child is the next byte, the right one
     // comes after the left subtree.
     for (u32 depth = tree_depth; depth > 0; --depth) {
         const u8 b = tree[node];
         const u32 axis = b >> 6;
+        if (axis == 1 && !y) return -1;
         const size_t below = (size_t(1) << (depth - 1)) - 1; // nodes of each child's subtree
         bool right = false;
         if (axis < 3) {
@@ -264,8 +263,9 @@ bool Runway::height_at(float x, float z, float y_max, float& y, int* triangle) c
         found = true, y = h;
         if (triangle) *triangle = ti;
     };
-    const float probe_y = min.y <= max.y ? std::clamp(y_max, min.y, max.y) : y_max;
-    const int c = cluster_at(x, probe_y, z);
+    // A vertical search can cross a split on Y. In that case the ground cell below covers
+    // every level, so a tunnel can't hide the sunlit road above it.
+    const int c = cluster_at(x, z);
     if (c >= 0)
         for (u16 t : clusters[size_t(c)].triangles) test(int(t));
     if (found) return true;

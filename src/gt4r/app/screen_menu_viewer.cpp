@@ -60,6 +60,26 @@ namespace gt4r {
 
 namespace {
 
+// Resume paths from Home and the title both need the card the checkpoint verified. Initialize
+// autosave at load time so the first result after a cold start is recognized as a change.
+bool resume_career(menu::Runtime& rt, const sim::suspend::LaunchShell& launch, std::string& err) {
+    const auto handle = menu::active_save_handle(rt, launch.save_card_id);
+    const auto natives = menu::natives_of(rt);
+    if (!handle || !handle->save || !natives || handle->save->exists() != 0) {
+        err = race::suspend::failure_message(race::suspend::FailureKind::SaveMissing);
+        return false;
+    }
+    std::string why;
+    if (!race::suspend::restore_career(launch, *handle->save, handle->codes, rt.game(), &why)) {
+        LOG_WARN("Resume: career restore refused: %s", why.c_str());
+        err = race::suspend::failure_message(race::suspend::FailureKind::CareerMovedOn);
+        return false;
+    }
+    natives->card_save = handle->save;
+    natives->game_loaded();
+    return true;
+}
+
 // A call of the scripts' sound object, played (audio/menu_sound.h has what each does). The
 // calls of its `midi` and `stream` objects are not played yet.
 void play_sound_call(audio::MenuSound& s, const menu::SoundCall& c) {
@@ -142,6 +162,9 @@ public:
     bool follows_aspect() const override { return runtime_ || player_; }
     bool holds_dynamic_resolution() const override { return true; }
     void on_event(App&, const SDL_Event& e) override {
+        if (car_zoom_) car_zoom_->event(e, *runtime_, boxes_, page_x_, page_scale_);
+        // The app sent to the background (a phone's system may end it there): the game saved as when the player leaves it.
+        if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND && runtime_ && player_) menu::autosave(*runtime_);
         if (!typing_on_) return;
         if (e.type == SDL_EVENT_TEXT_INPUT && e.text.text) typing_.type(e.text.text);
         if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) {
@@ -202,10 +225,7 @@ public:
                 if (pages_[i]->name == start_page_) page_sel_ = int(i);
             if (start_run_ && project_) run(app, false);
         }
-        if (runtime_) {
-            sync_wide_mode();
-            return update_running(app, m);
-        }
+        if (runtime_) return update_running(app, m);
         if (player_) { // the menus left (or failed to start: the error shown until a key)
             if (error_.empty() || m.pressed(PadButton::Cross) || m.pressed(PadButton::Triangle)) app.pop();
             return;
@@ -329,13 +349,14 @@ private:
             Disc* disc = app.disc();
             if (disc) config.program_image = [disc] { return disc->program_image(); };
             if (disc) config.region = disc->info().region, config.product = disc->info().product; // (Prologue: "jp", its units, PS and kgfm)
-            config.data_dir = app.save_dir();
+            config.data_dir = app.games_dir();
             config.console_card = !card_.empty(); // (GT4R_MENU card=: the original's card pages)
             config.new_card = new_card_;
             config.gt3r_dir = gt3r_data_dir(), config.choose_earlier_save = true; // (the Status page's transfer: screen_earlier_saves.cpp)
             while (!config.data_dir.empty() && (config.data_dir.back() == '/' || config.data_dir.back() == '\\')) config.data_dir.pop_back();
             if (!projects_.empty()) config.language = projects_[size_t(std::clamp(project_sel_, 0, int(projects_.size()) - 1))].language;
             runtime_ = std::make_unique<menu::Runtime>([vfs](const std::string& path) { return vfs->read(path); }, config);
+            car_zoom_ = MenuCarZoom::for_disc(disc);
             if (card_ == "none") runtime_->game().card.connected = false;
             else if (card_ == "saved") runtime_->game().card.has_game_data = true, runtime_->game().username = "Player"; // a stand-in for a saved game
             if (credits_ >= 0) runtime_->game().money = credits_;
@@ -432,26 +453,11 @@ private:
                 race::suspend::Checkpoint cp = std::move(*pending_resume_);
                 pending_resume_.reset();
                 std::string err;
-                const std::optional<menu::ActiveSaveHandle> handle = menu::active_save_handle(*runtime_);
-                if (!handle || !disc) {
+                if (!resume_career(*runtime_, cp.launch, err)) {
                     stop();
-                    error_ = race::suspend::failure_message(race::suspend::FailureKind::SaveMissing);
+                    error_ = err;
                     return;
                 }
-                const std::string card_id = !cp.launch.save_card_id.empty() ? cp.launch.save_card_id
-                                                                             : (handle->save ? handle->save->card() : std::string());
-                save::GameSave save(card_id, handle->codes, runtime_->reader(), disc->info().product);
-                if (!race::suspend::restore_career(cp.launch, save, handle->codes, runtime_->game(), &err)) {
-                    LOG_WARN("Resume: career restore refused: %s", err.c_str());
-                    stop();
-                    error_ = race::suspend::failure_message(save.exists() == 0 ? race::suspend::FailureKind::CareerMovedOn
-                                                                               : race::suspend::FailureKind::SaveMissing);
-                    return;
-                }
-                menu::GameState& g = runtime_->game();
-                g.major_menu_project = "gtmode";
-                g.next_menu_project = "gtmode";
-                g.major_menu_page = "TopRoot";
                 runtime_->finish();
                 std::unique_ptr<Screen> race = make_suspended_race_screen(app, std::move(cp), runtime_.get());
                 if (!race) {
@@ -498,7 +504,10 @@ private:
     // The transitions' pictures (the screen can go without stop(): another disc chosen; the app ends with the screens
     // before the renderer).
 public:
-    ~MenuViewer() override { release_pictures(); }
+    ~MenuViewer() override {
+        if (runtime_ && player_) menu::autosave(*runtime_); // (the app ends with the game being played: saved as when it is left)
+        release_pictures();
+    }
 
 private:
     void release_pictures() {
@@ -515,6 +524,7 @@ private:
     }
     void stop() {
         typing_stop();
+        car_zoom_.reset();
         if (app_) app_->course_ahead().drop();
         release_pictures();
         gate_on_ = false;
@@ -553,23 +563,13 @@ private:
                             if (check_suspend_identity(app, cp.identity, &err) &&
                                 race::suspend::valid_launch_context(cp.context, cp.launch, &err)) {
                                 if (cp.launch.career_linked) {
-                                    const auto handle = menu::active_save_handle(*runtime_);
-                                    if (handle && app.disc()) {
-                                        const std::string card_id = !cp.launch.save_card_id.empty()
-                                                                        ? cp.launch.save_card_id
-                                                                        : (handle->save ? handle->save->card() : std::string());
-                                        save::GameSave save(card_id, handle->codes, runtime_->reader(), app.disc()->info().product);
-                                        if (race::suspend::restore_career(cp.launch, save, handle->codes, runtime_->game(), &err)) {
-                                            pending_start_.reset();
-                                            runtime_->game().major_menu_project = "gtmode";
-                                            runtime_->game().next_menu_project = "gtmode";
-                                            runtime_->game().major_menu_page = "TopRoot";
-                                            if (!runtime_->finished()) runtime_->finish();
-                                            if (audio::AppSound* sound = app.sound()) sound->menu().stop_music(), sound->menu().stop_stream();
-                                            if (std::unique_ptr<Screen> race = make_suspended_race_screen(app, std::move(cp), runtime_.get())) {
-                                                cover(app, std::move(race));
-                                                return;
-                                            }
+                                    if (resume_career(*runtime_, cp.launch, err)) {
+                                        pending_start_.reset();
+                                        if (!runtime_->finished()) runtime_->finish();
+                                        if (audio::AppSound* sound = app.sound()) sound->menu().stop_music(), sound->menu().stop_stream();
+                                        if (std::unique_ptr<Screen> race = make_suspended_race_screen(app, std::move(cp), runtime_.get())) {
+                                            cover(app, std::move(race));
+                                            return;
                                         }
                                     }
                                 } else {
@@ -630,11 +630,6 @@ private:
             for (const gt3r::PointerInput::Action& a : app.pointer())
                 if (a.kind == gt3r::PointerInput::Action::Kind::Click && menu_button_.contains(a.x, a.y)) return use_button(app);
         try {
-            static const std::pair<PadButton, menu::Key> keys[] = {
-                {PadButton::Cross, menu::Key::Accept}, {PadButton::Triangle, menu::Key::Cancel}, {PadButton::Start, menu::Key::Start},
-                {PadButton::Select, menu::Key::Select}, {PadButton::L1, menu::Key::L1},         {PadButton::R1, menu::Key::R1},
-                {PadButton::L2, menu::Key::L2},         {PadButton::R2, menu::Key::R2},         {PadButton::Square, menu::Key::Cancel},
-            };
             // The pictures before the menus: the menus start after them.
             if (advertise_ && advertise_->active()) {
                 const int n = take_sixtieths(step_time_);
@@ -649,12 +644,12 @@ private:
             if (player_ && keys_on && m.pressed(PadButton::Select) && select_is_ours()) return use_button(app);
             // The Options' tiles as ours (app/options_tiles.h), before the keys reach the page.
             if (player_) options_tiles_.tidy(*runtime_);
-            // A button configuration or the Screen page: its table is hidden (hide_key_table); Cross is the button in its place,
+            // A button configuration or the Screen page: its table is hidden (hide_key_table); Cross (or Circle) is the button in its place,
             // Triangle (and Square) the page's Cancel, back to the Options; nothing else reaches the page.
             const bool key_page = player_ && table_hidden();
             if (key_page) {
                 hide_key_table();
-                if (keys_on && m.pressed(PadButton::Cross)) return use_button(app);
+                if (keys_on && (m.pressed(PadButton::Cross) || m.pressed(PadButton::Circle))) return use_button(app);
             }
             // A page with a keyboard of its own (the name entry): a real keyboard types on it (menu/keyboard_typing.h); a typing key
             // held is no menu key meanwhile.
@@ -669,12 +664,13 @@ private:
                     }
             } else {
                 send_menu_directions(*runtime_, m, keys_on && !key_page);
-                for (const auto& [button, key] : keys)
+                for (const auto& [button, key] : menu_button_keys())
                     if (keys_on && !typing_keys && m.pressed(button) && (!key_page || key == menu::Key::Cancel)) runtime_->key(key);
             }
             if (keys_on && typing_on_) typing_.step(*runtime_);
             // The mouse and fingers on the shown page (app/menu_pointer.h), where it was drawn last.
-            if (keys_on && !key_page && live_drawer_) menu_pointer_frame(app, *runtime_, boxes_, drag_, page_x_, page_scale_);
+            if (keys_on && !key_page && live_drawer_) menu_pointer_actions(app.pointer(), *runtime_, boxes_, drag_, page_x_, page_scale_, car_zoom_.get());
+            else if (car_zoom_) *car_zoom_ = {};
             // The Options' Screen and Settings: the game's own question over the Options in place of their pages, OK ours.
             if (player_ && keys_on) options_tiles_.take_accept(*runtime_);
             if (const OptionsTiles::Tile tile = options_tiles_.take_wanted(); tile == OptionsTiles::Tile::Screen) return app.push(make_settings_screen(app, kDisplayPage));
@@ -684,7 +680,7 @@ private:
             const Uint64 u0 = SDL_GetTicksNS();
             const menu::Runtime::Pad pad = menu_runtime_pad(app.menu_pad());
             for (int i = 0; i < steps; ++i) {
-                runtime_->set_pad(pad), runtime_->update();
+                runtime_->set_pad(car_zoom_ ? car_zoom_->pad(*runtime_, pad) : pad), runtime_->update();
                 // A cross transition covering the page and waiting covered: the pointer stays where it was, and goes to the
                 // next page's focus once that page comes in (a recording of the original's GT mode pages; ❓ the program's
                 // mechanism is not read).
@@ -811,11 +807,8 @@ private:
                                 if (!rec) continue;
                                 const auto launch = race::suspend::read_launch_shell(rec->bytes);
                                 if (!launch || !race::suspend::moves_career_on(*launch, req_copy)) continue;
-                                const std::string card_id = !launch->save_card_id.empty()
-                                                                ? launch->save_card_id
-                                                                : (handle->save ? handle->save->card() : std::string());
-                                save::GameSave save(card_id, handle->codes, runtime_->reader(), app.disc()->info().product);
-                                if (race::suspend::career_unchanged(*launch, save, handle->codes)) {
+                                if (!launch->save_card_id.empty() && launch->save_card_id != handle->card_id) continue;
+                                if (race::suspend::career_unchanged(*launch, *handle->save)) {
                                     pending_start_ = std::move(start);
                                     race_.reset();
                                     suspend_prompt_.open(sr);
@@ -892,7 +885,7 @@ private:
             const bool hold = loading_ && !loading_->active() && runtime_->game().loading_mode == "capture" && !runtime_->finished();
             SDL_Renderer* r = app_->renderer();
             SDL_FRect shown{};
-            const float pixels = SDL_GetRenderLogicalPresentationRect(r, &shown) && shown.w > 0 ? shown.w / float(Ui::kWidth) : 1.0f;
+            const float pixels = SDL_GetRenderLogicalPresentationRect(r, &shown) && shown.w > 0 ? shown.w / ui.width() : 1.0f;
             const int tw = std::max(1, int(full_w * scale * pixels + 0.5f)), th = std::max(1, int(480 * scale * pixels + 0.5f));
             const bool own = (hold || tp.trail || tp.blocks || (cars_ && cars_->fading())) && page_target(page_picture_, tw, th);
             SDL_Texture* before = SDL_GetRenderTarget(r);
@@ -1009,29 +1002,24 @@ private:
     // Controls over the game, which shows and sets what those pages set (app/game_options.h). Their model is narrower than our
     // controls (keyboard, touch, triggers, wheels' own buttons), so the page shows only the way to ours, as GT3 Revisited's Key
     // Configuration page does. The Options' Screen page (ScreenRoot: 16:9, the picture's place, 480p / 1080i) is the same with
-    // Display Settings: the app makes the picture, so its shape and size are Settings > Display's (the game's `wide_mode`
-    // stays 4:3: sync_wide_mode).
-    enum class Way { None, Menu, Keys, Display };
+    // Display Settings: the app makes the picture, so its shape and size are Settings > Display's (the scripts read the game's
+    // `wide_mode` as 4:3 in GameNatives::build_option). The online public test's Network page (NetRoot, the console's
+    // connection, proxy and ports) has Online Battle, the same lobby reached from the title.
+    enum class Way { None, Menu, Keys, Display, Online };
     Way way() const {
         const auto [project, page] = page_id();
         switch (menu::app_button(project, page)) {
         case menu::AppButton::Menu: return Way::Menu;
         case menu::AppButton::Keys: return Way::Keys;
         case menu::AppButton::Display: return Way::Display;
+        case menu::AppButton::Online: return online_ && online_->available() ? Way::Online : Way::None;
         default: return Way::None;
         }
-    }
-    // The game's `wide_mode` (the Screen page's 16:9) stays 4:3: the pages are drawn 4:3 at every shape and never stretched, and
-    // the scripts lay them out for a picture a 16:9 TV would stretch when it is on (the title narrows its two logos to 3/4).
-    void sync_wide_mode() {
-        if (!player_) return;
-        menu::GameState& g = runtime_->game();
-        if (g.option_int("wide_mode", -1) != 0) g.options["wide_mode"] = 0;
     }
     // A page whose table the button stands in place of.
     bool table_hidden() const {
         const Way w = way();
-        return w == Way::Keys || w == Way::Display;
+        return w == Way::Keys || w == Way::Display || w == Way::Online;
     }
     // Select does what the button does where the page's scripts do nothing with it.
     // The opening movie's page (the boot project's MovieRoot, demo_movie's at the title's time-out).
@@ -1040,8 +1028,10 @@ private:
     }
     bool select_is_ours() const {
         const auto [project, page] = page_id();
-        return menu::select_is_app_button(project, page, in_ring());
+        return menu::select_is_app_button(project, page, in_ring(), quick_menu());
     }
+    // Spec II's Gran Turismo mode: Select opens a menu of the game's own on its pages.
+    bool quick_menu() const { return runtime_ && !runtime_->finished() && runtime_->vm().lookup("GTmodeProject::QuickMenuPopup").kind != script::Kind::Nil; }
     void use_button(App& app) {
         // Leaving for our menu: the game saved first as the game saves itself (menu::autosave: when it changed since it was last
         // saved or loaded, the options' Autosave on), so nothing done since the last save is lost.
@@ -1052,6 +1042,7 @@ private:
             return;
         }
         if (way() == Way::Display) return app.push(make_settings_screen(app, kDisplayPage));
+        if (way() == Way::Online) return cover(app, make_online_lobby_screen(app, *runtime_));
         // A button configuration's port (0 the first player's, 1 the second's) and device ("DUALSHOCK 2", or a wheel's: "CHEETAH"
         // the Driving Force Pro, "JAGUAR" the Driving Force, "COUGAR" the GT FORCE): that player's controls, at the wheel's settings
         // for a wheel. Vibration and Steering (both players' on one page): the first player's, at the rumble or the steering.
@@ -1121,7 +1112,7 @@ private:
         return b;
     }
 
-    // Controller Settings (Display Settings on the Screen page) in the middle of the page's frame (its Pane), focused: Cross,
+    // Controller Settings (Display Settings on the Screen page, Online Battle on the Network page) in the middle of the page's frame (its Pane), focused: Cross,
     // Select, a click or a tap opens ours.
     void draw_key_button(Ui& ui, float x, float scale) {
         menu::Rect pane{130, 20, 380, 406}; // (the button configuration's)
@@ -1133,7 +1124,8 @@ private:
         const bool hover = app_->mouse_at(mx, my) && b.contains(mx, my);
         ui.button(b,
                   way() == Way::Display ? tr("Display Settings", "画面设置", "畫面設定", "画面設定")
-                                        : tr("Controller Settings", "手柄与键位设置", "手把與鍵位設定", "コントローラー設定"),
+                                        : way() == Way::Online ? tr("Online Battle", "在线对战", "線上對戰", "オンライン対戦")
+                                                               : tr("Controller Settings", "手柄与键位设置", "手把與鍵位設定", "コントローラー設定"),
                   true, hover, true);
     }
 
@@ -1141,16 +1133,18 @@ private:
         menu_button_ = {};
         const Way w = way();
         if (w == Way::None || (loading_ && loading_->active())) return;
-        if (w == Way::Keys || w == Way::Display) return draw_key_button(ui, x, scale);
+        if (table_hidden()) return draw_key_button(ui, x, scale);
         // Prologue's board while the focus is in its ring of signs: Select is the board's (to the status), and the button is
         // not shown; it is back with the focus out of the ring.
-        if (!select_is_ours()) return void(button_shown_ = false);
+        // (On the map of a game with a quick menu of its own the button stays, without Select beside it.)
+        const bool selects = select_is_ours();
+        if (!selects && !quick_menu()) return void(button_shown_ = false);
         bool whole = false, moved = false, over = false;
         gt3r::UiRect to = menu_button_rect(*app_, ui, x, whole, moved, over);
         // The player's own key or button for Select is shown with it, unless the on-screen controls have moved it; on a touch
         // screen only with a controller connected. Under it in the bar beside the page, beside it in the bar under the page; over
         // the page, in the button itself, clear of what the page shows there.
-        const bool prompt = !moved && (!app_->touch_ui() || SDL_HasGamepad());
+        const bool prompt = selects && !moved && (!app_->touch_ui() || SDL_HasGamepad());
         const float inside = prompt && over ? std::ceil(Ui::text_width("{Select}")) + 8 : 0;
         to.w += inside;
         const gt3r::UiRect b = menu_button_ = slide_menu_button(to);
@@ -1432,6 +1426,7 @@ private:
     MenuCursor cursor_;
     std::vector<menu::DrawnBox> boxes_; // the pages' widgets as last drawn, and where (app/menu_pointer.h)
     menu::PointerDrag drag_;
+    std::unique_ptr<MenuCarZoom> car_zoom_;
     float page_x_ = 0, page_scale_ = 0;
     SDL_Texture* page_picture_ = nullptr; // the pages as a picture, while something needs it
     SDL_Texture* held_ = nullptr; // a block transition's screen
@@ -1545,6 +1540,7 @@ public:
         cars_.set_beside(wide_menu ? beside : 0);
         models_.set_beside(wide_menu ? beside : 0);
         cars_.begin_frame(rt.frame(), rt.motion_frame()), models_.begin_frame();
+        cars_.set_page_scale(tp.page_scale), models_.set_page_scale(tp.page_scale);
         boxes_.clear(), drawer_.boxes = &boxes_, x_ = x, scale_ = scale; // (what the pointer is over)
         for (const auto& page : rt.open_pages())
             if (menu::Project* project = rt.project_of(*page)) drawer_.draw(*project, *page, x, 0, scale, 0, grown, tp.page_opacity);
@@ -1606,14 +1602,19 @@ void send_menu_directions(menu::Runtime& rt, const MenuInput& m, bool on) {
     rt.directions_held = held;
 }
 
-void send_menu_keys(menu::Runtime& rt, const MenuInput& m) {
+std::span<const std::pair<PadButton, menu::Key>> menu_button_keys() {
     static const std::pair<PadButton, menu::Key> keys[] = {
-        {PadButton::Cross, menu::Key::Accept}, {PadButton::Triangle, menu::Key::Cancel}, {PadButton::Start, menu::Key::Start},
-        {PadButton::Select, menu::Key::Select}, {PadButton::L1, menu::Key::L1},         {PadButton::R1, menu::Key::R1},
-        {PadButton::L2, menu::Key::L2},         {PadButton::R2, menu::Key::R2},         {PadButton::Square, menu::Key::Cancel},
+        {PadButton::Cross, menu::Key::Accept}, {PadButton::Circle, menu::Key::Accept}, {PadButton::Triangle, menu::Key::Cancel},
+        {PadButton::Square, menu::Key::Cancel}, {PadButton::Start, menu::Key::Start},  {PadButton::Select, menu::Key::Select},
+        {PadButton::L1, menu::Key::L1},         {PadButton::R1, menu::Key::R1},        {PadButton::L2, menu::Key::L2},
+        {PadButton::R2, menu::Key::R2},
     };
+    return keys;
+}
+
+void send_menu_keys(menu::Runtime& rt, const MenuInput& m) {
     send_menu_directions(rt, m, true);
-    for (const auto& [button, key] : keys)
+    for (const auto& [button, key] : menu_button_keys())
         if (m.pressed(button)) rt.key(key);
 }
 

@@ -21,6 +21,7 @@ constexpr bool kCanQuit = false;
 constexpr bool kCanQuit = true;
 #endif
 
+
 class SetupScreen : public Screen {
 public:
     bool menu_input_any_device() const override { return true; }

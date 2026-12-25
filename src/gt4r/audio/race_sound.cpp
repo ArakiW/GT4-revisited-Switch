@@ -39,18 +39,6 @@ RaceSoundOptions race_sound_options(const std::map<std::string, std::variant<s32
     if (const auto it = options.find("sound_type"); it != options.end())
         if (const std::string* t = std::get_if<std::string>(&it->second))
             o.mode = *t == "MONOPHONIC" ? OutputMode::Mono : *t == "PROLOGIC2" ? OutputMode::Surround : OutputMode::Stereo;
-    if (const auto it = options.find("entrance_addr"); it != options.end())
-        if (const std::string* addr = std::get_if<std::string>(&it->second)) {
-            size_t pos = 0;
-            while (pos < addr->size()) {
-                const size_t sep = addr->find(';', pos);
-                const size_t end = sep == std::string::npos ? addr->size() : sep;
-                if (end - pos > 3 && addr->compare(pos, 3, "tm=") == 0)
-                    o.transmission_volume = std::clamp(std::atoi(addr->c_str() + pos + 3), 0, 3);
-                if (sep == std::string::npos) break;
-                pos = sep + 1;
-            }
-        }
     return o;
 }
 
@@ -171,7 +159,6 @@ void RaceSound::set_course(ByteSpan crss, std::shared_ptr<const course::Runway> 
 void RaceSound::set_options(const RaceSoundOptions& o) {
     options_ = o;
     mix_->mode = o.mode;
-    mix_->transmission_volume = o.transmission_volume;
 }
 
 void RaceSound::fade(float target, float seconds) {
@@ -527,7 +514,24 @@ void RaceSound::update(std::span<const CarSoundState> states, const SoundListene
         if (i > 0 && i <= more_cameras_.size()) cars_[i]->update(s, more_cameras_[i - 1], true);
         else cars_[i]->update(s, camera, int(i) == target);
         places_scratch_.emplace_back(s.rank, s.course_distance);
+        if (sound_log_players()) {
+            const auto& e = cars_[i]->engine().input();
+            const auto& x = cars_[i]->exhaust().input();
+            const auto& w = cars_[i]->wind().input();
+            const float dx = s.position.x - camera.position.x, dy = s.position.y - camera.position.y, dz = s.position.z - camera.position.z;
+            const CarSound::Report& r = cars_[i]->report();
+            float wheel = 0;
+            int note = -1;
+            for (const auto& notes : r.wheel)
+                for (size_t n = 0; n < notes.size(); ++n)
+                    if (notes[n] > wheel) wheel = notes[n], note = int(n);
+            LOG_INFO("Sound players: %llu %zu %d %d %d %d %d %d %d %d %d %d %d %d %.2f turbine %.4f whine %.4f cabin %.4f wheel %.4f (%s) speed %.2f clutch %d ratio %.3f throttle %.3f", (unsigned long long)log_step_, i, e.rpm,
+                     e.left, e.right, e.doppler, x.rpm, x.left, x.right, x.doppler, w.rpm, w.left, w.right, w.doppler, double(std::sqrt(dx * dx + dy * dy + dz * dz)),
+                     double(r.turbine), double(r.whine), double(r.cabin), double(wheel), note < 0 ? "-" : CarSound::wheel_note_name(note), double(s.speed), s.clutch,
+                     double(s.gear_ratio), double(s.throttle));
+        }
     }
+    ++log_step_;
 
     // The course. The crowds' gates count the cars in the race's order (the program's list of the race's cars, sorted by
     // position: the first counts 1, each further 0.8 of the last); cars without a position stay in the grid's order.

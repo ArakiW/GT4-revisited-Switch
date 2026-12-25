@@ -7,6 +7,7 @@
 
 #include "formats/tex1.h"
 #include "gt4r/base/types.h"
+#include "gt4r/menu/spec_ii.h"
 #include "gt4r/sim/equipment.h"
 
 #include <algorithm>
@@ -222,6 +223,9 @@ std::string game_zone_of(const std::string& region);
 std::string dealer_lists_file(const std::string& region);
 
 struct GameState {
+    // Spec II's switches (spec_ii.h); not saved here: its scripts set them at every start.
+    SpecIISwitches spec_ii;
+
     // Which project and page the menus go to and came from (MGame's attributes).
     std::string major_menu_project, major_menu_page, major_menu_widget;
     std::string last_sequence = "boot", next_sequence;
@@ -287,22 +291,10 @@ struct GameState {
     // The B-spec driver's book (UserProfile +0x9C, Status +0x3E4; game_bspec.h): three tables of 8 x 8 u16, its
     // experience by the course's and the car's class.
     std::array<u16, 3 * 64> bspec_book{};
-    int withdrawn = 0, withdrawn_gt4p = 0, withdrawn_gt4 = 0, met_type = 0;
-
-    // Gran Turismo 4 Spec II (SCUS-97436 hook) runtime feature toggles & overrides.
-    struct Spec2State {
-        bool active = false;
-        bool cam_bonnet = false;          // mount 6 (bit 0 of cam_flag)
-        bool cam_roof = true;             // mount 7 (bit 3 of cam_flag; Spec II default cam_flag = 8)
-        bool cam_interior = false;        // mount 18 (bit 1 of cam_flag)
-        bool cam_raised = false;          // mount 20 (bit 4 of cam_flag)
-        bool gt3_cam = false;             // bit 2 of cam_flag: softer chase heading spring (30 / 10)
-        bool trigger_sensitivity = false; // analog L2/R2 linear sensitivity (no <<1, share=90)
-        int gauge_mode = -1;              // -1: default (view-based), 0: always full bumper gauges, 1: always small chase bar
-        int transmission_volume = 2;      // 0: Off, 1: Low, 2: Med (Spec II default), 3: High
-        int lap_override = -1;            // <=0: none; >0: override race laps (Event Synthesizer & lap multipliers)
-        bool multi_category_ai = false;   // PickUpEnemyCars ignores car category mismatch
-    } spec2;
+    int withdrawn = 0, withdrawn_gt4p = 0, met_type = 0;
+    // The online public test's profile alone: a Gran Turismo 4 save's credits brought over, the online account's name.
+    int withdrawn_gt4 = 0;
+    std::string account;
 
     // The calendar: today's day number and the diary, one event a past day, the latest last.
     static constexpr u32 kFirstDay = 2'453'462; // 2005-04-02, a new game's first day
@@ -355,6 +347,8 @@ struct GameState {
     // Everything saved that is not named above, as the last loaded game had it (a new game: as
     // the program's constructors make it). The save module writes the named fields over it.
     Bytes saved_image;
+    // The same as the release's own file had it, for a release whose game data is laid out otherwise (save::Layout::OnlineTest).
+    Bytes release_image;
 
     // The title's demonstrations (MDemonstration, Status + 0x3B018; made by 0x434590): the kind of the one chosen (0 none,
     // 1 autodemo, 2 menu, 3 replay, 4 skip_replay), its name and argument, and the counts the autodemo sequence keeps.
@@ -460,9 +454,6 @@ struct GameState {
     std::shared_ptr<struct LoggerSource> logger;
     std::array<u8, 5> logger_display{1, 1, 1, 1, 1};
 };
-
-// Parse Spec II's semicolon-delimited settings string stored in MOption::entrance_addr ("...;c=8;g=-1;tm=2") into `out`.
-bool parse_spec2_entrance_addr(const std::string& addr, GameState::Spec2State& out);
 
 // A unit by the option's name ("MPH", "HP", "FTLB", ...): what a value in the game's own unit
 // (km/h, PS, kgf.m) is multiplied by, and the unit's name as the menus write it.

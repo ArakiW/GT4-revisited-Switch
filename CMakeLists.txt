@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(GT4Revisited VERSION 0.2.2 LANGUAGES C CXX)
+project(GT4Revisited VERSION 0.3.0 LANGUAGES C CXX)
 
 # GT4 Revisited: a reimplementation of the Gran Turismo 4 engine on GT3 Revisited's engine.
 # No game data is part of this project; everything is read at runtime from the user's own
@@ -74,6 +74,9 @@ if(NINTENDO_SWITCH)
     "${DEVKITPRO}/portlibs/switch/lib/libglapi.a"
     "${DEVKITPRO}/portlibs/switch/lib/libdrm_nouveau.a"
     m)
+endif()
+if(TARGET gt3r_shader_mods)
+  target_link_libraries(gt3r_engine PUBLIC gt3r_shader_mods) # shader mods (the engine's cmake/Dependencies.cmake)
 endif()
 if(APPLE)
   target_link_libraries(gt3r_engine PUBLIC objc)
@@ -176,9 +179,12 @@ add_library(gt4r_splash STATIC ${GT4R_SPLASH_SRC})
 # game-independent part), and the online lobby without a game (its side is app/screen_online.cpp).
 set(GT3R_UI_SOURCES ${GT3R_DIR}/src/app/ui.cpp ${GT3R_DIR}/src/app/ui_font.cpp ${GT3R_DIR}/src/app/button_prompts.cpp ${GT3R_DIR}/src/app/text_keyboard.cpp
     ${GT3R_DIR}/src/app/screen_touch_overlay.cpp # (and the on-screen controls of phones and tablets)
-    ${GT3R_DIR}/src/app/menu_widgets.cpp ${GT3R_DIR}/src/app/online_lobby.cpp
+    ${GT3R_DIR}/src/app/menu_widgets.cpp ${GT3R_DIR}/src/app/online_lobby.cpp ${GT3R_DIR}/src/app/online_lobby_pages.cpp
+    ${GT3R_DIR}/src/app/lobby_pickers.cpp ${GT3R_DIR}/src/app/opponent_grid.cpp # (its car, course and CPU car pages)
+    ${GT3R_DIR}/src/app/online_race_ui.cpp # (and the players' names and list over an online race)
     ${GT3R_DIR}/src/app/camera_editor.cpp # (and the camera editor, Settings -> Cameras)
     ${GT3R_DIR}/src/app/replay_timeline.cpp ${GT3R_DIR}/src/app/replay_scrubber.cpp # (and the replays' timeline and scrubbing)
+    ${GT3R_DIR}/src/app/shader_wait.cpp # (and the page that holds the game as it opens until its 3D pipelines are built)
     ${GT3R_DIR}/src/app/video_export.cpp) # (and a replay's video export: its setup panel, renders and output)
 
 # ---------------------------------------------------------------------------

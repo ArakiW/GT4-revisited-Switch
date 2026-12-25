@@ -217,7 +217,7 @@ private:
         const std::string region = app.disc() ? app.disc()->info().region : std::string("us");
         std::set<std::string> seen;
         for (const menu::SaveEditor::Course& c : editor.courses()) {
-            if (!seen.insert(c.label).second || !vfs->exists("crs/" + c.label)) continue;
+            if (!seen.insert(c.label).second || c.photo || !vfs->exists("crs/" + c.label)) continue;
             courses_.push_back({c.label, can_show(c.name) ? c.name : c.label});
         }
         for (const db::CourseEntry& c : app.db()->courses())
@@ -336,8 +336,12 @@ private:
     const std::vector<ModEventCar>& race_pool(const ModEventRace& r) const { return !ed_.championship && !r.opponents.empty() ? r.opponents : ed_.field; }
     int racing_you(const ModEventRace& r) {
         const int most = course_room(r.course);
-        const int n = r.cars > 0 ? r.cars : std::min(int(race_pool(r).size()), kMaxOpponents);
-        return std::clamp(n, 1, most);
+        const int n = r.cars >= 0 ? r.cars : std::min(int(race_pool(r).size()), kMaxOpponents);
+        return std::clamp(n, 0, most);
+    }
+    // Whether a race draws opponents from an empty lineup (a race with none needs no cars).
+    bool lacks_opponents() const {
+        return std::any_of(ed_.races.begin(), ed_.races.end(), [this](const ModEventRace& r) { return r.cars != 0 && race_pool(r).empty(); });
     }
 
     // ---- Pages ---------------------------------------------------------------------------------------------------------
@@ -460,7 +464,7 @@ private:
         r.action(tr("Export .zip", "导出 .zip 赛事包", "匯出 .zip 賽事包", ".zip 出力"), "",
                  tr("save it as a mod others install from the Mods page", "导出为可分享的 Mod 压缩包", "匯出為可分享的 Mod 壓縮包", "Mod画面から導入できるzipで保存"),
                  [this] {
-                     if (ed_.field.empty()) return void(note_ = tr("Choose its opponents first.", "请先添加对手车辆。", "請先新增對手車輛。", "先にライバルを設定してください。"));
+                     if (lacks_opponents()) return void(note_ = tr("Choose its opponents first.", "请先添加对手车辆。", "請先新增對手車輛。", "先にライバルを設定してください。"));
                      export_window_.save_file(app_, kZipFilters, 1, (id_.empty() ? db::mod_event_id(ed_.title) : id_) + ".zip");
                  });
         if (!id_.empty())
@@ -516,9 +520,9 @@ private:
         }
         {
             const int most = course_room(race.course), now = racing_you(race);
-            std::vector<std::string> counts;
+            std::vector<std::string> counts{tr("None", "无", "無", "なし")};
             for (int n = 1; n <= most; ++n) counts.push_back(count_of(size_t(n), "car", "cars", "辆", "輛", "台"));
-            r.choice(tr("Racing you", "同场对手数", "同場對手數", "出走ライバル数"), counts, size_t(now - 1), [&race, this](size_t i) { race.cars = int(i) + 1, dirty_ = true; });
+            r.choice(tr("Racing you", "同场对手数", "同場對手數", "出走ライバル数"), counts, size_t(now), [&race, this](size_t i) { race.cars = int(i), dirty_ = true; });
         }
         r.choice(tr("Start", "发车方式", "發車方式", "スタート方式"),
                  {tr("The course's", "赛道默认", "賽道預設", "コース標準"), tr("Standing", "静止发车", "靜止發車", "スタンディング"), tr("Rolling", "动态发车", "動態發車", "ローリング")},
@@ -527,12 +531,14 @@ private:
             r.choice(tr("Tire wear", "轮胎损耗", "輪胎損耗", "タイヤ摩耗"),
                      {tr("The hall's", "沿用赛场默认", "沿用賽場預設", "ホール標準"), tr("Off", "关", "關", "オフ"), tr("On", "开", "開", "オン")},
                      size_t(std::clamp(race.wear, -1, 1) + 1), [&race, this](size_t i) { race.wear = int(i) - 1, dirty_ = true; });
-        r.choice(tr("Grid", "发车排序", "發車排序", "グリッド順"),
-                 {tr("The game's", "游戏默认", "遊戲預設", "ゲーム標準"), tr("As listed", "按列表顺序", "依列表順序", "リスト順")},
-                 race.grid == 1 ? 1 : 0, [&race, this](size_t i) { race.grid = int(i), dirty_ = true; });
-        r.choice(tr("Your place", "玩家发车位", "玩家發車位", "自車グリッド"),
-                 {tr("Last", "末尾发车", "末尾發車", "最後尾"), tr("1st (pole)", "第 1 位（杆位）", "第 1 位（桿位）", "1番手（ポール）")},
-                 race.place == 1 ? 1 : 0, [&race, this](size_t i) { race.place = int(i), dirty_ = true; });
+        if (race.cars != 0) {
+            r.choice(tr("Grid", "发车排序", "發車排序", "グリッド順"),
+                     {tr("The game's", "游戏默认", "遊戲預設", "ゲーム標準"), tr("As listed", "按列表顺序", "依列表順序", "リスト順")},
+                     race.grid == 1 ? 1 : 0, [&race, this](size_t i) { race.grid = int(i), dirty_ = true; });
+            r.choice(tr("Your place", "玩家发车位", "玩家發車位", "自車グリッド"),
+                     {tr("Last", "末尾发车", "末尾發車", "最後尾"), tr("1st (pole)", "第 1 位（杆位）", "第 1 位（桿位）", "1番手（ポール）")},
+                     race.place == 1 ? 1 : 0, [&race, this](size_t i) { race.place = int(i), dirty_ = true; });
+        }
         r.heading("");
         put_back_row(r);
         r.action(armed_ ? tr("Remove: press again", "确认移除（再按一次）", "確認移除（再按一次）", "削除：もう一度押す") : tr("Remove race", "移除此场比赛", "移除此場比賽", "このレースを削除"), "",
@@ -691,26 +697,39 @@ private:
         const std::string won = ed_.championship ? tr("winning the championship", "赢得锦标赛", "贏得錦標賽", "チャンピオンシップ優勝")
                               : ed_.races.size() == 1 ? tr("winning the race", "赢得比赛", "贏得比賽", "レース優勝")
                                                       : tr("winning every race", "赢得全部比赛", "贏得全部比賽", "全勝");
-        PageRow& car = r.action(tr("Prize car", "奖励车", "獎勵車", "プレゼントカー"),
-                                ed_.prize_cars.empty() ? std::string(tr("None", "无", "無", "なし")) : cars_->name(ed_.prize_cars.front().car),
-                                std::string(tr("choose a car, given once for ", "选择首次获胜赠送车辆：", "選擇首次獲勝贈送車輛：", "初回優勝時の贈呈車：")) + won,
-                                [this] {
-                                    go_ = [this] {
-                                        CarPickerOptions o;
-                                        o.title = tr("EVENT CREATOR: THE PRIZE CAR", "赛事编辑器：选择奖励车", "賽事編輯器：選擇獎勵車", "イベント作成：プレゼントカー");
-                                        if (!ed_.prize_cars.empty()) o.now = {ed_.prize_cars.front().car, std::max(0, ed_.prize_cars.front().paint)};
-                                        app_.push(make_car_picker(app_, cars_, o, [this](const PickedCar& c) {
-                                            ed_.prize_cars = {{c.label, c.paint}}, dirty_ = true;
-                                        }));
-                                    };
-                                });
-        if (!ed_.prize_cars.empty()) {
-            car.other = [this] { ed_.prize_cars.clear(), dirty_ = true; }, car.other_hint = tr("none", "清除", "清除", "なし");
-            ModEventPrize& pc = ed_.prize_cars.front();
+        // Two to four cars go to the roulette (menu/prize_roulette.h), which draws one at every win; single races of more than
+        // one race give one car.
+        const size_t room = ed_.prize_room();
+        auto choose = [this](size_t at) {
+            go_ = [this, at] {
+                CarPickerOptions o;
+                o.title = tr("EVENT CREATOR: THE PRIZE CAR", "赛事编辑器：选择奖励车", "賽事編輯器：選擇獎勵車", "イベント作成：プレゼントカー");
+                if (at < ed_.prize_cars.size()) o.now = {ed_.prize_cars[at].car, std::max(0, ed_.prize_cars[at].paint)};
+                app_.push(make_car_picker(app_, cars_, o, [this, at](const PickedCar& c) {
+                    if (at < ed_.prize_cars.size()) ed_.prize_cars[at] = {c.label, c.paint};
+                    else ed_.prize_cars.push_back({c.label, c.paint});
+                    dirty_ = true;
+                }));
+            };
+        };
+        const bool several = ed_.prize_cars.size() > 1 && room > 1;
+        for (size_t i = 0; i < std::min(ed_.prize_cars.size(), room); ++i) {
+            PageRow& car = r.action(i == 0 ? tr("Prize car", "奖励车", "獎勵車", "プレゼントカー") : tr("or", "或", "或", "または"),
+                                    cars_->name(ed_.prize_cars[i].car),
+                                    several ? std::string(tr("choose a car; the roulette picks one for ", "选择奖励车；每次获胜通过轮盘抽取一辆：", "選擇獎勵車；每次獲勝透過輪盤抽取一輛：", "車を選択（優勝ごとにルーレット抽選）：")) + won
+                                            : std::string(tr("choose a car, given for ", "选择获胜赠送车辆：", "選擇獲勝贈送車輛：", "優勝時の贈呈車：")) + won,
+                                    [choose, i] { choose(i); });
+            car.other = [this, i] { ed_.prize_cars.erase(ed_.prize_cars.begin() + s64(i)), dirty_ = true; },
+            car.other_hint = several ? tr("take it out", "移除", "移除", "外す") : tr("none", "清除", "清除", "なし");
             std::vector<std::string> pn = {tr("Random", "随机颜色", "隨機顏色", "ランダム")};
-            for (const CarCatalog::Paint& pt : cars_->paints(pc.car)) pn.push_back(pt.name);
-            r.choice(tr("Its color", "车漆颜色", "車漆顏色", "ボディカラー"), pn, size_t(std::clamp(pc.paint + 1, 0, int(pn.size()) - 1)), [this, &pc](size_t k) { pc.paint = int(k) - 1, dirty_ = true; });
+            for (const CarCatalog::Paint& pt : cars_->paints(ed_.prize_cars[i].car)) pn.push_back(pt.name);
+            r.choice(tr("Its color", "车漆颜色", "車漆顏色", "ボディカラー"), pn, size_t(std::clamp(ed_.prize_cars[i].paint + 1, 0, int(pn.size()) - 1)),
+                     [this, i](size_t k) { ed_.prize_cars[i].paint = int(k) - 1, dirty_ = true; });
         }
+        if (ed_.prize_cars.empty()) r.action("Prize car", "None", "choose a car, given for " + won, [choose] { choose(0); });
+        else if (ed_.prize_cars.size() < room)
+            r.action("", "Add a car for the roulette", "with two to four cars the roulette picks one for " + won + ", every time",
+                     [choose, at = ed_.prize_cars.size()] { choose(at); });
         r.heading("");
         put_back_row(r);
     }
@@ -866,7 +885,9 @@ private:
                 for (const ModEventRace& r : d.races) races += (races.empty() ? "" : ", ") + course_name(r.course);
                 line(races, colors::kDim);
                 line(std::string(tr("1st: ", "冠军奖金：", "冠軍獎金：", "1位賞金：")) + money(d.prizes[0]), colors::kDim);
-                if (!d.prize_cars.empty()) line(std::string(tr("Prize car: ", "奖励车：", "獎勵車：", "プレゼントカー：")) + cars_->name(d.prize_cars.front().car), colors::kDim);
+                std::string prizes;
+                for (size_t i = 0; i < std::min(d.prize_cars.size(), d.prize_room()); ++i) prizes += (i ? " / " : "") + cars_->name(d.prize_cars[i].car);
+                if (!prizes.empty()) line(std::string(tr("Prize car: ", "奖励车：", "獎勵車：", "プレゼントカー：")) + prizes, colors::kDim);
             } else {
                 line(tr("Make your own Gran Turismo mode events: the courses, the laps and the cars you race, single races or a championship, the prize money and a prize car. Gran Turismo mode lists them in the hall you choose.",
                         "创建专属 GT 生涯赛事：自定义赛道、圈数、对手阵容、单场或锦标赛、奖金与奖励车，并在所选赛场中游玩。",
@@ -888,7 +909,7 @@ private:
             if (!ticket_.tex) ui.text_center_in(ticket.x, ticket.w, ticket.y + ticket.h / 2 - 5, tr("No ticket", "无图标图片", "無圖示圖片", "アイコンなし"), colors::kDim);
             y += ticket.h + 8;
             line(std::string(tr("In Gran Turismo mode: ", "GT 模式入口：", "GT 模式入口：", "GTモード配置先：")) + destination(ed_.league), colors::kDim);
-            if (ed_.field.empty()) line(tr("No opponents yet.", "尚未添加对手车辆。", "尚未新增對手車輛。", "ライバルがまだありません。"), colors::kBad);
+            if (lacks_opponents()) line(tr("No opponents yet.", "尚未添加对手车辆。", "尚未新增對手車輛。", "ライバルがまだありません。"), colors::kBad);
         } else if (p.kind == Page::Race && p.race >= 0 && p.race < int(ed_.races.size())) {
             const ModEventRace& r = ed_.races[size_t(p.race)];
             line(course_name(r.course), colors::kAccent);
@@ -912,7 +933,21 @@ private:
                  colors::kDim);
         } else if (p.kind == Page::Prizes) {
             line(std::string(tr("Up to ", "单项最高奖金：", "單項最高獎金：", "上限：")) + money(max_prize_) + tr(" a place, what this disc's races pay.", "。", "。", "。"), colors::kDim);
-            line(tr("The prize car is given once, the first time the event is won.", "奖励车仅在首次赢得赛事时赠送一次。", "獎勵車僅在首次贏得賽事時贈送一次。", "プレゼントカーは初回優勝時に1度だけ贈られます。"), colors::kDim);
+            line(ed_.prize_cars.size() > 1 && ed_.prize_room() > 1
+                     ? tr("The roulette picks one of the prize cars every time the event is won; a car listed twice comes up twice as often.",
+                          "每次赢得赛事时将通过轮盘抽取一辆奖励车；重复添加同一辆车可提高中奖概率。",
+                          "每次贏得賽事時將透過輪盤抽取一輛獎勵車；重複新增同一輛車可提高中獎機率。",
+                          "優勝するたびにルーレットで1台抽選されます。同じ車を複数入れると当選確率が上がります。")
+                 : ed_.championship
+                     ? tr("The prize car is given every time the championship is won.",
+                          "每次赢得锦标赛都会赠送奖励车。",
+                          "每次贏得錦標賽都會贈送獎勵車。",
+                          "チャンピオンシップ優勝ごとにプレゼントカーが贈られます。")
+                     : tr("The prize car is given once, the first time the event is won.",
+                          "奖励车仅在首次赢得赛事时赠送一次。",
+                          "獎勵車僅在首次贏得賽事時贈送一次。",
+                          "プレゼントカーは初回優勝時に1度だけ贈られます。"),
+                 colors::kDim);
         } else if (p.kind == Page::Points) {
             line(tr("The points each place scores in a round of the championship.", "锦标赛每回合各名次获得的积分。", "錦標賽每回合各名次獲得的積分。", "チャンピオンシップ各戦の順位別ポイント。"), colors::kDim);
         } else if (p.kind == Page::Rules || p.kind == Page::Allowed) {
@@ -999,7 +1034,7 @@ private:
         ed_.id = id_;
         // A race draws no more cars than its course holds.
         for (ModEventRace& r : ed_.races)
-            if (r.cars > course_room(r.course) || (r.cars == 0 && course_room(r.course) < kMaxOpponents)) r.cars = course_room(r.course);
+            if (r.cars > course_room(r.course) || (r.cars < 0 && course_room(r.course) < kMaxOpponents)) r.cars = course_room(r.course);
         // The tunes a lineup still names (a car switched back leaves its tune behind).
         std::erase_if(ed_.tunes, [this](const ModEventTune& t) {
             const auto named = [&](const std::vector<ModEventCar>& v) {
@@ -1007,6 +1042,8 @@ private:
             };
             return !named(ed_.field) && std::none_of(ed_.races.begin(), ed_.races.end(), [&](const ModEventRace& r) { return named(r.opponents); });
         });
+        // Single races of more than one race give one car: the prize page shows only the first, and only it is kept.
+        if (ed_.prize_cars.size() > ed_.prize_room()) ed_.prize_cars.resize(ed_.prize_room());
         if (!banner_.save(dir, id_, ed_.picture) || !ticket_.save(dir, id_, ed_.icon))
             return void(note_ = tr("Could not save the picture.", "无法保存图片。", "無法儲存圖片。", "画像を保存できませんでした。"));
         const std::string text = gt3r::data::format_mod_event(ed_);

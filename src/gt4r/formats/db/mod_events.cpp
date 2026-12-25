@@ -195,6 +195,13 @@ ModEvents ModEvents::build(SpecDb& db, std::string_view list) {
             for (size_t e = 0; e < 3; ++e) skill_rows[e] = race_table->row(get32(a, 8 * e));
             if (std::any_of(skill_rows.begin(), skill_rows.end(), [](ByteSpan r) { return r.size() < 0x63; })) skill_rows = {};
         }
+    // (The online public test has no car with all three: the Formula Gran Turismo's, the one the other releases have, by their names.)
+    if (const Labels* races = db.labels("RACE"); races && skill_rows[0].empty()) {
+        const char* const names[3] = {"formula", "formula_n", "formula_h"};
+        for (size_t e = 0; e < 3; ++e)
+            if (const std::optional<u32> id = races->id(names[e])) skill_rows[e] = race_table->row(*id);
+        if (std::any_of(skill_rows.begin(), skill_rows.end(), [](ByteSpan r) { return r.size() < 0x63; })) skill_rows = {};
+    }
     u8 wear_on = 0;
     for (size_t i = 0; i < race_table->size() && !wear_on; ++i)
         if (race_table->row_at(i).size() > 0x4F) wear_on = race_table->row_at(i)[0x4F];
@@ -387,9 +394,9 @@ ModEvents ModEvents::build(SpecDb& db, std::string_view list) {
             if (!cars || !cars->id(p.car)) st.warnings.push_back("prize car not found: " + p.car);
             else s.prize_cars.emplace_back(p.car, p.paint);
         }
-        if (s.prize_cars.size() > 1) {
-            st.warnings.push_back("this game gives one prize car for an event: " + s.prize_cars.front().first);
-            s.prize_cars.resize(1);
+        if (s.prize_cars.size() > def->prize_room()) {
+            st.warnings.push_back("single races of more than one race give one prize car: " + s.prize_cars.front().first);
+            s.prize_cars.resize(def->prize_room());
         }
         // Optional [entry] allowed = car1, car2, ... -> ALLOW_ENTRY row.
         u32 allow_id = 0xFFFFFFFFu;
@@ -423,7 +430,7 @@ ModEvents ModEvents::build(SpecDb& db, std::string_view list) {
             put32(row, 0x08, allow_id), put32(row, 0x0C, allow_id == 0xFFFFFFFFu ? 0xFFFFFFFFu : 0);
             for (size_t k = 0; k < 6; ++k) put16(row, 0x20 + 2 * k, std::min<u32>(def->prizes[k] / 100, 0xFFFF));
             put16(row, 0x2C, s.championship ? std::min<u32>(def->bonus / 100, 0x7FFF) : 0);
-            row[0x3E] = u8(std::min<size_t>(kMaxGrid, r.cars > 0 ? size_t(r.cars) + 1 : kMaxGrid));
+            row[0x3E] = u8(std::min<size_t>(kMaxGrid, r.cars >= 0 ? size_t(r.cars) + 1 : kMaxGrid)); // (cars = 0: the player alone)
             row[0x43] = u8(std::clamp(r.laps, 1, 99));
             row[0x45] = u8(gt4_license(def->license));
             row[0x46] = u8(gt4_drivetrain(def->drivetrain));

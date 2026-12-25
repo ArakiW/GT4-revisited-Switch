@@ -54,53 +54,12 @@ const Default kDefaults[] = {
     {"LAN_heavy", 0}, {"LAN_player_num", 1}, {"LAN_auto_connect", 0}, {"LAN_auto_machine_num", 1}, {"LAN_auto_machine_idx", 0},
     {"event_name", std::string()}, {"arcade_time_limit", 0}, {"default_language", std::string("US")}, {"unit_velocity", std::string("KMPH")}, {"unit_power", std::string("PS")},
     {"unit_torque", std::string("KGFM")},
-    // Online Public Beta / Spec II (SCUS-97436) option attributes (Spec II persists all its settings inside entrance_addr).
-    {"entrance_addr", std::string()}, {"entrance_port", 10071}, {"use_upnp", 1}, {"udp_bind_port_setting", 0}, {"udp_bind_port", 10071},
-    {"professional_control_1p", 0}, {"professional_control_2p", 0}, {"strict_judgment", 0}, {"display_license_bestline", 0}, {"no_photo_license", 0},
 };
 
 } // namespace
 
 std::string game_zone_of(const std::string& region) {
     return region == "us" ? "US" : region == "uk" ? "EU" : region == "kr" ? "KR" : region == "cn" ? "CN" : "JP";
-}
-
-bool parse_spec2_entrance_addr(const std::string& addr, GameState::Spec2State& out) {
-    if (addr.empty()) return false;
-    bool found = false;
-    size_t pos = 0;
-    while (pos < addr.size()) {
-        const size_t sep = addr.find(';', pos);
-        const size_t end = sep == std::string::npos ? addr.size() : sep;
-        const size_t eq = addr.find('=', pos);
-        if (eq != std::string::npos && eq < end) {
-            const std::string_view k(addr.data() + pos, eq - pos);
-            const int v = std::atoi(addr.c_str() + eq + 1);
-            if (k == "c") {
-                out.active = true;
-                out.cam_bonnet = (v & 1) != 0;
-                out.cam_interior = (v & 2) != 0;
-                out.gt3_cam = (v & 4) != 0;
-                out.cam_roof = (v & 8) != 0;
-                out.cam_raised = (v & 16) != 0;
-                found = true;
-            } else if (k == "g") {
-                out.active = true;
-                out.gauge_mode = v;
-                found = true;
-            } else if (k == "tm") {
-                out.active = true;
-                out.transmission_volume = std::clamp(v, 0, 3);
-                found = true;
-            } else if (k == "r" || k == "so" || k == "as" || k == "vm") {
-                out.active = true;
-                found = true;
-            }
-        }
-        if (sep == std::string::npos) break;
-        pos = sep + 1;
-    }
-    return found;
 }
 
 std::string dealer_lists_file(const std::string& region) {
@@ -182,7 +141,7 @@ std::string GameState::option_text(const std::string& name) const {
     return b;
 }
 
-GameState::Unit velocity_unit_of(const std::string& u) { return u == "MPH" ? GameState::Unit{0.621371f, "mph"} : GameState::Unit{1.0f, "km/h"}; }
+GameState::Unit velocity_unit_of(const std::string& u) { return u == "MPH" ? GameState::Unit{std::bit_cast<float>(u32(0x3F1F136A)), "mph"} : GameState::Unit{1.0f, "km/h"}; }
 
 GameState::Unit power_unit_of(const std::string& u) {
     // The factors as the program's conversions load them (0x4729A0's table at 0x6AD460: 0x4729D0 for HP and BHP, 0x4729E8
@@ -252,7 +211,6 @@ void GameState::options_from_text(const std::string& text) {
         } else if (value.find_first_of(".eE") != std::string::npos) options[name] = std::strtof(value.c_str(), nullptr);
         else options[name] = s32(std::strtol(value.c_str(), nullptr, 10));
     }
-    if (const std::string addr = option_text("entrance_addr"); !addr.empty()) parse_spec2_entrance_addr(addr, spec2);
 }
 
 CarRecord::CarRecord() {
@@ -366,7 +324,8 @@ void GameState::new_game() {
     bgm_playlist.seed = 0x3355, slide_playlist.seed = 0x3476;
     money = 0, username.clear(), password.clear(), last_entry_name.clear();
     score = 0, total_prize_money = 0, total_prize_cars = 0, rank_counts = {}, aspec_distance = 0, bspec_distance = 0, bspec_book = {};
-    withdrawn = 0, withdrawn_gt4p = 0, withdrawn_gt4 = 0, met_type = 0;
+    withdrawn = 0, withdrawn_gt4p = 0, met_type = 0;
+    withdrawn_gt4 = 0, account.clear();
     today = kFirstDay, diary.clear();
     garage.clear(), riding_car = -1, garage_key = 0, garage_serial = 0, garage_kept = {};
     race_units.fill(0x0000FFF0u); // type none, the three results none, score 0
@@ -383,7 +342,7 @@ void GameState::new_game() {
     suspended_racecode.clear(), suspended = 0, suspended_session = 0;
     championship_rest.assign(0x88 - 0x22, 0);
     saved_menu_depth = -1, saved_menu_stack.assign(0x100, 0);
-    saved_image.clear();
+    saved_image.clear(), release_image.clear();
 }
 
 void GameState::put_day(const DayEvent& e) {

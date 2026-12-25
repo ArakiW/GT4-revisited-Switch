@@ -16,6 +16,7 @@
 #include "gt4r/menu/project.h"
 #include "gt4r/net/identity.h"
 #include "gt4r/platform/memory.h"
+#include "disc/disc.h"
 #include "gt4r_version.h"
 
 #include <algorithm>
@@ -148,9 +149,9 @@ public:
         const DiscInfo& d = app.disc()->info();
         ui.text(24, 32, d.description, colors::kAccent);
         const char* disc_note = d.verified ? ""
-                              : d.modified ? tr("  (a modified copy)", "  （修改版镜像）", "  （修改版映像）", "  （改変コピー）")
-                                           : tr("  (not a tested release: some things may not work)", "  （未经验证版本：部分功能可能异常）", "  （未經驗證版本：部分功能可能異常）", "  （未検証リリース：一部動作しない場合があります）");
-        ui.text(24, 44, (d.serial.empty() ? std::string() : d.key + "  v" + d.version) + disc_note, colors::kDim);
+                              : d.modified ? tr("  (modified release)", "  （修改版镜像）", "  （修改版映像）", "  （改変コピー）")
+                                           : tr("  (unknown release, compatibility may vary)", "  （未经验证版本：部分功能可能异常）", "  （未經驗證版本：部分功能可能異常）", "  （未検証リリース：一部動作しない場合があります）");
+        ui.text(24, 44, (d.serial.empty() ? std::string() : gt3r::short_serial(d.serial) + "  v" + d.version) + disc_note, colors::kDim);
         const float row = items_.size() > 12 ? 19.0f : items_.size() > 11 ? 20.0f : 22.0f;
         const float y0 = items_.size() > 12 ? 66.0f : 76.0f;
         mouse_.begin();
@@ -168,25 +169,30 @@ public:
             for (const std::string& line : Ui::wrap(items_[size_t(std::clamp(sel_, 0, int(items_.size()) - 1))].help, 280)) ui.text(340, y, line, colors::kText), y += 12;
         y += 10;
         if (!developer_) {
-            const char* back_tip = app.disc()->info().game == Game::Prologue
+            const char* back_tip = d.game == Game::Prologue
                 ? (app.touch_ui()
-                    ? tr("In the game, tap GT4R menu beside the title to come back here.",
+                    ? tr("Tap GT4R menu on the title screen to return here.",
                          "游戏中点击标题旁的 GT4R menu 即可返回此处。",
                          "遊戲中點擊標題旁的 GT4R menu 即可返回此處。",
                          "ゲーム中、タイトル横の GT4R menu をタップするとここに戻ります。")
-                    : tr("In the game, press {Select} on the title, or click GT4R menu beside it, to come back here.",
+                    : tr("On the title screen, press {Select} or click GT4R menu to return here.",
                          "在游戏标题画面按 {Select}，或点击标题旁的 GT4R menu 即可返回此处。",
                          "在遊戲標題畫面按 {Select}，或點擊標題旁的 GT4R menu 即可返回此處。",
                          "ゲームのタイトル画面で {Select} を押すか、横の GT4R menu を選ぶとここに戻ります。"))
                 : (app.touch_ui()
-                    ? tr("In the game, tap GT4R menu beside the title or Gran Turismo mode's map to come back here.",
+                    ? tr("Tap GT4R menu on the title screen or the GT Mode map to return here.",
                          "游戏中点击标题或 GT 生涯地图旁的 GT4R menu 即可返回此处。",
                          "遊戲中點擊標題或 GT 生涯地圖旁的 GT4R menu 即可返回此處。",
                          "ゲーム中、タイトルや GT モードのマップ横の GT4R menu をタップするとここに戻ります。")
-                    : tr("In the game, press {Select} on the title or Gran Turismo mode's map, or click GT4R menu beside them, to come back here.",
-                         "在标题画面或 GT 生涯地图按 {Select}，或点击一旁的 GT4R menu 即可返回此处。",
-                         "在標題畫面或 GT 生涯地圖按 {Select}，或點擊一旁的 GT4R menu 即可返回此處。",
-                         "タイトル画面や GT モード地図で {Select} を押すか、横の GT4R menu を選ぶとここに戻ります。"));
+                    : d.mod == DiscMod::SpecII // Select opens the Quick Menu on the map.
+                        ? tr("To return here, press {Select} on the title screen. You can also click GT4R menu there or on the GT Mode map.",
+                             "在标题画面按 {Select}，或点击标题与 GT 生涯地图旁的 GT4R menu 即可返回此处。",
+                             "在標題畫面按 {Select}，或點擊標題與 GT 生涯地圖旁的 GT4R menu 即可返回此處。",
+                             "タイトル画面で {Select} を押すか、タイトルや GT モード地図横の GT4R menu を選ぶとここに戻ります。")
+                        : tr("To return here, press {Select} or click GT4R menu on the title screen or GT Mode map.",
+                             "在标题画面或 GT 生涯地图按 {Select}，或点击一旁的 GT4R menu 即可返回此处。",
+                             "在標題畫面或 GT 生涯地圖按 {Select}，或點擊一旁的 GT4R menu 即可返回此處。",
+                             "タイトル画面や GT モード地図で {Select} を押すか、横の GT4R menu を選ぶとここに戻ります。"));
             for (const std::string& line : Ui::wrap(back_tip, 280))
                 ui.text(340, y, line, colors::kDim), y += 12;
         }
@@ -243,15 +249,22 @@ private:
                                             "グランツーリスモ4を最初から起動します。"),
                               7});
             if (!prologue) {
-                const std::vector<race::suspend::SuspendedRun> runs = suspend_saves_of(app).runs();
-                if (!runs.empty())
-                    items_.push_back({tr("Resume race", "继续中途比赛", "繼續中途比賽", "中断レースを再開"),
+                const auto runs = suspend_saves_of(app).runs(race::suspend::RunList::IncludeOlder);
+                if (!runs.empty()) {
+                    const bool older = runs.front().older_format();
+                    items_.push_back({older ? tr("Suspended race", "旧版中途比赛", "舊版中途比賽", "中断レース(旧形式)")
+                                            : tr("Resume race", "继续中途比赛", "繼續中途比賽", "中断レースを再開"),
                                       race::suspend::run_title(runs.front()),
-                                      tr("Continue a suspended race.",
-                                         "继续之前中断保存的比赛。",
-                                         "繼續之前中斷儲存的比賽。",
-                                         "中断保存したレースを再開します。"),
+                                      older ? tr("Use the version that saved this race to continue it.",
+                                                 "此中途存档由旧版本保存，请使用原版本继续。",
+                                                 "此中途存檔由舊版本儲存，請使用原版本繼續。",
+                                                 "このレースを保存したバージョンで再開してください。")
+                                            : tr("Continue a suspended race.",
+                                                 "继续之前中断保存的比赛。",
+                                                 "繼續之前中斷儲存的比賽。",
+                                                 "中断保存したレースを再開します。"),
                                       32});
+                }
             }
             items_.push_back({tr("Quick race", "快速比赛", "快速比賽", "クイックレース"), "",
                               prologue ? tr("Arcade's single race on any of its courses with any of its cars. Nothing is saved to your game.",

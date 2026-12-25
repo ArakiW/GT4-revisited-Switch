@@ -82,13 +82,17 @@ void DriveCamera::step(const CarState& car, float h) {
     // The chase view's heading follows the car's through a spring of 120 / 15, its pitch through
     // one of 20 / 10. (Prologue's heading: 30 / 10, 0x47E478 and 0x47E480 in SCAJ-20066, stepped at 0x2DACE0.)
     const float e = wrap(car_heading(car) - heading_);
-    const float a = (prologue_ || gt3_chase_) ? 30.0f * e - 10.0f * heading_rate_ : 120.0f * e - 15.0f * heading_rate_;
+    const float a = prologue_ ? 30.0f * e - 10.0f * heading_rate_ : 120.0f * e - 15.0f * heading_rate_;
     heading_rate_ += (heading_accel_ + a) * 0.5f * h;
     heading_accel_ = a;
     heading_ = wrap(heading_ + heading_rate_ * h);
     const float ep = wrap(car_pitch(car) - pitch_);
     pitch_rate_ += (20.0f * ep - 10.0f * pitch_rate_) * h;
     pitch_ = wrap(pitch_ + pitch_rate_ * h);
+    if (car.follow_given) { // (the simulation's own follower: the online public test's program, Spec II's)
+        heading_ = wrap(car_heading(car) - car.follow_heading), pitch_ = wrap(car_pitch(car) - car.follow_pitch);
+        heading_rate_ = heading_accel_ = pitch_rate_ = 0;
+    }
 
     // The in-car view's nod: three times the body's pitch against the road under it (the line
     // from the rear wheels' contacts to the front ones'), at most 3.5 degrees of it, on a spring
@@ -223,8 +227,8 @@ ViewPose DriveCamera::pose(const CarState& car, const Mat4& body, std::span<cons
         m.pos.x += 2 * std::clamp(shake_side_.x, -1.0f, 1.0f), m.pos.y -= 2 * std::clamp(shake_heave_.x, -1.0f, 1.0f);
     p.eye = origin + right * m.pos.x + up * m.pos.y - ahead * m.pos.z;
     if (mount == kInCar) {
-        // (the simulation's sway, read at 0x34A760; Prologue's in-car view, 0x2F8FC0 in SCAJ-20066, has only the shake; Spec II disables sway)
-        const float nod = (prologue_ || no_nod_) ? 0.0f : car.nod_given ? car.nod : nod_;
+        // (the simulation's sway, read at 0x34A760; Prologue's in-car view, 0x2F8FC0 in SCAJ-20066, has only the shake)
+        const float nod = prologue_ ? 0.0f : car.nod_given ? car.nod : nod_;
         ahead = turn(ahead, right, nod), up = turn(up, right, nod);
         p.fov = kOnBoardAngle;
         if (look_back) ahead = ahead * -1.0f, right = right * -1.0f;
@@ -263,7 +267,7 @@ ViewPose DriveCamera::pose(const CarState& car, const Mat4& body, std::span<cons
         p.fov = m.zoom > 0.1f && std::isfinite(m.zoom) ? 2 * std::atan(1.0f / m.zoom) : kOnBoardAngle;
     }
     p.view = view_of(p.eye, right, up, ahead);
-    p.body_hidden = (m.flags & 2) == 0;
+    p.body_hidden = (m.flags & 2) == 0 || (spec_ii_ && look_back && mount >= kSpecBonnet);
     return p;
 }
 

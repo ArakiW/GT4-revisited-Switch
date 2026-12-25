@@ -9,6 +9,7 @@
 #include "gt4r/app/page.h"
 #include "gt4r/app/ui_lang.h"
 #include "gt4r/input/player_controls.h"
+#include "platform/render_scale.h"
 
 #include <algorithm>
 #include <cctype>
@@ -317,6 +318,21 @@ private:
                          return std::string(b);
                      },
                      [&in, p](float v) { in.set_steering_curve(p, v); });
+#if !GT3R_XR
+        // Mouse steering (ours, the engine's as GT3 Revisited has it; computers): the arrow's place across the window steers like
+        // a wheel, its middle straight ahead; with the pedals, the left button accelerates and the right one brakes. It adds to
+        // the race controls in use.
+        if (!gt3r::platform::is_mobile()) {
+            using MS = gt3r::InputManager::MouseSteering;
+            const MS ms = in.mouse_steering(p);
+            rows_.pick("Mouse steering", {{"off", "Off"}, {"steer", "Steer"}, {"pedals", "Steer, left button gas, right button brake"}},
+                       ms == MS::Pedals ? "pedals" : ms == MS::Steer ? "steer" : "off",
+                       [&in, p](const std::string& v) { in.set_mouse_steering(p, v == "pedals" ? MS::Pedals : v == "steer" ? MS::Steer : MS::Off); });
+            if (ms != MS::Off)
+                rows_.slider("Mouse steering width, lock to lock", in.mouse_steering_width(p), gt3r::InputManager::kMouseWidthMin, gt3r::InputManager::kMouseWidthMax, 0.05f,
+                             [](float v) { return percent(v) + " of the window"; }, [&in, p](float v) { in.set_mouse_steering_width(p, v); });
+        }
+#endif
         gt3r::ForceFeedbackConfig ffb = in.ffb_config();
         const auto set_ffb = [&in, ffb](auto&& change) {
             gt3r::ForceFeedbackConfig c = ffb;
@@ -353,6 +369,8 @@ private:
                 if (o) o->set_vibration(p, v != "off");
                 if (v != "off") in.set_rumble_mode(p, v);
             });
+            rows_.slider("Rumble strength", in.rumble_strength(p), 0, gt3r::InputManager::kRumbleStrengthMax, 0.05f, percent,
+                         [&in, p](float v) { in.set_rumble_strength(p, v); });
         }
         if (!wheel) {
             rows_.pick(tr("Triggers", "自适应扳机", "自適應扳機", "アダプティブトリガー"), {{"off", tr("Free", "关闭", "關閉", "オフ")}, {"on", tr("Brake resistance, the edge of grip", "开启（刹车阻尼/抓地力）", "開啟（煞車阻尼/抓地力）", "オン（ブレーキ抵抗）")}}, ffb.triggers ? "on" : "off",

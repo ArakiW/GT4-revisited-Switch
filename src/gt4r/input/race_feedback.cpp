@@ -393,9 +393,12 @@ void RaceFeedback::frame(gt3r::InputManager& input, int player, const FeedbackOp
     age_ += dt;
     sent_ = true;
 #if defined(SDL_PLATFORM_SWITCH) || defined(__SWITCH__)
-    if (options.vibration) {
+    const float strength = std::clamp(input.rumble_strength(player), 0.0f, 2.0f);
+    if (options.vibration && strength > 0.0f) {
         gt3r::InputManager::SwitchHdRumble q = hd_rumble(input.gt3_rumble(player));
-        auto q_amp = [](float a) { return a <= 0.0f ? 0.0f : std::round(std::clamp(a, 0.0f, 1.0f) * 50.0f) * 0.02f; };
+        auto q_amp = [strength](float a) {
+            return a <= 0.0f ? 0.0f : std::round(std::clamp(a * strength, 0.0f, 1.0f) * 50.0f) * 0.02f;
+        };
         auto q_freq = [](float f) { return std::round(f * 0.5f) * 2.0f; };
         q.l_amp_low = q_amp(q.l_amp_low), q.l_freq_low = q_freq(q.l_freq_low);
         q.l_amp_high = q_amp(q.l_amp_high), q.l_freq_high = q_freq(q.l_freq_high);

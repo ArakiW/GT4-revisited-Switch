@@ -40,7 +40,7 @@ class SavesScreen : public Screen {
 public:
     SavesScreen(App& app, SavesHooks hooks) : hooks_(std::move(hooks)) {
         prologue_ = app.disc() && app.disc()->info().game == Game::Prologue;
-        std::string dir = app.save_dir();
+        std::string dir = app.games_dir();
         while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
         library_ = std::make_unique<save::SaveLibrary>(dir, app.disc() ? app.disc()->info().product : std::string("BASCUS-97328"));
         list(app);

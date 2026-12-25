@@ -1,9 +1,12 @@
 #include "gt4r/menu/layout.h"
 
+#include "base/log.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_map>
 
 namespace gt4r::menu {
 
@@ -90,7 +93,9 @@ Property read_property(Lexer& lx, std::string name, int depth) {
             if (p.items.size() + p.widgets.size() > kMaxItems) throw FormatError("layout: too many items");
         }
         lx.next();
-        (void)n; // Modded layouts (e.g. GT4 Spec II) may have an outdated bracket count after editing items.
+        // (the items are read to the list's end: a count that differs, as in edited files, is noted and not used)
+        if (size_t(std::strtoul(n.text.c_str(), nullptr, 10)) != p.items.size() + p.widgets.size())
+            LOG_DEBUG("layout: the list %s's count %s; it holds %zu items", p.name.c_str(), n.text.c_str(), p.items.size() + p.widgets.size());
         return p;
     }
     const Token type = lx.next();
@@ -181,19 +186,42 @@ void clip_select_bars(Widget& w, bool in_scroll_box) {
         for (Widget& c : p.widgets) clip_select_bars(c, w.type == "ScrollBox");
 }
 
-// GT4 Online / Spec II (SCUS-974.36) layouts use `packable`, `pack_children`, `pack_type_x/y`,
-// `pack_side` and `inner_pad_*` rather than retail GT4's `packing` flag; mark the root pages so
-// packing.cpp applies the GT4 Online rules (preventing BuyCarDialog's non-packable VBox children
-// from being repacked and clipping Cancel/Buy).
-void mark_gt4o_packing(Widget& w) {
-    if ((w.type == "Project" || w.type == "RootWindow") && !w.find("gt4o_packing")) {
-        Property p;
-        p.name = "gt4o_packing", p.type = "digit", p.values = {"1"};
-        w.properties.push_back(std::move(p));
+// The online public test's projects keep panels their pages share (`project_component`), and a page writes a part of one as
+// 'Panel::Part' with the properties that differ: each such widget gets the part's type and its other properties
+// (docs/formats/menu.md, "The online public test's shared panels").
+struct Copies {
+    std::unordered_map<std::string, const Widget*> parts;
+
+    void add(const Widget& part, const std::string& above) {
+        const std::string path = above.empty() ? part.name() : above + "::" + part.name();
+        parts.emplace(path, &part);
+        for (const Widget& c : part.children()) add(c, path);
     }
-    if (w.type == "Project")
+    void resolve(Widget& w) const {
         for (Property& p : w.properties)
-            for (Widget& c : p.widgets) mark_gt4o_packing(c);
+            for (Widget& c : p.widgets) resolve(c);
+        if (w.type.size() < 2 || w.type.front() != '\'' || w.type.back() != '\'') return;
+        const std::string path = w.type.substr(1, w.type.size() - 2);
+        const auto it = parts.find(path);
+        if (it == parts.end()) {
+            LOG_WARN("layout: no shared part %s", path.c_str());
+            return;
+        }
+        w.prototype = path, w.type = it->second->type;
+        for (const Property& p : it->second->properties)
+            if (!w.find(p.name)) w.properties.push_back(p);
+    }
+};
+
+void resolve_copies(Widget& project) {
+    const Property* component = project.find("project_component");
+    if (!component) return;
+    // (from a copy: the parts stay where they are while the pages change)
+    const Property shared = *component;
+    Copies copies;
+    for (const Widget& holder : shared.widgets)
+        for (const Widget& panel : holder.children()) copies.add(panel, {});
+    copies.resolve(project);
 }
 
 } // namespace
@@ -207,9 +235,7 @@ Widget parse_layout(std::string_view text) {
     Widget w = read_widget(lx, type.text, 0);
     if (lx.next().kind != Token::End) throw FormatError("layout: text after the widget");
     if (text.find("cond_active") != std::string_view::npos && text.find("visible_condition") == std::string_view::npos) clip_select_bars(w, false);
-    if (text.find("packable") != std::string_view::npos || text.find("pack_children") != std::string_view::npos ||
-        text.find("pack_type_x") != std::string_view::npos || text.find("inner_pad_left") != std::string_view::npos)
-        mark_gt4o_packing(w);
+    resolve_copies(w);
     return w;
 }
 
