@@ -59,6 +59,7 @@ public:
         : choice_(std::move(choice)), answer_(std::move(answer)) {}
     ~EarlierSavesScreen() override { give({}); } // (gone without a choice: none)
 
+    bool landscape_ui() const override { return true; }
     void update(App& app, double) override {
         if (window_.waiting()) {
             std::string path, error;
@@ -77,19 +78,13 @@ public:
     void render(App& app, Ui& ui) override {
         const bool prologue = choice_.prologue, gt3 = choice_.gt3;
         page_header(app, ui,
-                    gt3 && prologue ? tr("EARLIER GAMES", "前作存档继承", "前作存檔繼承", "過去作データ引継ぎ")
-                  : prologue        ? tr("GT4 PROLOGUE GAMES", "GT4 序章存档", "GT4 序章存檔", "GT4プロローグセーブ")
-                                    : tr("GRAN TURISMO 3 GAMES", "GT3 存档继承", "GT3 存檔繼承", "GT3セーブ引継ぎ"),
-                    tr("Transfer to Gran Turismo 4", "继承至《跑车浪漫旅 4》", "繼承至《跑車浪漫旅 4》", "GT4へ引継ぎ"),
-                    tr("< Back to game", "< 返回游戏", "< 返回遊戲", "< ゲームへ戻る"));
+                    gt3 && prologue ? tr("Earlier games", "前作存档继承", "前作存檔繼承", "過去作データ引継ぎ")
+                  : prologue        ? tr("GT4 Prologue", "GT4 序章", "GT4 序章", "GT4プロローグ")
+                                    : tr("Gran Turismo 3", "GT3 存档继承", "GT3 存檔繼承", "GT3セーブ引継ぎ"),
+                    choice_.licenses ? tr("Transfer licenses to GT4", "继承驾照至 GT4", "繼承駕照至 GT4", "GT4へライセンス引継ぎ")
+                                     : tr("Transfer credits to GT4", "继承金币至 GT4", "繼承金幣至 GT4", "GT4へクレジット引継ぎ"),
+                    tr("Back to game", "返回游戏", "返回遊戲", "ゲームへ戻る"));
         build(app);
-        ui.text(24, 32,
-                gt3 && prologue   ? tr("Choose the Gran Turismo 3 or GT4 Prologue game to transfer licenses from.", "请选择要继承驾照的 GT3 或 GT4 序章存档。", "請選擇要繼承駕照的 GT3 或 GT4 序章存檔。", "ライセンスを引き継ぐGT3またはGT4プロローグのセーブを選択してください。")
-                : prologue        ? tr("Choose the GT4 Prologue game to transfer licenses from.", "请选择要继承驾照的 GT4 序章存档。", "請選擇要繼承駕照的 GT4 序章存檔。", "ライセンスを引き継ぐGT4プロローグのセーブを選択してください。")
-                : choice_.licenses ? tr("Choose the Gran Turismo 3 game to transfer from.", "请选择要继承数据的 GT3 存档。", "請選擇要繼承資料的 GT3 存檔。", "引き継ぐGT3のセーブを選択してください。")
-                                   : tr("Choose the Gran Turismo 3 game to transfer credits from.", "请选择要继承金币的 GT3 存档。", "請選擇要繼承金幣的 GT3 存檔。", "クレジットを引き継ぐGT3のセーブを選択してください。"),
-                colors::kAccent);
-        rows_.render(ui, {20, 46, ui.width() - 40, float(Ui::kHeight) - 46 - 66});
         std::string note = note_;
         if (window_.waiting()) note = tr("Choose a file in the window that opened.", "请在打开的窗口中选择文件。", "請在開啟的視窗中選擇檔案。", "開いたウィンドウでファイルを選択してください。");
         else if (note.empty() && gt3) {
@@ -97,8 +92,8 @@ public:
             else if (choice_.found.empty()) note = std::string(tr("No GT3 Revisited game in ", "该目录未找到 GT3 存档：", "該目錄未找到 GT3 存檔：", "GT3セーブなし：")) + choice_.looked;
             else note = std::string(tr("GT3 Revisited's games: ", "已扫描目录：", "已掃描目錄：", "スキャン済み：")) + choice_.looked;
         }
-        ui.text(24, Ui::kHeight - 58, Ui::clip(note, ui.width() - 48), bad_ ? colors::kBad : colors::kDim);
-        ui.footer(rows_.hint() + tr("  {Triangle}: back to the game, nothing transferred", "  {Triangle}: 不继承并返回游戏", "  {Triangle}: 不繼承並返回遊戲", "  {Triangle}: 引き継がずに戻る"));
+        rows_.render(ui, gt3r::menu_message(ui, gt3r::menu_body(ui), note, bad_));
+        ui.footer(rows_.hint() + tr("   {Triangle} Cancel transfer", "   {Triangle} 取消继承并返回", "   {Triangle} 取消繼承並返回", "   {Triangle} 引き継がずに戻る"));
     }
 
 private:

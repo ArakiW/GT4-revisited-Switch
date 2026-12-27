@@ -122,9 +122,31 @@ void add_mod_events_to_lists(GameNatives& n, const std::shared_ptr<Module>&) {
     Database& d = n.db();
     if (!d.db || d.db->prologue() || !d.rt) return;
     Runtime& rt = *d.rt;
+    std::map<std::string, std::string> base_titles;
+    std::map<std::string, std::map<std::string, std::string>> base_localized;
     for (const db::ModEventSeries& s : d.db->mod_events().series()) {
         rt.add_text("EventName", s.series, s.title);
+        for (const auto& [lang, text] : s.titles) rt.add_localized_text("EventName", s.series, lang, text);
+        if (!s.level.empty() && s.series.size() > 2) {
+            const std::string base = s.series.substr(0, s.series.size() - 2);
+            const auto [it, inserted] = base_titles.emplace(base, s.title);
+            if (inserted) {
+                rt.add_text("EventName", base, s.title);
+            } else if (it->second != s.title) {
+                rt.note("mod event " + s.series + ": base EventName '" + base + "' already set to '" + it->second + "', keeping it (not '" + s.title + "')");
+            }
+            auto& langs = base_localized[base];
+            for (const auto& [lang, text] : s.titles) {
+                const auto [lit, linserted] = langs.emplace(lang, text);
+                if (linserted) {
+                    rt.add_localized_text("EventName", base, lang, text);
+                } else if (lit->second != text) {
+                    rt.note("mod event " + s.series + ": base EventName '" + base + "' [" + lang + "] already set to '" + lit->second + "', keeping it (not '" + text + "')");
+                }
+            }
+        }
         if (!s.description.empty()) rt.add_text("EventInfo", s.series, s.description);
+        for (const auto& [lang, text] : s.descriptions) rt.add_localized_text("EventInfo", s.series, lang, text);
     }
     add_prize_cars(n, rt);
     add_prize_roulette(n, rt);

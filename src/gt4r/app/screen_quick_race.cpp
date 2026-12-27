@@ -21,23 +21,27 @@
 // A custom race: `page=custom` (or `race=<saved name>`) with `course=<label>`, `car`, `paint`, `mt`, `laps=<n>`, `place=<n>` (1
 // pole), `grid=<car>:<paint>/...` (the opponents; `grid=none` none), `fill=<level>` (drawn as Arcade draws them), `save=<name>`, `start`.
 //
-// The custom race (the list's first item): any course, the laps, the player's car, color and place, none or up to the course's
-// field (MCourseData.GetMaxCarNum) of opponents, each any car and color. It runs as Arcade's single race on its row sample_entry_6 (its
+// The custom race (the list's first item): any course, the laps, the player's car, color and place, none or up to 31 opponents
+// (32 cars, the player included), each any car and color. It runs as Arcade's single race on its row sample_entry_6 (its
 // start, tires and drivers; the game sets no skill per driver and no race has a catch-up), the entry table as doGame leaves it.
 // "Fill the grid like Arcade" draws the opponents with Arcade's own set_enemy_cars at a level of -10 .. 10. Saved under a name
 // in [quickrace_race<n>]; the last in [quickrace_custom].
 
 #include "gt4r/app/app.h"
 #include "gt4r/app/car_picker.h"
+#include "gt4r/app/course_picker.h"
 #include "gt4r/app/page.h"
 #include "gt4r/app/race_common.h"
 #include "gt4r/app/text_field.h"
 #include "gt4r/app/ui_lang.h"
 
+#include "app/opponent_grid.h"
 #include "base/log.h"
+#include "gt4r/formats/db/mod_events.h"
 #include "gt4r/formats/db/race_events.h"
 #include "gt4r/formats/db/race_labels.h"
 #include "gt4r/menu/game.h"
+#include "gt4r/menu/game_internal.h"
 #include "gt4r/menu/project.h"
 #include "gt4r/menu/race_natives.h"
 #include "gt4r/menu/runtime.h"
@@ -142,7 +146,7 @@ struct CustomRace {
         car = parse(get("car"));
         opponents.clear();
         chosen = cfg.get(section, "opponents").has_value();
-        const int n = std::clamp(std::atoi(get("opponents").c_str()), 0, 63);
+        const int n = std::clamp(std::atoi(get("opponents").c_str()), 0, kMaxOpponents);
         for (int k = 1; k <= n; ++k) opponents.push_back(parse(cfg.get(section, "opponent" + std::to_string(k)).value_or("")));
     }
     void write(gt3r::IniDocument& cfg, const std::string& section) const {
@@ -184,13 +188,16 @@ public:
         for (size_t i = 0; i < events_.size(); ++i)
             if (events_[i].id == last) event_ = int(i);
         custom_.read(app.config(), kCustomSection);
+        if (!prologue_) default_course();
         if (!cars_->find(custom_.car.label)) custom_.car = car_;
         read_saved();
         pages_.push_back({Page::Top});
         script_from_env();
     }
 
-    void update(App& app, double) override {
+    bool landscape_ui() const override { return true; }
+    void update(App& app, double dt) override {
+        if (question_.open()) return question_.update(app);
         if (name_field_.active()) return edit(app);
         if (!error_.empty() && app.menu().pressed(PadButton::Cross)) error_.clear();
         if (script_start_) {
@@ -199,7 +206,7 @@ public:
             return;
         }
         if (std::exchange(script_cars_, false)) {
-            app.push(make_car_picker(app, cars_, {tr("QUICK RACE: YOUR CAR", "快速比赛：选择车辆", "快速比賽：選擇車輛", "クイックレース：車両選択"), car_}, [this](const PickedCar& c) { car_ = c, keep(); }));
+            open_car_picker();
             return;
         }
         if (script_custom_start_) {
@@ -208,94 +215,154 @@ public:
             return;
         }
         Page& p = pages_.back();
+        if (p.kind == Page::Courses) return update_courses();
         if (p.kind == Page::Setup) build_ahead(app);
         if (p.kind == Page::Custom) app.course_ahead().want(app.vfs(), app.gpu(), custom_.course);
-        build(p);
-        p.rows.update(app);
+        Preview preview;
+        build(p, preview);
+        if (!p.rows.choosing() && preview.category && preview.category == showing_) {
+            const auto& events = preview.category->events;
+            const int item = preview_list_.update(MenuInput{}, app.pointer(), dt, int(events.size()));
+            if (item >= 0) {
+                event_ = int(events[size_t(item)]);
+                return open_setup();
+            }
+        }
+        if (!p.rows.choosing() && app.menu().pressed(PadButton::Start)) {
+            if (p.kind == Page::Setup) return start(app);
+            if (p.kind == Page::Custom) return start_custom(app);
+        }
+        if (!p.rows.choosing() && p.kind == Page::Custom) {
+            const int item = grid_.update(MenuInput{}, app.pointer(), dt, int(custom_.opponents.size()) + 1);
+            if (item >= 0) return pick(grid_slot(item));
+        }
+        const auto done = p.rows.update(app);
         if (go_) {
             const std::function<void()> go = std::exchange(go_, {});
             go();
             return;
         }
-        if (app.menu().pressed(PadButton::Triangle)) {
+        if (!done.consumed && app.menu().pressed(PadButton::Triangle)) {
             if (pages_.size() > 1) pages_.pop_back();
             else app.course_ahead().drop(), app.pop();
         }
     }
 
     void on_event(App&, const SDL_Event& e) override {
-        name_field_.event(e);
+        if (pages_.back().kind == Page::Courses) picker_.event(e);
+        else name_field_.event(e);
     }
+    void cancel_contact() override { picker_.cancel_contact(); }
 
     void render(App& app, Ui& ui) override {
         Page& p = pages_.back();
-        build(p);
+        if (p.kind == Page::Courses) return picker_.render(ui);
+        Preview preview;
+        build(p, preview);
         if (name_field_.keyboard_open()) {
             page_header(app, ui, tr("QUICK RACE", "快速比赛", "快速比賽", "クイックレース"), tr("Save the custom race", "保存自定义比赛", "儲存自訂比賽", "カスタムレースを保存"));
             return name_field_.draw(ui);
         }
-        page_header(app, ui, tr("QUICK RACE", "快速比赛", "快速比賽", "クイックレース"), title(p));
-        p.rows.render(ui, {20, 28, 410, 17 * 18 + 1});
-        float y = 34;
-        const auto line = [&](const std::string& t, Color c = colors::kText) {
-            for (const std::string& l : Ui::wrap(t, 180)) ui.text(446, y, l, c), y += 12;
+        const bool ready = p.kind == Page::Custom || p.kind == Page::Setup;
+        const auto safe = ui.safe();
+        gt3r::UiRect back, start_button;
+        if (ready) start_button = {safe.right() - 112, safe.y, 108, ui.header_height()};
+        const bool pad = ui.menu_device() == gt3r::MenuDevice::Controller;
+        gt3r::menu_header(ui, tr("Quick race", "快速比赛", "快速比賽", "クイックレース"), title(p),
+                          pad ? nullptr : &back, tr("Back", "返回", "返回", "戻る"), start_button.x);
+        app.set_back_button(back);
+        auto area = gt3r::menu_body(ui);
+        if (name_field_.active()) area = gt3r::menu_message(ui, area, std::string(tr("Race name", "比赛名称", "比賽名稱", "レース名")) + "   " + name_field_.text + "_");
+        else if (!error_.empty()) area = gt3r::menu_message(ui, area, error_, true);
+        const auto& palette = ui.palette();
+        const float w = std::clamp(area.w * .36f, 170.0f, 330.0f);
+        area.w -= w;
+        const float x = area.right(), room = w - 28;
+        float y = area.y + 8;
+        const auto line = [&](const std::string& text, bool heading = false) {
+            const float em = heading ? 18.0f : 15.0f;
+            for (const auto& l : Ui::wrap(text, room * Ui::kBodyEm / em)) {
+                if (y + em + 4 > area.bottom()) break;
+                ui.label({x + 14, y, room, em + 4}, l, em, heading ? palette.bright : palette.ink,
+                         0, heading ? gt3r::FontFace::Title : gt3r::FontFace::Body);
+                y += em + 4;
+            }
+            y += 5;
         };
-        const QuickEvent* e = shown_event(p);
-        if (e) {
-            line(e->name);
-            line(e->course_name, colors::kDim);
-            if (e->kind == Kind::Event && e->laps > 0) line(tr_count(size_t(e->laps), "lap", "laps", "圈", "圈", "周"), colors::kDim);
-            if (e->kind == Kind::Event && e->grid > 1)
-                line(alone_ ? std::string(tr("You race alone.", "单车独跑模式。", "單車獨跑模式。", "単独走行モード。"))
-                            : tr_count(size_t(e->grid - 1), "opponent", "opponents", "名对手", "名對手", "台のライバル"),
-                     colors::kDim);
-            y += 8;
-        }
         if (p.kind == Page::Custom) {
-            line(tr("Custom race", "自定义比赛", "自訂比賽", "カスタムレース"), colors::kText);
-            line(course_name(custom_.course), colors::kDim);
-            const int field = field_size(custom_.course);
-            line(field <= 1
-                     ? std::string(tr("This course races one car.", "此赛道仅限单车行驶。", "此賽道僅限單車行駛。", "このコースは1台のみ走行可能です。"))
-                     : (ui_lang() == UiLang::ZhCn ? "此赛道最多可同场竞速 " + std::to_string(field) + " 辆车。"
-                        : ui_lang() == UiLang::ZhTw ? "此賽道最多可同場競速 " + std::to_string(field) + " 輛車。"
-                        : ui_lang() == UiLang::Ja ? "このコースは最大 " + std::to_string(field) + " 台出走可能です。"
-                                                  : "Up to " + std::to_string(field) + " cars on this course."),
-                 colors::kDim);
-            y += 8;
-            if (custom_.opponents.empty()) line(tr("You race alone.", "单车独跑模式。", "單車獨跑模式。", "単独走行モード。"), colors::kDim);
-            else
-                line(tr("The opponents drive as Arcade's single race has them: the game sets no skill per driver (Arcade's difficulty chooses which cars race). Fill the grid like Arcade draws them at a level, or choose each car.",
-                        "对手按街机单人赛逻辑驾驶（难度决定匹配车型）。可按难度自动填充对手，或逐辆手动挑选。",
-                        "對手依街機單人賽邏輯駕駛（難度決定配對車型）。可依難度自動填充對手，或逐輛手動挑選。",
-                        "ライバルはアーケード準拠で走行します（難易度で車種を決定）。難易度に合わせて自動編成するか、1台ずつ選べます。"),
-                     colors::kDim);
-            if (name_field_.active())
-                y += 8, line(tr("Type a name, then Enter.", "输入名称后按回车确认。", "輸入名稱後按 Enter 確認。", "名前を入力してEnterで確定。"), colors::kAccent),
-                    line(name_field_.text + "_", colors::kText);
-        } else if (p.kind == Page::Top)
-            line(tr("Any event of the game with any car. Nothing is unlocked and nothing is saved to your game.",
-                    "使用任意车辆体验游戏内所有赛事，不解锁进度且不写入存档。",
-                    "使用任意車輛體驗遊戲內所有賽事，不解鎖進度且不寫入存檔。",
-                    "任意の車種でゲーム内の全イベントを体験できます（進行やセーブには影響しません）。"),
-                 colors::kDim);
-        if (p.kind == Page::Setup) {
-            line(tr("The event's entry rules are not asked for. The results are not kept in your game.",
-                    "无需满足原赛事参赛限制，比赛成绩也不会保存到您的存档中。",
-                    "無需滿足原賽事參賽限制，比賽成績也不會儲存到您的存檔中。",
-                    "参戦条件は不要で、結果もセーブデータには保存されません。"),
-                 colors::kDim);
+            const int count = int(custom_.opponents.size()) + 1;
+            const int mine = custom_.place < 0 ? count - 1 : std::min(custom_.place, count - 1);
+            const int opponent = p.rows.selected - preview.first_opponent;
+            const int focus = opponent >= 0 && opponent < count - 1 ? opponent + (opponent >= mine) : mine;
+            // Follow controller navigation without undoing a manual scroll on the next frame.
+            if (focus != grid_focus_) grid_.focus(focus), grid_focus_ = focus;
+            const bool extended = int(custom_.opponents.size()) > gt3r::data::ModEventDef::kDefaultOpponents;
+            const std::string grid_title = extended ? tr("Requested grid", "预定发车阵容", "預定發車陣容", "指定グリッド")
+                                                    : tr("Starting grid", "发车阵容", "發車陣容", "スターティンググリッド");
+            ui.label({x + 14, area.y, room, 26}, grid_title + "   " + std::to_string(count) + " / " + std::to_string(kMaxRaceCars),
+                     17, palette.bright, 0, gt3r::FontFace::Title);
+            y = area.y + 26;
+            if (extended) line(tr("Some tracks fit fewer cars.", "部分赛道最多容纳更少车辆。", "部分賽道最多容納更少車輛。", "コースによっては出走台数が制限されます。"));
+            // Keep whole rows visible at either end of the grid.
+            const float height = area.bottom() - y;
+            const int visible = std::max(1, int(height / (ui.touch() ? 44.0f : 32.0f)));
+            grid_.draw(ui, {x, y, w, height}, count,
+                [&](int i, gt3r::UiRect r, bool, bool pressed) {
+                    const int k = grid_slot(i);
+                    const PickedCar& c = k < 0 ? custom_.car : custom_.opponents[size_t(k)];
+                    gt3r::menu_row(ui, r, std::to_string(i + 1) + "   " + cars_->name(c.label),
+                                   k < 0 ? tr("You", "玩家", "玩家", "自分") : ">", i == focus && focus != mine, false, true, pressed);
+                }, false, height / float(visible));
+        } else if (preview.setup) {
+            const CustomRace& setup = *preview.setup;
+            line(course_name(setup.course), true);
+            line(cars_->name(setup.car.label));
+            line(tr_count(size_t(setup.laps), "lap", "laps", "圈", "圈", "周"));
+            if (setup.chosen) {
+                const int count = int(setup.opponents.size()) + 1;
+                line(count == 1 ? std::string(tr("Solo", "单车独跑", "單車獨跑", "単独走行"))
+                                : std::string(tr("Grid position", "发车顺位", "發車順位", "グリッド位置")) + "   " + std::to_string(setup.grid_slots().front() + 1) + " / " + std::to_string(count));
+            } else line(tr("Arcade opponents", "街机自动对手", "街機自動對手", "アーケード自動ライバル"));
+        } else if (preview.category) {
+            if (showing_ != preview.category) {
+                showing_ = preview.category;
+                preview_list_.reset();
+            }
+            line(preview.category->title, true);
+            const auto& events = preview.category->events;
+            preview_list_.draw(ui, {x, y, w, area.bottom() - y}, int(events.size()),
+                [&](int i, gt3r::UiRect r, bool, bool pressed) {
+                    const auto& event = events_[events[size_t(i)]];
+                    gt3r::menu_row(ui, r, event.name, ">", false, false, true, pressed);
+                }, false);
+        } else if (const QuickEvent* e = preview.event ? preview.event : shown_event(p)) {
+            line(e->course_name, true);
+            if (e->name != e->course_name) line(e->name);
+            if (e->kind == Kind::Event && e->laps > 0) line(tr_count(size_t(e->laps), "lap", "laps", "圈", "圈", "周"));
+            if (e->kind == Kind::Event && e->grid > 1)
+                line(alone_ ? std::string(tr("Solo", "单车独跑", "單車獨跑", "単独走行"))
+                            : tr_count(size_t(e->grid - 1), "opponent", "opponents", "名对手", "名對手", "台のライバル"));
+            if (ready || preview.event) line(cars_->name(car_.label));
         }
-        if (!error_.empty()) y += 8, line(error_, colors::kBad);
-        const std::string hint = p.rows.hint();
-        ui.footer(hint + (hint.empty() ? "" : "  ") + tr("{Triangle}: back", "{Triangle}: 返回", "{Triangle}: 返回", "{Triangle}: 戻る"));
+        p.rows.render(ui, area, true, ready ? int(p.rows.rows.size()) - 1 : -1, start_button, "{Start}");
+        ui.footer(p.rows.hint() + (ready && !pad ? tr("   {Start} Start", "   {Start} 开始", "   {Start} 開始", "   {Start} 開始") : "") + tr("   {Triangle} Back", "   {Triangle} 返回", "   {Triangle} 返回", "   {Triangle} 戻る"));
+        p.rows.overlay(ui);
+        if (question_.open()) question_.render(ui);
     }
 
 private:
     struct Page {
         enum Kind { Top, List, Setup, Custom, Courses } kind = Top;
         size_t category = 0;
-        PageRows rows;
+        PageRows rows{};
+    };
+
+    // Rebuilt with the rows so headings, saved setups and optional entries cannot shift the preview.
+    struct Preview {
+        int first_opponent = 0;
+        const CustomRace* setup = nullptr;
+        const Category* category = nullptr;
+        const QuickEvent* event = nullptr;
     };
 
     // ---- The events ----------------------------------------------------------------------------------------------------
@@ -314,7 +381,9 @@ private:
                 q.kind = Kind::Arcade, q.course = vm.attribute(c, "code").to_string();
                 if (q.course.empty() || !app.vfs()->exists("crs/" + q.course)) continue;
                 std::string name = names.count(q.course) ? names[q.course] : q.course; // (the label, where the disc's name cannot be shown)
-                if (!name.empty()) name[0] = char(std::toupper(static_cast<unsigned char>(name[0])));
+                if (name == "grandcanyon") name = "Grand Canyon";
+                else if (name == "newyork") name = "New York";
+                else if (!name.empty()) name[0] = char(std::toupper(static_cast<unsigned char>(name[0])));
                 q.id = "arcade:" + q.course, q.name = q.course_name = name;
                 q.grid = std::max(1, int(vm.attribute(c, "max_entry").as_float()));
                 prologue_dirt_[q.course] = vm.attribute(c, "is_dirt").truthy();
@@ -370,6 +439,21 @@ private:
                     q.name = e.races.size() > 1 ? e.name + " " + std::to_string(r + 1) + ": " + e.races[r].name : e.name;
                     add(cat, std::move(q));
                 }
+            if (!cat.events.empty()) categories_.push_back(std::move(cat));
+        }
+        // Mod events' single races (a championship stays out of Quick Race).
+        {
+            Category cat{"Mod events", "Gran Turismo mode", {}};
+            const db::ModEvents& mods = app.db()->mod_events();
+            for (const db::ModEventSeries& s : mods.series()) {
+                if (s.championship) continue;
+                for (size_t k = 0; k < s.races.size(); ++k) {
+                    QuickEvent q;
+                    q.kind = Kind::Event, q.id = q.race = s.races[k];
+                    q.name = s.title + (s.races.size() > 1 ? " " + std::to_string(k + 1) : "");
+                    add(cat, std::move(q));
+                }
+            }
             if (!cat.events.empty()) categories_.push_back(std::move(cat));
         }
         // The license tests.
@@ -430,8 +514,7 @@ private:
         if (p.kind == Page::Custom)
             return custom_.name.empty() ? std::string(tr("Custom race", "自定义比赛", "自訂比賽", "カスタムレース"))
                                         : std::string(tr("Custom race: ", "自定义比赛：", "自訂比賽：", "カスタムレース：")) + custom_.name;
-        if (p.kind == Page::Courses) return tr("Custom race: the course", "自定义比赛：选择赛道", "自訂比賽：選擇賽道", "カスタムレース：コース選択");
-        return tr("Choose an event", "选择赛事", "選擇賽事", "イベントを選択");
+        return tr("Saved game unchanged", "不影响存档进度", "不影響存檔進度", "セーブに影響しません");
     }
     const QuickEvent* shown_event(const Page& p) const {
         if (p.kind == Page::Setup) return event_ >= 0 ? &events_[size_t(event_)] : nullptr;
@@ -442,35 +525,43 @@ private:
         return nullptr;
     }
 
-    void build(Page& p) {
+    void build(Page& p, Preview& preview) {
         PageRows& r = p.rows;
         r.rows.clear();
         if (p.kind == Page::Top) {
-            if (!prologue_) r.heading(tr("Custom race", "自定义比赛", "自訂比賽", "カスタムレース"));
-            if (!prologue_)
+            const auto selected = [&] { return r.selected == int(r.rows.size()) - 1; };
+            if (!prologue_) {
+                r.heading(tr("Setups", "预设配置", "預設設定", "プリセット"));
                 r.action(tr("Custom race", "自定义比赛", "自訂比賽", "カスタムレース"), custom_.name.empty() ? course_name(custom_.course) : custom_.name,
-                         tr("set it up", "进入配置", "進入設定", "設定する"), [this] { go_ = [this] { open_custom(); }; });
+                         tr("set it up", "进入配置", "進入設定", "設定する"), [this] {
+                    go_ = [this] { open_custom(); };
+                });
+                if (selected()) preview.setup = &custom_;
+            }
             for (size_t i = 0; i < saved_.size() && !prologue_; ++i) {
                 PageRow& row = r.action(saved_[i].name, course_name(saved_[i].course), tr("set it up", "进入配置", "進入設定", "設定する"), [this, i] {
                     go_ = [this, i] { custom_ = saved_[i], open_custom(); };
                 });
-                row.other = [this, i] { go_ = [this, i] { remove_saved(i); }; }, row.other_hint = tr("delete it", "删除", "刪除", "削除");
+                row.other = [this, i] {
+                    question_.ask(tr("Delete race setup?", "删除比赛配置？", "刪除比賽設定？", "レース設定を削除しますか？"),
+                                  {saved_[i].name, tr("This removes the saved setup.", "这将删除此已保存配置。", "這將刪除此已儲存設定。", "保存済み設定を削除します。")},
+                                  tr("Delete", "删除", "刪除", "削除"), tr("Cancel", "取消", "取消", "キャンセル"), [this, i] { remove_saved(i); });
+                };
+                row.other_hint = tr("Delete setup", "删除配置", "刪除設定", "設定を削除");
+                if (selected()) preview.setup = &saved_[i];
             }
-            if (event_ >= 0)
+            if (event_ >= 0) {
                 r.action(tr("Last event", "上次比赛", "上次比賽", "前回のイベント"), events_[size_t(event_)].name,
                          tr("set it up", "进入配置", "進入設定", "設定する"), [this] { go_ = [this] { open_setup(); }; });
-            std::string group = prologue_ ? std::string() : std::string(tr("Custom race", "自定义比赛", "自訂比賽", "カスタムレース"));
+                if (selected()) preview.event = &events_[size_t(event_)];
+            }
+            std::string group = prologue_ ? std::string() : std::string("Custom race");
             for (size_t i = 0; i < categories_.size(); ++i) {
                 if (categories_[i].group != group) r.heading(group = categories_[i].group);
                 r.action(categories_[i].title, std::to_string(categories_[i].events.size()), tr("list its events", "查看赛事列表", "檢視賽事列表", "一覧を見る"), [this, i] {
-                    go_ = [this, i] {
-                        Page n{Page::List, i, {}};
-                        const std::vector<size_t>& list = categories_[i].events;
-                        for (size_t k = 0; k < list.size(); ++k)
-                            if (int(list[k]) == event_) n.rows.selected = int(k), n.rows.scroll.first = std::max(0, int(k) - 8);
-                        pages_.push_back(std::move(n));
-                    };
+                    go_ = [this, i] { open_list(i); };
                 });
+                if (selected()) preview.category = &categories_[i];
             }
             return;
         }
@@ -484,32 +575,15 @@ private:
             }
             return;
         }
-        if (p.kind == Page::Courses) {
-            for (const std::string& c : course_list_)
-                r.action(course_name(c), "", tr("race here", "选择此赛道", "選擇此賽道", "このコースに決定"), [this, c] {
-                    go_ = [this, c] {
-                        custom_.course = c;
-                        fit_field(), keep_custom(), pages_.pop_back();
-                    };
-                });
-            return;
-        }
         if (p.kind == Page::Custom) {
-            build_custom(r);
+            build_custom(r, preview);
             return;
         }
         // The setup.
         if (event_ < 0) return;
         const QuickEvent& e = events_[size_t(event_)];
         r.info(tr("Course", "赛道", "賽道", "コース"), e.course_name);
-        r.action(tr("Car", "车辆", "車輛", "車種"), cars_->name(car_.label), tr("choose another", "更换车辆", "更換車輛", "車種変更"), [this] {
-            go_ = [this] {
-                CarPickerOptions o;
-                o.title = tr("QUICK RACE: YOUR CAR", "快速比赛：选择车辆", "快速比賽：選擇車輛", "クイックレース：車両選択"), o.now = car_;
-                if (prologue_) o.allowed = [this](const CarCatalog::Car& c) { return prologue_races_.count(c.label) > 0; }; // (its arcade's cars)
-                app_.push(make_car_picker(app_, cars_, o, [this](const PickedCar& c) { car_ = c, keep(); }));
-            };
-        });
+        r.action(tr("Car", "车辆", "車輛", "車種"), cars_->name(car_.label), tr("Cars", "更换车辆", "更換車輛", "車種選択"), [this] { go_ = [this] { open_car_picker(); }; });
         {
             const std::vector<CarCatalog::Paint>& paints = cars_->paints(car_.label);
             std::vector<std::string> names;
@@ -521,7 +595,7 @@ private:
                  manual_ ? 1 : 0, [this](size_t i) { manual_ = i == 1, keep(); });
         if (e.kind == Kind::Arcade && prologue_) {
             r.choice(tr("Difficulty", "难度", "難度", "難易度"), {"1", "2", "3"}, size_t(std::clamp(level_, 0, 2)), [this](size_t i) { level_ = int(i), keep(); });
-            std::vector<std::string> laps{tr("The race's", "赛事默认", "賽事預設", "標準")};
+            std::vector<std::string> laps{tr("Event default", "赛事默认", "賽事預設", "標準")};
             for (int n = 1; n <= 99; ++n) laps.push_back(std::to_string(n));
             r.choice(tr("Laps", "圈数", "圈數", "周回数"), laps, size_t(laps_), [this](size_t i) { laps_ = int(i), keep(); });
         } else if (e.kind == Kind::Arcade) {
@@ -530,7 +604,7 @@ private:
             std::vector<std::string> names;
             for (int v = lo; v <= hi; ++v) names.push_back(v > 0 ? "+" + std::to_string(v) : std::to_string(v));
             r.choice(tr("Difficulty", "难度", "難度", "難易度"), names, size_t(std::clamp(level_, lo, hi) - lo), [this, lo](size_t i) { level_ = int(i) + lo, keep(); });
-            std::vector<std::string> laps{tr("Your option's", "沿用游戏选项", "沿用遊戲選項", "オプション設定")};
+            std::vector<std::string> laps{tr("Game setting", "沿用游戏选项", "沿用遊戲選項", "オプション設定")};
             for (int n = 1; n <= 99; ++n) laps.push_back(std::to_string(n));
             r.choice(tr("Laps", "圈数", "圈數", "周回数"), laps, size_t(laps_), [this](size_t i) { laps_ = int(i), keep(); });
         } else if (e.kind == Kind::License) {
@@ -548,15 +622,36 @@ private:
         r.action(tr("Start", "开始比赛", "開始比賽", "レース開始"), "", tr("start the race", "开始比赛", "開始比賽", "スタート"), [this] { go_ = [this] { start(app_); }; });
     }
 
+    void open_car_picker() {
+        CarPickerOptions o;
+        o.title = "Your car";
+        o.now = car_;
+        if (prologue_) o.allowed = [this](const CarCatalog::Car& c) { return prologue_races_.contains(c.label); };
+        app_.push(make_car_picker(app_, cars_, std::move(o), [this](const PickedCar& c) { car_ = c, keep(); }));
+    }
+
     // ---- The custom race ------------------------------------------------------------------------------------------------
+    int grid_slot(int i) const {
+        const int n = int(custom_.opponents.size());
+        const int mine = custom_.place < 0 ? n : std::min(custom_.place, n);
+        return i == mine ? -1 : i < mine ? i : i - 1;
+    }
+    void default_course() {
+        if (!custom_.course.empty()) return;
+        for (const auto& e : events_)
+            if (e.kind == Kind::Arcade) {
+                custom_.course = e.course;
+                break;
+            }
+    }
     void open_custom() {
-        if (course_list_.empty())
-            for (const QuickEvent& e : events_)
-                if (e.kind == Kind::Arcade) course_list_.push_back(e.course);
-        if (custom_.course.empty() && !course_list_.empty()) custom_.course = course_list_.front();
+        grid_.reset();
+        grid_focus_ = -1;
+        default_course();
         if (!cars_->find(custom_.car.label)) custom_.car = car_;
         fit_field();
-        if (!custom_.chosen && custom_.opponents.empty() && field_size(custom_.course) > 1) fill_like_arcade(std::min(5, field_size(custom_.course) - 1));
+        if (!custom_.chosen && custom_.opponents.empty() && !custom_.course.empty())
+            fill_like_arcade(std::min(kMaxOpponents, gt3r::data::ModEventDef::kDefaultOpponents));
         custom_.chosen = true;
         pages_.push_back({Page::Custom});
         keep_custom();
@@ -566,22 +661,8 @@ private:
             if (e.kind == Kind::Arcade && e.course == label) return e.course_name;
         return label;
     }
-    // The course's most cars (MCourseData.GetMaxCarNum: COURSE +0x11), the player's included.
-    int field_size(const std::string& course) {
-        if (course.empty()) return 1;
-        if (const auto it = fields_.find(course); it != fields_.end()) return it->second;
-        int n = 1;
-        try {
-            if (!probe_) probe_ = new_menus(app_);
-            script::Vm& vm = probe_->vm();
-            n = std::max(1, int(call(vm, "main::menu::MCourseData::GetMaxCarNum", {Value::string(course)}).as_float()));
-        } catch (const std::exception& e) {
-            LOG_WARN("Quick race: the course's field: %s", e.what());
-        }
-        return fields_[course] = n;
-    }
     void fit_field() {
-        const int most = field_size(custom_.course) - 1;
+        const int most = kMaxOpponents;
         if (int(custom_.opponents.size()) > most) custom_.opponents.resize(size_t(std::max(0, most)));
         if (custom_.place > int(custom_.opponents.size())) custom_.place = -1;
     }
@@ -603,7 +684,7 @@ private:
             set("ArcadeProject::GameRoot", "current_game", Value::string("SingleRace"));
             q.course = custom_.course, q.car = custom_.car.label, q.paint = custom_.car.paint, q.enemy_level = std::clamp(fill_level_, -10, 10);
             q.difficulty = "NORMAL", q.overwrite_enemy_num = 0, q.max_entry = count + 1, q.entries.clear(), q.entry_paints.clear();
-            menu::draw_arcade_opponents(rt, custom_.course);
+            menu::draw_arcade_opponents(rt, custom_.course, true);
             std::vector<PickedCar> drawn;
             for (int i = 1; i <= q.overwrite_enemy_num && i < int(q.entries.size()); ++i)
                 if (!q.entries[size_t(i)].empty()) drawn.push_back({q.entries[size_t(i)], i < int(q.entry_paints.size()) ? q.entry_paints[size_t(i)] : 0});
@@ -620,14 +701,9 @@ private:
             LOG_WARN("Quick race: %s", error_.c_str());
         }
     }
-    void build_custom(PageRows& r) {
-        r.action(tr("Course", "赛道", "賽道", "コース"), course_name(custom_.course), tr("choose another", "更换赛道", "更換賽道", "コース変更"), [this] {
-            go_ = [this] {
-                Page n{Page::Courses, 0, {}};
-                for (size_t i = 0; i < course_list_.size(); ++i)
-                    if (course_list_[i] == custom_.course) n.rows.selected = int(i), n.rows.scroll.first = std::max(0, int(i) - 8);
-                pages_.push_back(std::move(n));
-            };
+    void build_custom(PageRows& r, Preview& preview) {
+        r.action(tr("Course", "赛道", "賽道", "コース"), course_name(custom_.course), tr("Courses", "更换赛道", "更換賽道", "コース選択"), [this] {
+            go_ = [this] { open_courses(custom_.course, true); };
         });
         {
             std::vector<std::string> laps;
@@ -640,20 +716,16 @@ private:
         r.choice(tr("Transmission", "变速箱", "變速箱", "トランスミッション"),
                  {tr("Automatic", "自动挡 (AT)", "自排 (AT)", "オートマ (AT)"), tr("Manual", "手动挡 (MT)", "手排 (MT)", "マニュアル (MT)")},
                  manual_ ? 1 : 0, [this](size_t i) { manual_ = i == 1, keep(); });
-        const int most = field_size(custom_.course) - 1;
-        if (most <= 0) {
-            r.info(tr("Opponents", "对手数量", "對手數量", "ライバル数"), tr("none on this course", "此赛道无对手", "此賽道無對手", "このコースはなし"));
-        } else {
-            std::vector<std::string> counts{tr("None", "无", "無", "なし")};
-            for (int n = 1; n <= most; ++n) counts.push_back(std::to_string(n));
-            const int now = std::clamp(int(custom_.opponents.size()), 0, most);
-            r.choice(tr("Opponents", "对手数量", "對手數量", "ライバル数"), counts, size_t(now), [this](size_t i) {
-                const int n = int(i);
-                if (n < int(custom_.opponents.size())) custom_.opponents.resize(size_t(n));
-                else if (n > int(custom_.opponents.size())) fill_like_arcade(n);
-                fit_field(), keep_custom();
-            });
-        }
+        const int most = kMaxOpponents;
+        std::vector<std::string> counts{tr("None", "无", "無", "なし")};
+        for (int n = 1; n <= most; ++n) counts.push_back(std::to_string(n));
+        const int now = std::clamp(int(custom_.opponents.size()), 0, most);
+        r.choice(tr("Opponents", "对手数量", "對手數量", "ライバル数"), counts, size_t(now), [this](size_t i) {
+            const int n = int(i);
+            if (n < int(custom_.opponents.size())) custom_.opponents.resize(size_t(n));
+            else if (n > int(custom_.opponents.size())) fill_like_arcade(n);
+            fit_field(), keep_custom();
+        });
         if (most > 0 && !custom_.opponents.empty()) {
             std::vector<std::string> places;
             const int cars = int(custom_.opponents.size()) + 1;
@@ -661,7 +733,7 @@ private:
                 if (ui_lang() == UiLang::ZhCn) places.push_back(k == 1 ? "第 1 位（杆位）" : "第 " + std::to_string(k) + " 位");
                 else if (ui_lang() == UiLang::ZhTw) places.push_back(k == 1 ? "第 1 位（桿位）" : "第 " + std::to_string(k) + " 位");
                 else if (ui_lang() == UiLang::Ja) places.push_back(k == 1 ? "1番手（ポール）" : std::to_string(k) + "番手");
-                else places.push_back(k == 1 ? std::string("1st (pole)") : k == 2 ? "2nd" : k == 3 ? "3rd" : std::to_string(k) + "th");
+                else places.push_back(k == 1 ? std::string("1st (pole)") : gt3r::OpponentGrid::ordinal(k));
             }
             const int mine = custom_.place < 0 ? cars - 1 : std::min(custom_.place, cars - 1);
             r.choice(tr("Your place", "发车顺位", "發車順位", "グリッド位置"), places, size_t(mine), [this, cars](size_t i) { custom_.place = int(i) == cars - 1 ? -1 : int(i), keep_custom(); });
@@ -670,6 +742,7 @@ private:
             PageRow& fill = r.choice(tr("Fill the grid like Arcade", "按街机难度自动填充对手", "依街機難度自動填充對手", "アーケード風に自動編成"), levels, size_t(std::clamp(fill_level_, -10, 10) + 10), [this](size_t i) { fill_level_ = int(i) - 10, keep(); });
             fill.press = [this] { go_ = [this] { fill_like_arcade(int(custom_.opponents.size())), keep_custom(); }; };
             fill.press_hint = tr("draw the opponents at this level", "按此难度生成对手", "依此難度產生對手", "この難易度で再選出");
+            preview.first_opponent = int(r.rows.size());
             for (size_t k = 0; k < custom_.opponents.size(); ++k) {
                 const PickedCar& o = custom_.opponents[k];
                 r.action(std::string(tr("Opponent ", "对手 ", "對手 ", "ライバル ")) + std::to_string(k + 1), cars_->name(o.label) + ", " + paint_name(o),
@@ -685,8 +758,8 @@ private:
     }
     void pick(int who) { // -1 the player's car
         CarPickerOptions o;
-        o.title = who < 0 ? std::string(tr("CUSTOM RACE: YOUR CAR", "自定义比赛：玩家车辆", "自訂比賽：玩家車輛", "カスタムレース：自車"))
-                          : std::string(tr("CUSTOM RACE: OPPONENT ", "自定义比赛：对手 ", "自訂比賽：對手 ", "カスタムレース：ライバル ")) + std::to_string(who + 1);
+        o.title = who < 0 ? std::string(tr("Your car", "玩家车辆", "玩家車輛", "自車"))
+                          : std::string(tr("Opponent ", "对手 ", "對手 ", "ライバル ")) + std::to_string(who + 1);
         o.now = who < 0 ? custom_.car : custom_.opponents[size_t(who)];
         app_.push(make_car_picker(app_, cars_, o, [this, who](const PickedCar& c) {
             if (who < 0) custom_.car = c;
@@ -735,7 +808,11 @@ private:
         const TextField::Result r = name_field_.update(app);
         if (r != TextField::Result::Done) return;
         const std::string t(gt3r::trim(name_field_.text));
-        if (!t.empty()) save_as(t);
+        if (t.empty()) return;
+        if (std::any_of(saved_.begin(), saved_.end(), [&](const auto& race) { return race.name == t; }))
+            question_.ask("Replace race setup?", {t, "This overwrites the saved setup."},
+                          "Replace", "Cancel", [this, t] { save_as(t); });
+        else save_as(t);
     }
 
     // Arcade's single race (its race row sample_entry_6: its start, tires and drivers) with the custom race's cars and places.
@@ -751,7 +828,7 @@ private:
             q.sequence = "single_race", q.race = "sample_entry_6", q.course = custom_.course, q.laps = std::clamp(custom_.laps, 1, kMaxLaps);
             q.car = custom_.car.label, q.paint = custom_.car.paint, q.manual = manual_ ? 1 : 0, q.garage_slot = -1;
             q.assist_asm = g.option_int("assist_asm", 0), q.assist_tcs = g.option_int("assist_tcs", 0);
-            const int n = std::min(int(custom_.opponents.size()), field_size(custom_.course) - 1);
+            const int n = std::min(int(custom_.opponents.size()), kMaxOpponents);
             q.max_entry = n + 1, q.overwrite_enemy_num = 0;
             script::Vm& vm = rt->vm();
             const Value game = vm.lookup("main::game");
@@ -784,6 +861,50 @@ private:
         } catch (const std::exception& ex) {
             error_ = std::string(tr("The race could not be started: ", "无法开始比赛：", "無法開始比賽：", "レースを開始できませんでした：")) + ex.what();
             LOG_WARN("Quick race: %s", error_.c_str());
+        }
+    }
+
+    void open_list(size_t category) {
+        const auto& list = categories_[category].events;
+        if (!list.empty() && events_[list.front()].kind == Kind::Arcade) {
+            open_courses(event_ >= 0 ? events_[size_t(event_)].course : "", false);
+            return;
+        }
+        Page next{Page::List, category, {}};
+        const auto it = std::find(list.begin(), list.end(), size_t(event_));
+        if (it != list.end()) next.rows.selected = int(it - list.begin());
+        pages_.push_back(std::move(next));
+    }
+
+    void open_courses(const std::string& current, bool custom) {
+        int selected = 0;
+        course_list_.clear();
+        for (const auto& e : events_) {
+            if (e.kind != Kind::Arcade) continue;
+            if (e.course == current) selected = int(course_list_.size());
+            course_list_.push_back({e.course, e.course_name, custom ? 0 : e.grid});
+        }
+        picker_.open(course_list_, selected, custom ? "Custom race" : "Single race");
+        pages_.push_back({Page::Courses});
+    }
+
+    void update_courses() {
+        const auto result = picker_.update();
+        if (result == CoursePicker::Result::None) return;
+        if (result == CoursePicker::Result::Cancelled) return pages_.pop_back();
+        const auto& label = course_list_[size_t(picker_.course())].label;
+        if (pages_[pages_.size() - 2].kind == Page::Custom) {
+            custom_.course = label;
+            fit_field();
+            keep_custom();
+            pages_.pop_back();
+        } else {
+            // Keep the list (selection, search and scroll) below Arcade's setup.
+            for (size_t k = 0; k < events_.size(); ++k)
+                if (events_[k].kind == Kind::Arcade && events_[k].course == label) {
+                    event_ = int(k);
+                    return open_setup();
+                }
         }
     }
 
@@ -1002,14 +1123,12 @@ private:
         }
         if (event_ >= 0 && (page == "setup" || page == "cars")) pages_.push_back({Page::Setup});
         script_cars_ = page == "cars";
-        if (page == "list" && event_ >= 0)
-            for (size_t c = 0; c < categories_.size(); ++c)
-                for (size_t k = 0; k < categories_[c].events.size(); ++k)
-                    if (int(categories_[c].events[k]) == event_) {
-                        Page n{Page::List, c, {}};
-                        n.rows.selected = int(k);
-                        pages_.push_back(std::move(n));
-                    }
+        if (page == "list" && event_ >= 0) {
+            for (size_t c = 0; c < categories_.size(); ++c) {
+                const auto& list = categories_[c].events;
+                if (std::find(list.begin(), list.end(), size_t(event_)) != list.end()) return open_list(c);
+            }
+        }
     }
 
     App& app_;
@@ -1029,8 +1148,8 @@ private:
     // The custom race.
     CustomRace custom_;
     std::vector<CustomRace> saved_;
-    std::vector<std::string> course_list_;
-    std::map<std::string, int> fields_;
+    std::vector<gt3r::PickerCourse> course_list_;
+    CoursePicker picker_{app_};
     int fill_level_ = 0;
     // Prologue's arcade: the cars' own races, the dirt courses.
     bool prologue_ = false;
@@ -1039,6 +1158,10 @@ private:
     bool probe_arcade_ = false, script_custom_start_ = false, script_cars_ = false;
     // A name typed.
     TextField name_field_;
+    PageQuestion question_;
+    gt3r::MenuList grid_, preview_list_;
+    int grid_focus_ = -1;
+    const Category* showing_ = nullptr;
     std::string error_;
 };
 

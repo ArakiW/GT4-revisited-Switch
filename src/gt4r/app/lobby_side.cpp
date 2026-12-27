@@ -1,4 +1,4 @@
-// Gran Turismo 4's side of the shared car and course pages (lobby_side.h).
+// Gran Turismo 4's side of the shared car page (lobby_side.h).
 
 #include "gt4r/app/lobby_side.h"
 
@@ -96,8 +96,8 @@ struct TurningCar::State {
     std::unique_ptr<race::CarVisual> sending, visual; // built and being sent to the GPU; drawn
     race::CarSpec next_spec, spec;
     std::unique_ptr<render::View3D> view;
-    // The car page's motion: the yaw spinning up from its start, the distance easing out; `frames` drives the fade.
-    float yaw = 190, yaw_v = 0, dist = 0.4f, dist_v = 0;
+    // Keep the whole car in the frame, even on the first preview.
+    float yaw = 145, yaw_v = 0;
     int frames = 0;
     u64 ticks = 0;
 };
@@ -139,7 +139,7 @@ bool TurningCar::draw(App& app, const SDL_FRect& dst, const gt3r::PickerCar& car
                 race::CarVisual::Shadow sh;
                 sh.on = true, sh.light_factor = 0, sh.lift = 0; // (the shadow under the car alone)
                 s.visual->set_shadow(sh);
-                if (new_car) s.yaw = 190, s.yaw_v = 0, s.dist = 0.4f, s.dist_v = 0, s.frames = 0, s.ticks = gt3r::frame_clock::now_ns();
+                if (new_car) s.yaw = 145, s.yaw_v = 0, s.frames = 0, s.ticks = gt3r::frame_clock::now_ns();
             }
         }
     }
@@ -158,13 +158,16 @@ bool TurningCar::draw(App& app, const SDL_FRect& dst, const gt3r::PickerCar& car
             std::optional<race::ModCarBody> b = race::mod_car_body(*db, label, true, 0, cp.index);
             race::colour_mod_body(b, cp);
             if (b) o.mod_body = std::make_shared<const race::ModCarBody>(std::move(*b));
-            const std::string wheel = race::mod_car_wheel(*db, label, car.wheel);
-            s.loading = std::async(std::launch::async, [gpu = app.gpu(), vfs = app.vfs(), path = "car/menu/" + e->model, spec = s.next_spec, o, label, wheel]() mutable {
+            const race::AxleWheels wheels = race::mod_car_wheels(*db, label, car.wheel);
+            s.loading = std::async(std::launch::async, [gpu = app.gpu(), vfs = app.vfs(), path = "car/menu/" + e->model, spec = s.next_spec, o, label, wheels]() mutable {
                 const std::optional<Bytes> file = vfs->read(path);
                 if (!file || !car::CarFile::is_car(*file)) throw FormatError("no showroom model " + path);
                 const std::optional<Bytes> pat = vfs->read(path + ".pat");
-                const std::optional<Bytes> rim = wheel.empty() ? std::nullopt : vfs->read("wheel/menu/" + wheel);
+                const std::optional<Bytes> rim = wheels.front.empty() ? std::nullopt : vfs->read("wheel/menu/" + wheels.front);
                 if (rim) o.wheel = *rim; // (a view of the file, which lasts until the model is made)
+                const std::optional<Bytes> rear = !wheels.own_rear() || wheels.rear.empty() ? std::nullopt : vfs->read("wheel/menu/" + wheels.rear);
+                o.own_rear_wheel = wheels.own_rear();
+                if (rear) o.wheel_rear = *rear;
                 return race::CarVisual::make_unuploaded(*gpu, *file, pat ? ByteSpan(*pat) : ByteSpan{}, spec, o, label);
             });
         } catch (const std::exception& e) {
@@ -178,15 +181,12 @@ bool TurningCar::draw(App& app, const SDL_FRect& dst, const gt3r::PickerCar& car
     const int steps = std::clamp(int(double(now - s.ticks) / 1e9 * 60.0 + 0.5), 0, 30);
     if (steps > 0) s.ticks = now;
     for (int i = 0; i < steps; ++i) {
-        s.dist_v += (1.0f - s.dist) * 6.0f / 60.0f;
-        s.dist_v -= s.dist_v * 6.0f / 60.0f;
-        s.dist += s.dist_v / 60.0f;
         s.yaw_v += -10.0f / 60.0f;
         s.yaw_v -= s.yaw_v * 0.5f / 60.0f;
         s.yaw += s.yaw_v / 60.0f;
         ++s.frames;
     }
-    const float fade = std::clamp(float(s.frames - 5) / 40.0f, 0.0f, 1.0f);
+    const float fade = std::min(float(s.frames) / 8.0f, 1.0f);
     if (fade <= 0) return false;
 
     // At rest on the floor at the origin, the front at -z.
@@ -205,7 +205,7 @@ bool TurningCar::draw(App& app, const SDL_FRect& dst, const gt3r::PickerCar& car
     const float vfov = 2.0f * std::atan(std::tan(hfov * 0.5f) / aspect);
     const float radius = 0.5f * std::hypot(1.7f * s.spec.wheelbase, 2.2f * s.spec.half_track[0]);
     const float fit = std::max(radius / std::tan(hfov * 0.5f), (0.7f + 0.35f * radius) / std::tan(vfov * 0.5f));
-    const float dist = std::max(0.5f, fit * 1.05f * s.dist), yaw = s.yaw * kDegrees;
+    const float dist = std::max(0.5f, fit * 1.05f), yaw = s.yaw * kDegrees;
     const render::Vec3 target{0, 0.55f, 0};
     const render::Vec3 eye = target + render::Vec3{std::sin(yaw) * std::cos(elev), std::sin(elev), std::cos(yaw) * std::cos(elev)} * dist;
     const render::Mat4 view = render::look_at(eye, target, {0, 1, 0}), proj = render::perspective(vfov, aspect, 0.1f, 1000.0f);
@@ -231,6 +231,11 @@ std::vector<gt3r::PaintInfo> LobbySide::paints(const gt3r::PickerCar& c) {
     if (cars_)
         for (const CarCatalog::Paint& p : cars_->paints(c.label)) out.push_back({u32(p.rgb[0]) | u32(p.rgb[1]) << 8 | u32(p.rgb[2]) << 16, p.name});
     if (out.empty()) out.push_back({0x808080, ""});
+    // The catalog numbers unnamed colors. Avoid a second number next to
+    // the lobby counter and give the lone finish a useful label.
+    for (size_t i = 0; i < out.size(); ++i)
+        if (out[i].name == "Color " + std::to_string(i + 1))
+            out[i].name = out.size() == 1 ? "Fixed finish" : "";
     if (c.garage >= 0) return {out[size_t(std::clamp(c.paint, 0, int(out.size()) - 1))]}; // (its own)
     return out;
 }
@@ -258,20 +263,8 @@ bool LobbySide::maker_logo(const std::string& maker, const SDL_FRect& dst, float
     return false;
 }
 
-bool LobbySide::course_picture(const char* folder, const std::string& course, const SDL_FRect& dst, float alpha, bool cover) {
-    const std::string base = std::string("piece/") + folder + "/";
-    if (pictures_.draw(app_, base + course + ".img", dst, alpha, 1, cover)) return true;
-    return course.rfind("r_", 0) == 0 && pictures_.draw(app_, base + course.substr(2) + ".img", dst, alpha, 1, cover);
-}
-bool LobbySide::course_icon(const std::string& c, const SDL_FRect& dst, float alpha) { return course_picture("crs_mini", c, dst, alpha); }
-bool LobbySide::course_map(const std::string& c, const SDL_FRect& dst, float alpha) { return course_picture("crs_map", c, dst, alpha); }
-bool LobbySide::course_logo(const std::string& c, const SDL_FRect& dst, float alpha) { return course_picture("crs_logo", c, dst, alpha); }
-bool LobbySide::course_still(const std::string& c, const SDL_FRect& dst, bool cover, float alpha) {
-    return course_picture("crs_pict", c, dst, alpha, cover) || course_picture("crs_mini", c, dst, alpha, cover);
-}
-
 void LobbySide::draw_card(const SDL_FRect& dst, const gt3r::PickerCar& c, int paint) {
-    if (!card_car_.draw(app_, dst, c, paint)) car_icon(c, dst);
+    if (!card_car_.draw(app_, dst, c, c.garage >= 0 ? c.paint : paint)) car_icon(c, dst);
 }
 
 } // namespace gt4r

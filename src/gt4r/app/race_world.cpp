@@ -12,6 +12,7 @@
 #include "gt4r/sim/car_spec.h"
 #include "gt4r/sim/program_tables_prologue.h"
 
+#include "base/hitch.h"
 #include "base/log.h"
 #include "gt4r/audio/race_sound.h"
 #include "gt4r/audio/app_sound.h"
@@ -95,6 +96,7 @@ constexpr float kPi = 3.14159265f;
 struct CarJob {
     std::string key, label;
     std::optional<Bytes> file, pat, wing, wheel, wheel_blur, showroom_car, showroom_wheel; // (showroom_*: Options::showroom_car, showroom_wheel)
+    std::optional<Bytes> wheel_rear, wheel_rear_blur, showroom_wheel_rear; // (the rear's own rim: Options::own_rear_wheel)
     race::CarSpec spec;
     race::CarVisual::Options options;
     std::promise<std::unique_ptr<race::CarVisual>> made;
@@ -359,6 +361,7 @@ struct CachedCinemaEnv {
 RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setup), computer_player_(setup.computer_player), impl_(std::make_unique<Impl>()) {
     Impl& m = *impl_;
     render::GpuContext& gpu = *app.gpu();
+    app.begin_race_load(setup.course);
     // Ray tracing chosen: the race's models keep the triangles its trees are built from (before any is loaded).
     gpu.set_ray_tracing(app.effect_settings().rt_mode() > 0 || app.device_test_ray_tracing()); // (the device test's copy: its trial)
     // The course the menus had read and built ahead, or still are; else read and built here.
@@ -389,6 +392,7 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
     std::vector<std::pair<const db::CarEntry*, std::string>> entries; // each entry's car and its visual's key
     // The open bodies (car/open/<model>): by the race's cars, its course's surface and the split screen (race::open_body).
     const bool dirt_course = !app.db()->prologue() && race::course_start(*app.db(), setup.course).kind == 2;
+    const bool spec_ii = app.disc() && app.disc()->info().mod == DiscMod::SpecII;
     // ([video] showroom_wheels; Photo Travel's car always)
     const bool showroom_wheels = app.video().showroom_wheels || setup.showroom_wheels;
     // The cars whose showroom wheels keep their own texture (Developer tools' Car wheel texture choice, in the save folder).
@@ -415,8 +419,9 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
                 if (const db::Labels* l = app.db()->labels("WHEEL"))
                     if (const std::string* name = l->label(db::part_row_id(part))) wheel = *name;
         }
-        // A mod car's default rim, unless this entry or its equipment fits another.
-        wheel = race::mod_car_wheel(*app.db(), entry->label, wheel);
+        // A mod car's default rims (each axle's), unless this entry or its equipment fits another on all four.
+        const race::AxleWheels wheels = race::mod_car_wheels(*app.db(), entry->label, wheel);
+        wheel = wheels.front;
         // The car's lamp level (RaceBase::vf38 0x3882F8, through RaceCarModel::vf43): the course's night flag, but the pace car
         // (the program's name for it, 0x68D018) always lit: its glows and lit lenses in a daytime race too.
         const int lamp_level = night_ || entry->label == kPaceCar ? 1 : 0;
@@ -429,11 +434,11 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
         const bool open = !app.db()->prologue() && race::open_body(race::open_top_kind(*app.db(), entry->label), setup.entries.size(), dirt_course, setup.split_screen) &&
                           app.vfs()->exists("car/open/" + entry->model);
         const std::string folder = open ? "car/open/" : "car/lod/";
-        const std::string key = folder + entry->model + "#" + std::to_string(e.paint) + "#" + wing + "#" + wheel + "#" + std::to_string(lamp_level) + (mod_body ? "#" + mod_body->key() : std::string());
+        const std::string key = folder + entry->model + "#" + std::to_string(e.paint) + "#" + wing + "#" + wheel + (wheels.own_rear() ? "/rear:" + wheels.rear : std::string()) + "#" + std::to_string(lamp_level) + (mod_body ? "#" + mod_body->key() : std::string());
         if (const auto [at, fresh] = job_of.try_emplace(key, jobs.size()); fresh) {
             CarJob& job = jobs.add();
             job.key = key, job.label = entry->label, job.spec = spec;
-            job.file = app.vfs()->read(folder + entry->model);
+            job.file = race::read_race_body(*app.vfs(), folder + entry->model, spec_ii);
             job.pat = app.vfs()->read(folder + entry->model + ".pat");
             const std::optional<Bytes>& file = job.file;
             if (!file || (!car::CarFile::is_car(*file) && !race::CarVisual::is_gt3_car(*file))) throw FormatError("This car has no race model on the disc (" + entry->model + ").");
@@ -460,6 +465,22 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
                     if (job.wheel_blur) o.wheel_blur = *job.wheel_blur;
                     else LOG_WARN("Race car %s: no turning rim %s", entry->label.c_str(), mw->race_blur.c_str());
                 }
+            // A mod car's own rear rim ([model] wheel_rear or wheel_front), its turning rim: as the front's above. One not read
+            // leaves the rear on the body car's rims.
+            if (wheels.own_rear() && car::CarFile::is_car(*file)) {
+                o.own_rear_wheel = true;
+                if (!wheels.rear.empty()) {
+                    job.wheel_rear = app.vfs()->read("wheel/lod/" + wheels.rear);
+                    if (!job.wheel_rear) LOG_WARN("Race car %s: no rear wheel model wheel/lod/%s", entry->label.c_str(), wheels.rear.c_str());
+                }
+                if (job.wheel_rear) o.wheel_rear = *job.wheel_rear;
+                if (job.wheel_rear)
+                    if (const db::ModWheel* mw = app.db()->mod_wheels().find(wheels.rear); mw && !mw->race_blur.empty()) {
+                        job.wheel_rear_blur = gt3r::read_host_file(mw->race_blur);
+                        if (job.wheel_rear_blur) o.wheel_rear_blur = *job.wheel_rear_blur;
+                        else LOG_WARN("Race car %s: no turning rim %s", entry->label.c_str(), mw->race_blur.c_str());
+                    }
+            }
             // Showroom wheels in races: the showroom model's wheels and tires up close (a fitted wheel's showroom file).
             if (showroom_wheels && car::CarFile::is_car(*file)) {
                 job.showroom_car = app.vfs()->read("car/menu/" + entry->model);
@@ -469,6 +490,11 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
                     if (!wheel.empty()) job.showroom_wheel = app.vfs()->read("wheel/menu/" + wheel);
                     if (const db::ModWheel* mw = wheel.empty() ? nullptr : app.db()->mod_wheels().find(wheel)) o.showroom_rim_race_texture = mw->race_texture;
                     if (job.showroom_wheel) o.showroom_wheel = *job.showroom_wheel;
+                    if (o.own_rear_wheel && !wheels.rear.empty()) {
+                        job.showroom_wheel_rear = app.vfs()->read("wheel/menu/" + wheels.rear);
+                        if (job.showroom_wheel_rear) o.showroom_wheel_rear = *job.showroom_wheel_rear;
+                        if (const db::ModWheel* mw = app.db()->mod_wheels().find(wheels.rear)) o.showroom_rim_race_texture_rear = mw->race_texture;
+                    }
                 }
             }
             // (Prologue's cars: the showroom file's own rim and tire; it has no fitted wheels)
@@ -894,7 +920,10 @@ void RaceWorld::plan_starts(const sim::Program& program, std::vector<sim::Entry>
     bool on_line = start_course_->may_need_lines(entries.size());
     for (size_t i = 0; i < entries.size(); ++i) {
         const WorldEntry& we = i < overrides_.size() && overrides_[i] ? *overrides_[i] : setup_.entries[i];
+        const int grid_place = we.grid_place >= 0 ? we.grid_place : int(i);
         on_line = on_line || we.start_speed > 0 || !std::isnan(we.start_distance) || we.start_kind == 6; // (a pit start: the stop line's box)
+        // (standing fields wider than the road's grid need the course's driver file for their extension places' lines)
+        if (program.known() && !road.gtrw && grid_place >= int(road.grid.size())) on_line = true;
     }
     if (on_line && !start_course_->has_lines() && app_.disc())
         if (const std::optional<course::AiData> data = sim::ai::Field::read([v = app_.vfs()](const std::string& p) { return v->read(p); }, setup_.course)) start_course_->add_lines(*data, sim::ai::Tables::load(program));
@@ -942,7 +971,8 @@ void RaceWorld::first_lines(const sim::Program& program) {
     if (!program.known()) return;
     for (size_t i = 0; i < starts_.size(); ++i) {
         const WorldEntry& we = i < overrides_.size() && overrides_[i] ? *overrides_[i] : setup_.entries[i];
-        field_->start_line(i, race::first_line(start_course_->race(), starts_[i], players_car(i), we.grid_place >= 0 ? we.grid_place : int(i), program));
+        field_->start_line(i, race::first_line(start_course_->race(), starts_[i], players_car(i), we.grid_place >= 0 ? we.grid_place : int(i), program,
+                                               session_->cars()[i].course_v, &session_->cars()[i].position));
         if (session_->cars()[i].rolling) field_->hold_rolling(i);
         // (a pit start, kinds 6 and 7: its driver onto the stop line, 0x345400, the computer driving it out of its box)
         if (starts_[i].start.kind == 6 || starts_[i].start.kind == 7) field_->pit_stop(i);
@@ -2085,6 +2115,7 @@ void RaceWorld::present(std::span<const race::CarState> cars, const audio::Sound
     m.live_cars = live;
     effects_.step();
     if (camera && m.sound) {
+        const Uint64 start = SDL_GetTicksNS();
         m.sound->set_more_cameras(m.more_cameras);
         if (live && session_) m.sound->update(*session_, *camera, target);
         else if (heard) m.sound->update(*heard, *camera, target);
@@ -2095,6 +2126,7 @@ void RaceWorld::present(std::span<const race::CarState> cars, const audio::Sound
         if (hear_pit)
             for (const char* name : m.pit_sounds) m.sound->pit_effect(name);
         m.sound->refueling(hear_pit && m.pit_scene->hose());
+        gt3r::hitch::work.sound_ms += double(SDL_GetTicksNS() - start) / 1e6;
     }
     // A mod course's weather sounds: the rain's hiss while the race's sound plays, a peal of thunder for each strike whose
     // thunder time the weather's clock passed since the last picture (none across a jump).
@@ -2408,10 +2440,10 @@ void RaceWorld::render(Ui& ui, const SDL_FRect& rect, std::span<const race::CarS
     Impl::ViewState& v = m.views[first_view ? 0 : 1];
     if (!v.view) v.view = std::make_unique<render::View3D>(*app_.gpu());
     const float aspect = rect.w / std::max(rect.h, 1.0f);
-    const Uint64 t_c0 = SDL_GetTicksNS();
+    const Uint64 start = SDL_GetTicksNS();
     Scene scene = collect(cars, pose, focus, hidden, half, aspect, rect.h);
     const Uint64 t_c1 = SDL_GetTicksNS();
-    gt4r_frame_work.collect += double(t_c1 - t_c0) / 1e6;
+    gt4r_frame_work.collect += double(t_c1 - start) / 1e6;
     // The camera's near plane, where the guard band clips too (docs/formats/camera.md "Near and far"). (The backdrop's far plane
     // lies a hundred times as far as the scenery's.)
     scene.options.guard_near = pose.near;
@@ -2422,7 +2454,10 @@ void RaceWorld::render(Ui& ui, const SDL_FRect& rect, std::span<const race::CarS
         if ((lens_->jitter_x != 0 || lens_->jitter_y != 0) && v.view->pixel_width() > 0 && v.view->pixel_height() > 0) // (clip space: 2 across)
             proj = render::translate({2.0f * lens_->jitter_x / float(v.view->pixel_width()), 2.0f * lens_->jitter_y / float(v.view->pixel_height()), 0}) * proj;
     }
+    const Uint64 draw = SDL_GetTicksNS();
+    gt3r::hitch::work.setup_ms += double(draw - start) / 1e6;
     draw_view(ui, *v.view, rect, cars, pose, proj, render::Frustum::symmetric(pose.fovy(aspect), aspect), scene);
+    gt3r::hitch::work.draw_ms += double(SDL_GetTicksNS() - draw) / 1e6;
     if (v.frame == 5) {
         const race::CarState& me = cars[std::min(focus, cars.size() - 1)];
         app_.log_display();

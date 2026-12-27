@@ -67,6 +67,10 @@ public:
     // A simulation step of `dt` for all the cars; `shown` the car watched (-1 none): its crew's sounds are told to
     // `sound` (the names of the race's effects).
     void step(std::span<const Car> cars, int shown, float dt, const std::function<void(const char*)>& sound);
+    // A man's clock after a step from `before` to `t` (the sequence's own step) toward the number `want`. The marks a man waits
+    // at (the entries numbered `want`, two frames long) loop on their own, turning between their two frames each 1/60 s step;
+    // a man who has reached a mark's end stands still in its last frame, the pose the next movement begins from.
+    static float hold_at_mark(const menu::SkeletonMotion::Sequence& q, float before, float t, int want);
     // A hose runs (the held refuelling sound).
     bool hose() const { return hose_; }
 

@@ -39,12 +39,18 @@ std::array<const char*, 4> spec_ii_notice_paragraphs() {
 
 class SpecIINotice : public Screen {
 public:
+    bool landscape_ui() const override { return true; }
     bool menu_input_any_device() const override { return true; }
 
-    void update(App& app, double) override {
+    void update(App& app, double dt) override {
         if (!shown_) return; // The input that selected the disc must not also agree.
         bool agree = app.menu().pressed(PadButton::Cross);
-        for (const RowPointer::Hit& h : mouse_.read(app)) agree = agree || h.click;
+        scroll_.tick(dt);
+        if (int d = app.menu().vertical()) scroll_.jump(scroll_.offset() + 28 * float(d));
+        for (const auto& a : app.pointer()) {
+            if (scroll_.input(a)) continue;
+            if (a.kind == gt3r::MenuAction::Kind::Click && button_.contains(a.x, a.y)) agree = true;
+        }
         if (!agree) return;
         app.config().set("game", "spec_ii_notice", kAgreed);
         app.save_config();
@@ -52,29 +58,40 @@ public:
     }
 
     void render(App&, Ui& ui) override {
-        const auto& safe = ui.safe();
-        const float x = safe.x + 32;
-        float y = safe.y + 44;
-        ui.text_big(x, y, "Gran Turismo 4 Spec II", 2, gt3r::colors::kAccent);
-        y += 32;
+        using namespace gt3r;
+        menu_header(ui, "Gran Turismo 4 Spec II", "");
+        UiRect body = menu_body(ui);
+        body = inset(body, std::max(10.0f, (body.w - 760) / 2));
+        button_ = {body.right() - 150, body.bottom() - 48, 150, 48};
+        body.h -= 48;
+        const float pitch = 19;
+        std::vector<std::string> lines;
         for (const char* paragraph : spec_ii_notice_paragraphs()) {
-            for (const std::string& line : Ui::wrap(paragraph, safe.w - 64)) {
-                ui.text(x, y, line);
-                y += 16;
-            }
-            y += 10;
+            const auto text = Ui::wrap(paragraph, (body.w - 32) * Ui::kBodyEm / 16);
+            lines.insert(lines.end(), text.begin(), text.end());
+            lines.emplace_back();
         }
-        const gt3r::UiRect button{x, y + 8, 120, 28};
-        ui.button(button, tr("I agree", "我同意", "我同意", "同意する"), true, false, true);
-        mouse_.begin();
-        mouse_.place(0, 0, button);
-        ui.footer(tr("{Cross}: I agree", "{Cross}: 我同意", "{Cross}: 我同意", "{Cross}: 同意する"));
+        scroll_.layout(body, 20 + (float(lines.size()) - 1) * pitch, pitch);
+        {
+            MenuClip clip(ui, body);
+            float y = body.y + 10 - scroll_.offset();
+            for (const auto& line : lines) {
+                ui.label({body.x + 12, y, body.w - 32, pitch}, line, 16, ui.palette().ink);
+                y += pitch;
+            }
+            scroll_.draw(ui);
+        }
+        menu_button(ui, button_, tr("I agree", "我同意", "我同意", "同意する"), true);
+        ui.footer(scroll_.limit() > 0
+                      ? tr("{Up/Down} Scroll   {Cross} I agree", "{Up/Down} 滚动   {Cross} 我同意", "{Up/Down} 捲動   {Cross} 我同意", "{Up/Down} スクロール   {Cross} 同意する")
+                      : tr("{Cross} I agree", "{Cross} 我同意", "{Cross} 我同意", "{Cross} 同意する"));
         shown_ = true;
     }
 
 private:
     bool shown_ = false;
-    RowPointer mouse_;
+    gt3r::UiRect button_{};
+    gt3r::MenuScroll scroll_;
 };
 
 } // namespace

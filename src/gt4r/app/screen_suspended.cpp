@@ -2,8 +2,8 @@
 
 #include "base/build_info.h"
 #include "base/log.h"
-#include "gt4r/app/page.h"
 #include "gt4r/app/ui_lang.h"
+#include "app/launcher.h"
 #include "gt4r/menu/runtime.h"
 #include "gt4r/race/suspend_ux.h"
 #include "gt4r_version.h"
@@ -50,131 +50,52 @@ public:
 
     bool menu_input_any_device() const override { return true; }
 
-    void update(App& app, double) override {
-        refresh(app, false);
-        const MenuInput& m = app.menu();
-        if (m.pressed(PadButton::Triangle)) {
-            if (confirm_delete_) confirm_delete_ = false;
-            else app.pop();
-            return;
-        }
-        if (runs_.empty()) return;
-        const int prev = sel_;
-        sel_ = std::clamp(sel_ + m.vertical(), 0, int(runs_.size()) - 1);
-        if (sel_ != prev) confirm_delete_ = false, action_ = 0, error_.clear();
-
-        if (m.horizontal() != 0 && !confirm_delete_) action_ = action_ == 0 ? 1 : 0;
-
-        bool activate = m.pressed(PadButton::Cross);
-        for (const RowPointer::Hit& h : mouse_.read(app)) {
-            if (h.list == 1) {
-                if (!h.click) continue;
-                if (confirm_delete_ && h.row != 1) {
-                    confirm_delete_ = false;
-                    action_ = 0;
-                    return;
-                }
-                action_ = h.row;
-                activate = true;
-            } else if (h.row >= 0 && h.row < int(runs_.size())) {
-                if (sel_ != h.row) confirm_delete_ = false, action_ = 0, error_.clear();
-                sel_ = h.row;
-                if (h.click) {
-                    // A tap on a race never confirms deletion.
-                    activate = !confirm_delete_;
-                    confirm_delete_ = false;
-                    action_ = 0;
-                }
-            }
-        }
-        if (!activate) return;
-        const rs::SuspendedRun& run = runs_[size_t(sel_)];
-        const u64 run_id = run.probe.resume ? run.probe.resume->run_id : 0;
-        if (action_ == 1 || confirm_delete_) {
-            if (!confirm_delete_) {
-                confirm_delete_ = true;
-                return;
-            }
-            confirm_delete_ = false;
-            suspend_saves_of(app).remove_run(run_id, run.older_format() ? rs::RunList::IncludeOlder : rs::RunList::Current);
-            error_.clear();
-            refresh(app, true);
-            return;
-        }
-        if (run.older_format()) app.pop();
-        else resume_selected(app, run);
+    bool landscape_ui() const override { return true; }
+    void update(App& app, double dt) override {
+        if (refresh(app, false)) return;
+        using Result = gt3r::ResumeMenu::Result;
+        const int before = menu_.index();
+        const Result result = menu_.update(app.menu(), app.pointer(), dt);
+        if (menu_.index() != before) error_.clear();
+        if (result == Result::Back) return app.pop();
+        if (result == Result::Wait) return;
+        const auto& run = runs_[size_t(menu_.index())];
+        if (result == Result::Remove) {
+            const auto filter = run.older_format() ? rs::RunList::IncludeOlder : rs::RunList::Current;
+            if (!suspend_saves_of(app).remove_run(run.probe.resume->run_id, filter))
+                error_ = "Could not delete the suspended race.";
+            else refresh(app, true);
+        } else if (!run.older_format()) resume_selected(app, run);
     }
 
-    void render(App& app, Ui& ui) override {
-        page_header(app, ui,
-                    !runs_.empty() && runs_.front().older_format()
-                        ? tr("SUSPENDED RACE", "旧版挂起比赛", "舊版暫停比賽", "中断レース")
-                        : tr("RESUME RACE", "继续挂起比赛", "繼續暫停比賽", "中断レースを再開"),
-                    GT4R_VERSION);
-        mouse_.begin();
-        if (runs_.empty()) {
-            ui.text_center(140, tr("No suspended races.", "当前没有挂起保存的比赛。", "目前沒有中斷儲存的比賽。", "中断保存されたレースはありません。"), colors::kText);
-            ui.text_center(160, tr("Pause a race and choose Exit, then SUSPEND & EXIT.", "比赛中按暂停选择退出，再选择「挂起并退出」即可随时保存进度。", "比賽中按暫停選擇離開，再選擇「中斷並離開」即可隨時儲存進度。", "レース中にポーズから終了を選び「中断して終了」で保存できます。"), colors::kDim);
-            ui.footer(tr("{Triangle}: back", "{Triangle}: 返回", "{Triangle}: 返回", "{Triangle}: 戻る"));
-            return;
-        }
-        const float row_h = 38.0f;
-        for (size_t i = 0; i < runs_.size(); ++i) {
-            const float y = 52.0f + float(i) * row_h;
-            const bool on = int(i) == sel_;
-            ui.fill_round(20, y, 360, row_h - 4, 4, on ? colors::kHighlight : colors::kPanel);
-            ui.text(30, y + 6, Ui::elide(rs::run_title(runs_[i]), 340), on ? colors::kText : colors::kDim);
-            ui.text(30, y + 20, Ui::elide(rs::run_detail(runs_[i]), 340), colors::kDim);
-        }
-        mouse_.rows(0, 0, int(runs_.size()), 20, 52, 360, row_h);
-
-        const rs::SuspendedRun& cur = runs_[size_t(sel_)];
-        const float rx = 400.0f;
-        float y = 58.0f;
-        ui.text(rx, y, Ui::elide(rs::run_title(cur), 216), colors::kAccent);
-        y += 18.0f;
-        for (const std::string& line : Ui::wrap(rs::run_detail(cur), 216)) {
-            ui.text(rx, y, line, colors::kDim);
-            y += 12.0f;
-        }
-        y += 12.0f;
-        const gt3r::UiRect b_resume{rx, y, 98, 22};
-        const gt3r::UiRect b_delete{rx + 108, y, 108, 22};
-        mouse_.place(1, 0, b_resume);
-        mouse_.place(1, 1, b_delete);
-        ui.button(b_resume, cur.older_format() ? tr("Back", "返回", "返回", "戻る") : tr("Resume", "继续比赛", "繼續比賽", "再開"), action_ == 0 && !confirm_delete_, false, action_ == 0 && !confirm_delete_);
-        ui.button(b_delete, confirm_delete_ ? tr("Confirm delete", "确认删除", "確認刪除", "削除確定") : tr("Delete", "删除", "刪除", "削除"), action_ == 1 || confirm_delete_, false,
-                  action_ == 1 || confirm_delete_);
-        y += 34.0f;
-        std::string message = error_;
-        if (cur.older_format()) {
-            const std::string& version = cur.probe.identity->app_version;
-            message = !version.empty() && version.size() <= 24 && version.find_first_not_of("0123456789.") == std::string::npos
-                          ? std::string(tr("Saved by GT4 Revisited ", "此存档由 GT4 Revisited ", "此存檔由 GT4 Revisited ", "GT4 Revisited ")) + version +
-                                tr(". Use that build to resume this race.", " 保存，请使用该版本继续此比赛。", " 儲存，請使用該版本繼續此比賽。", " で保存されました。再開するにはそのバージョンを使用してください。")
-                          : rs::failure_message(rs::FailureKind::IncompatibleBuild);
-        }
-        for (const std::string& line : Ui::wrap(message, 216)) {
-            ui.text(rx, y, line, cur.older_format() ? colors::kAccent : colors::kBad);
-            y += 12.0f;
-        }
-        ui.footer(tr("{Up/Down}: select  {Left/Right}: action  {Cross}: confirm  {Triangle}: back",
-                     "{Up/Down}: 选择  {Left/Right}: 切换按钮  {Cross}: 确认  {Triangle}: 返回",
-                     "{Up/Down}: 選擇  {Left/Right}: 切換按鈕  {Cross}: 確認  {Triangle}: 返回",
-                     "{Up/Down}: 選択  {Left/Right}: 操作切替  {Cross}: 決定  {Triangle}: 戻る"));
+    void render(App&, Ui& ui) override {
+        menu_.render(ui, error_, tr("No suspended races. Pause a race and choose SUSPEND.",
+                                    "当前没有挂起保存的比赛。比赛中按暂停并选择挂起即可保存。",
+                                    "目前沒有中斷儲存的比賽。比賽中按暫停並選擇中斷即可儲存。",
+                                    "中断保存されたレースはありません。ポーズメニューから中断セーブできます。"));
     }
 
 private:
-    void refresh(App& app, bool force) {
+    bool refresh(App& app, bool force) {
         const rs::SuspendSaves saves = suspend_saves_of(app);
         const std::string now = saves.stamp();
-        if (!force && now == stamp_) return;
+        if (!force && now == stamp_) return false;
         stamp_ = now;
-        confirm_delete_ = false;
-        action_ = 0;
         error_.clear();
         runs_ = saves.runs(rs::RunList::IncludeOlder);
-        sel_ = runs_.empty() ? 0 : std::clamp(sel_, 0, int(runs_.size()) - 1);
+        std::vector<gt3r::ResumeMenu::Item> items;
+        for (const auto& run : runs_) {
+            std::string warning;
+            if (run.older_format()) {
+                const std::string& version = run.probe.identity->app_version;
+                warning = !version.empty() && version.size() <= 24 && version.find_first_not_of("0123456789.") == std::string::npos
+                              ? "Saved by GT4 Revisited " + version + ". Use that build to resume this race."
+                              : rs::failure_message(rs::FailureKind::IncompatibleBuild);
+            }
+            items.push_back({run.probe.resume->run_id, rs::run_title(run), rs::run_detail(run), warning});
+        }
+        menu_.assign(std::move(items));
+        return true;
     }
 
     void resume_selected(App& app, const rs::SuspendedRun& run) {
@@ -221,11 +142,8 @@ private:
 
     std::vector<rs::SuspendedRun> runs_;
     std::string stamp_;
-    int sel_ = 0;
-    int action_ = 0;
-    bool confirm_delete_ = false;
+    gt3r::ResumeMenu menu_;
     std::string error_;
-    RowPointer mouse_;
 };
 
 } // namespace
@@ -292,6 +210,8 @@ std::unique_ptr<Screen> make_suspended_screen(App& app) { return std::make_uniqu
 
 void SuspendPrompt::open(const rs::SuspendedRun& run) {
     active = true;
+    hits.clear();
+    released = false;
     selected = 0;
     title = rs::run_title(run);
     detail = rs::run_detail(run);
@@ -300,21 +220,22 @@ void SuspendPrompt::open(const rs::SuspendedRun& run) {
 
 SuspendPrompt::Choice SuspendPrompt::update(App& app, const MenuInput& m) {
     if (!active) return Choice::None;
-    if (m.pressed(PadButton::Triangle)) {
+    if (!released) released = !m.held(PadButton::Cross) && !m.held(PadButton::Start) && !m.held(PadButton::Circle);
+    if (m.pressed(PadButton::Triangle) || (released && m.pressed(PadButton::Circle))) {
         active = false;
         return Choice::Cancel;
     }
-    selected = std::clamp(selected + m.vertical(), 0, 2);
-    bool press = m.pressed(PadButton::Cross);
-    const float px = (ui_w - 320.0f) * 0.5f;
-    for (const gt3r::PointerInput::Action& a : app.pointer()) {
-        if (a.kind != gt3r::PointerInput::Action::Kind::Click) continue;
-        for (int i = 0; i < 3; ++i) {
-            const gt3r::UiRect r{px + 20.0f, 178.0f + float(i) * 26.0f, 280.0f, 22.0f};
-            if (r.contains(a.x, a.y)) {
-                selected = i;
-                press = true;
-            }
+    selected = std::clamp(selected + (m.horizontal() ? m.horizontal() : m.vertical()), 0, 2);
+    bool press = released && m.pressed(PadButton::Cross);
+    for (const auto& a : app.pointer()) {
+        if (a.kind == gt3r::MenuAction::Kind::Back) {
+            active = false;
+            return Choice::Cancel;
+        }
+        if (a.kind != gt3r::MenuAction::Kind::Click) continue;
+        if (const auto* item = hits.at(a.x, a.y)) {
+            selected = item->id;
+            press = true;
         }
     }
     if (!press) return Choice::None;
@@ -324,22 +245,10 @@ SuspendPrompt::Choice SuspendPrompt::update(App& app, const MenuInput& m) {
 
 void SuspendPrompt::render(App&, Ui& ui) const {
     if (!active) return;
-    ui_w = ui.width();
-    ui.fill(0, 0, ui.width(), Ui::kHeight, Color{0, 0, 0, 180});
-    const float pw = 320, ph = 162, px = (ui.width() - pw) * 0.5f, py = 104;
-    ui.fill_round(px, py, pw, ph, 6, colors::kPanel);
-    ui.frame_round(px, py, pw, ph, 6, 1, Color{255, 255, 255, 60});
-    ui.text_center_in(px, pw, py + 12, tr("You have a suspended race", "存在尚未完成的挂起比赛", "存在尚未完成的中斷比賽", "中断中のレースがあります"), colors::kAccent);
-    ui.text_center_in(px + 10, pw - 20, py + 30, Ui::elide(title, pw - 20), colors::kText);
-    ui.text_center_in(px + 10, pw - 20, py + 44, Ui::elide(detail, pw - 20), colors::kDim);
-    ui.text_center_in(px + 10, pw - 20, py + 58, tr("Starting a new race deletes it.", "开始新比赛将清除这份挂起进度。", "開始新比賽將清除這份中斷進度。", "新しいレースを始めると中断データは削除されます。"), colors::kDim);
-    const char* labels[3] = {tr("Resume", "继续挂起比赛", "繼續中斷比賽", "中断レースを再開"),
-                             tr("Start new race", "放弃并开始新比赛", "放棄並開始新比賽", "新しくレース開始"),
-                             tr("Cancel", "取消", "取消", "キャンセル")};
-    for (int i = 0; i < 3; ++i) {
-        const gt3r::UiRect r{px + 20, py + 74 + float(i) * 26, pw - 40, 22};
-        ui.button(r, labels[i], selected == i, false, selected == i);
-    }
+    const std::string details[]{title, detail};
+    gt3r::resume_prompt(ui, details,
+                        tr("Starting a new race deletes this suspended race.", "开始新比赛将清除这份挂起进度。", "開始新比賽將清除這份中斷進度。", "新しいレースを始めると中断データは削除されます。"),
+                        false, tr("Delete & start", "清除并开始", "清除並開始", "削除して開始"), selected, hits);
 }
 
 } // namespace gt4r

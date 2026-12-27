@@ -29,11 +29,17 @@ u8 held at its end, u32 -> name, s32 number). A caller's clock runs through it w
 an entry whose number is the wanted one, or past it, holds (at its end, or round its loop); one whose number has been
 passed is left at its end (mode 0), as soon as its loop allows (1) or at once (2). `fn_00429AD8`: where the first entry of
 a number begins. Several clips in an entry are blended by the caller's place between them (`fn_0042C348`; turns between
-their quaternions) or picked (the cameras). A clip has events (+0x16 u16, +0x1C: 0x10 bytes each: u32 -> name, u16 times,
+their quaternions) or picked (the cameras). A clip's channel (u32 segments n, 8 bytes, n x u32 -> keys) is n runs of
+keys one after another in time, each from its own start and first value, 1/60 s apart: the right front and the rear tire
+men's wheels are kept in two or three (still, carried, still), the left front man's in one. A clip has events (+0x16 u16, +0x1C: 0x10 bytes each: u32 -> name, u16 times,
 u32 -> {f32 time, f32 value}): `fn_00429740` sums a name's events between two times.
 
 The tires' men: `tiremanLF_1seq` .. `RR`: wait (number 0), stand ready (1), work to the end (2), with the named entries
-`release`, `fix`, `tire_end`. Between an entry's two clips by the tire: `1 - (2 R - 0.456) / 0.371`, kept in 0 .. 1 (R its
+`release`, `fix`, `tire_end`; the entries numbered 0, 1 and 2 are marks of two frames (1/30 s) that go round while a man
+waits at one, so a clock stepped by 1/60 s turns between their two frames. A mark's second frame is where the next movement
+begins (the left front man's mark 0: within 0.2 mm, where his first frame has the upper arm 5 cm away; the right front and
+right rear men's marks 1 are 8 and 3 cm from it in both frames), and the last marks continue the movement before them; ours stops a waiting man's clock in a mark's last frame and leaves it a step into the next movement
+when the number comes (`PitScene::hold_at_mark`). The fuel man's marks are numbered 0 and 2, the sign's last 3. Between an entry's two clips by the tire: `1 - (2 R - 0.456) / 0.371`, kept in 0 .. 1 (R its
 radius, m). The fuel man: `fuelman_1seq` with a reversed entry `refuel`. The sign: `lollipopman_1seq`.
 
 ## The stages

@@ -30,6 +30,7 @@ public:
 
     bool menu_input_any_device() const override { return true; }
 
+    bool landscape_ui() const override { return true; }
     void update(App& app, double) override {
         build(app);
         if (app.menu().pressed(PadButton::Circle) || app.menu().pressed(PadButton::Triangle)) {
@@ -41,24 +42,21 @@ public:
         build(app);
     }
 
-    void render(App&, Ui& ui) override {
-        ui.header(title(), "");
-        ui.text_center(62, dir_, colors::kDim);
-        rows_.render(ui, {120, 80, 400, 17 * 14});
-        ui.footer(tr("{Cross}: choose  {Circle}: back", "{Cross}: 选择  {Circle}: 返回", "{Cross}: 選擇  {Circle}: 返回", "{Cross}: 決定  {Circle}: 戻る"));
+    void render(App& app, Ui& ui) override {
+        page_header(app, ui, title(), dir_, tr("Cancel", "取消", "取消", "キャンセル"));
+        rows_.render(ui, gt3r::menu_body(ui));
+        ui.footer(tr("{Up/Down} Select   {Cross} Choose   {Triangle} Cancel",
+                     "{Up/Down} 选择   {Cross} 确认   {Triangle} 取消",
+                     "{Up/Down} 選擇   {Cross} 確認   {Triangle} 取消",
+                     "{Up/Down} 選択   {Cross} 決定   {Triangle} キャンセル"));
     }
 
 private:
     std::string title() const {
-        if (!request_.title.empty()) {
-            std::string t = request_.title;
-            if (ui_lang() == UiLang::En)
-                for (char& c : t) c = char(std::toupper(static_cast<unsigned char>(c)));
-            return t;
-        }
-        return request_.kind == Request::Kind::OpenFolder ? tr("CHOOSE A FOLDER", "选择文件夹", "選擇資料夾", "フォルダを選択")
-             : request_.kind == Request::Kind::SaveFile   ? tr("SAVE A FILE", "保存文件", "儲存檔案", "ファイルを保存")
-                                                          : tr("CHOOSE A FILE", "选择文件", "選擇檔案", "ファイルを選択");
+        if (!request_.title.empty()) return request_.title;
+        return request_.kind == Request::Kind::OpenFolder ? tr("Choose a folder", "选择文件夹", "選擇資料夾", "フォルダを選択")
+             : request_.kind == Request::Kind::SaveFile   ? tr("Save a file", "保存文件", "儲存檔案", "ファイルを保存")
+                                                          : tr("Choose a file", "选择文件", "選擇檔案", "ファイルを選択");
     }
 
     void finish(const std::string& path) {

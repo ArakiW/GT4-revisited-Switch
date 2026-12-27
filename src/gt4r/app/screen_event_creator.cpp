@@ -17,6 +17,7 @@
 
 #include "gt4r/app/app.h"
 #include "gt4r/app/car_picker.h"
+#include "gt4r/app/course_picker.h"
 #include "gt4r/app/page.h"
 #include "gt4r/app/text_field.h"
 #include "gt4r/app/ui_lang.h"
@@ -30,7 +31,6 @@
 #include "gt4r/formats/db/race_labels.h"
 #include "gt4r/menu/runtime.h"
 #include "gt4r/menu/save_editor.h"
-#include "gt4r/script/vm.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -47,10 +47,8 @@ using gt3r::data::ModEventDef;
 using gt3r::data::ModEventPrize;
 using gt3r::data::ModEventRace;
 using gt3r::data::ModEventTune;
-using script::Value;
 
 constexpr const char* kModId = "my_events";
-constexpr int kMaxOpponents = 5;  // a race of this game races six cars, the player's included
 constexpr int kMaxGridPlaces = 6; // a championship's points: a place each
 constexpr size_t kMaxPool = 32;
 constexpr int kMaxLaps = 99;
@@ -146,6 +144,7 @@ public:
         db::SpecDb* sdb = app.db();
         if (!sdb || !app.vfs()) throw FormatError("This disc's database is not read yet.");
         if (sdb->prologue()) throw FormatError("Gran Turismo 4 Prologue has no Gran Turismo mode to add events to.");
+        language_ = menus_config(app, "boot").language;
         cars_ = CarCatalog::of(app);
         read_disc(app);
         read_events();
@@ -157,19 +156,27 @@ public:
         flush();
     }
 
-    void update(App& app, double) override {
+    bool landscape_ui() const override { return true; }
+    void update(App& app, double dt) override {
+        if (question_.open()) return question_.update(app);
         if (typing_ != Typing::None) return edit_text(app);
         take_files(app);
         if (pages_.size() > 1 && dirty_) persist();
         PageState& p = pages_.back();
         build(p);
-        p.rows.update(app);
+        const int was = p.rows.selected;
+        if (!p.rows.choosing()) {
+            details_.tick(dt);
+            for (const auto& a : app.pointer()) details_.input(a);
+        }
+        const auto done = p.rows.update(app);
+        if (p.kind == Page::List && p.rows.selected != was) details_.jump(0);
         if (go_) {
             const std::function<void()> go = std::exchange(go_, {});
             go();
             return;
         }
-        if (app.menu().pressed(PadButton::Triangle)) back();
+        if (!done.consumed && app.menu().pressed(PadButton::Triangle)) back();
     }
 
     void on_event(App&, const SDL_Event& e) override {
@@ -183,21 +190,25 @@ public:
             page_header(app, ui, tr("EVENT CREATOR", "赛事编辑器", "賽事編輯器", "イベント作成"), typing_label_);
             return field_.draw(ui);
         }
-        page_header(app, ui, tr("EVENT CREATOR", "赛事编辑器", "賽事編輯器", "イベント作成"), title(p));
-        p.rows.render(ui, {20, 28, 380, 17 * 18 + 1});
-        side(app, ui, p);
-        if (typing_ != Typing::None)
-            note_ = std::string(tr("Type, then Enter (Esc: cancel): ", "输入后按回车确认（Esc 取消）：", "輸入後按 Enter 確認（Esc 取消）：", "入力してEnterで確定（Escでキャンセル）：")) + field_.text + "_";
-        const std::string hint = p.rows.hint();
-        ui.footer(hint + (hint.empty() ? "" : "  ") + tr("{Triangle}: back", "{Triangle}: 返回", "{Triangle}: 返回", "{Triangle}: 戻る"));
+        page_header(app, ui, tr("Event creator", "赛事编辑器", "賽事編輯器", "イベント作成"), title(p));
+        auto area = gt3r::menu_body(ui);
+        if (typing_ != Typing::None) area = gt3r::menu_message(ui, area, typing_label_ + "   " + field_.text + "_");
+        else if (!note_.empty()) area = gt3r::menu_message(ui, area, note_);
+        const float w = std::clamp(area.w * .36f, 170.0f, 335.0f);
+        area.w -= w;
+        p.rows.render(ui, area);
+        side(app, ui, p, {area.right(), area.y, w, area.h});
+        ui.footer(p.rows.hint() + tr("   {Triangle} Back", "   {Triangle} 返回", "   {Triangle} 返回", "   {Triangle} 戻る"));
+        p.rows.overlay(ui);
+        if (question_.open()) question_.render(ui);
     }
 
 private:
-    enum class Page { List, Event, Race, Pool, Entry, Prizes, Points, Rules, Allowed, Courses };
+    enum class Page { List, Event, Race, Pool, Entry, Prizes, Points, Rules, Allowed };
     enum class Typing { None, Title, Description, Sum };
     struct PageState {
         Page kind = Page::List;
-        int race = -1;  // Race, Pool (-1: the event's opponents), Courses
+        int race = -1;  // Race, Pool (-1: the event's opponents)
         int entry = -1; // Entry
         PageRows rows;
         std::optional<gt3r::data::ModEventDef> opened; // the event as an editing page found it (Put back)
@@ -274,26 +285,15 @@ private:
             }
         return menus_.get();
     }
-    // The opponents a course holds (MCourseData.GetMaxCarNum less the player's car), at most a race's five.
-    int course_room(const std::string& course) {
-        if (const auto it = rooms_.find(course); it != rooms_.end()) return it->second;
-        int n = kMaxOpponents + 1;
-        if (menu::Runtime* rt = menus()) try {
-                script::Vm& vm = rt->vm();
-                const Value a[1] = {Value::string(course)};
-                n = int(vm.call(vm.lookup("main::menu::MCourseData::GetMaxCarNum"), a).as_float());
-            } catch (const std::exception& e) {
-                LOG_WARN("Event creator: the course's field: %s", e.what());
-            }
-        return rooms_[course] = std::clamp(n - 1, 1, kMaxOpponents);
-    }
+    // The opponents a race may draw: 31 for a single race, 5 for a championship.
+    int course_room() const { return db::mod_race_opponent_room(ed_.championship); }
     int game_points(int place) {
         if (menu::Runtime* rt = menus()) return rt->points_for_place(place);
         return 0;
     }
 
     std::string course_name(const std::string& label) const {
-        for (const auto& [l, n] : courses_)
+        for (const auto& [l, n, grid] : courses_)
             if (l == label) return n;
         return label;
     }
@@ -335,8 +335,8 @@ private:
     std::vector<ModEventCar>& pool(int race) { return race < 0 || race >= int(ed_.races.size()) ? ed_.field : ed_.races[size_t(race)].opponents; }
     const std::vector<ModEventCar>& race_pool(const ModEventRace& r) const { return !ed_.championship && !r.opponents.empty() ? r.opponents : ed_.field; }
     int racing_you(const ModEventRace& r) {
-        const int most = course_room(r.course);
-        const int n = r.cars >= 0 ? r.cars : std::min(int(race_pool(r).size()), kMaxOpponents);
+        const int most = db::mod_race_opponent_room(ed_.championship);
+        const int n = r.cars >= 0 ? r.cars : std::min(int(race_pool(r).size()), gt3r::data::ModEventDef::kDefaultOpponents);
         return std::clamp(n, 0, most);
     }
     // Whether a race draws opponents from an empty lineup (a race with none needs no cars).
@@ -348,10 +348,9 @@ private:
     std::string title(const PageState& p) const {
         const std::string t = ed_.title;
         switch (p.kind) {
-        case Page::List: return tr("Your Gran Turismo mode events", "自定义 GT 生涯赛事", "自訂 GT 生涯賽事", "カスタムGTモードイベント");
+        case Page::List: return tr("GT Mode events", "自定义 GT 生涯赛事", "自訂 GT 生涯賽事", "カスタムGTモードイベント");
         case Page::Event: return t;
         case Page::Race: return t + tr(": race ", "：第 ", "：第 ", "：第") + std::to_string(p.race + 1) + tr("", " 场", " 場", "戦");
-        case Page::Courses: return t + tr(": race ", "：第 ", "：第 ", "：第") + std::to_string(p.race + 1) + tr(", its course", " 场赛道", " 場賽道", "戦コース");
         case Page::Pool:
             return t + (p.race < 0 ? std::string(tr(": opponents", "：对手池", "：對手池", "：ライバル"))
                                    : std::string(tr(": race ", "：第 ", "：第 ", "：第")) + std::to_string(p.race + 1) + tr(", its cars", " 场对手", " 場對手", "戦ライバル"));
@@ -371,7 +370,6 @@ private:
         case Page::List: return build_list(r);
         case Page::Event: return build_event(r);
         case Page::Race: return build_race(r, p.race);
-        case Page::Courses: return build_courses(r, p.race);
         case Page::Pool: return build_pool(r, p.race);
         case Page::Entry: return build_entry(r, p.race, p.entry);
         case Page::Prizes: return build_prizes(r);
@@ -385,7 +383,8 @@ private:
         r.action(tr("New event", "新建赛事", "新建賽事", "新規イベント"), "", tr("make a new event", "创建新赛事", "建立新賽事", "新しく作成"), [this] { go_ = [this] { new_event(); }; });
         for (size_t i = 0; i < events_.size(); ++i) {
             const gt3r::data::ModEventDef& d = events_[i];
-            r.action(d.title.empty() ? d.id : d.title,
+            const std::string& title = gt3r::data::mod_event_title(d, language_);
+            r.action(title.empty() ? d.id : title,
                      (d.championship ? std::string(tr("Championship, ", "锦标赛 · ", "錦標賽 · ", "チャンピオンシップ · ")) : "") + count_of(d.races.size(), "race", "races", "场比赛", "場比賽", "戦"),
                      tr("edit it", "编辑", "編輯", "編集"), [this, i] { go_ = [this, i] { edit_event(i); }; });
         }
@@ -409,11 +408,21 @@ private:
         PageRow& banner = r.action(tr("Banner", "横幅海报", "橫幅海報", "バナー画像"), banner_.state(),
                                    tr("choose a picture (PNG, 640 x 285 shown)", "选择图片（PNG，显示尺寸 640×285）", "選擇圖片（PNG，顯示尺寸 640×285）", "画像を選択（PNG, 640×285）"),
                                    [this] { picking_icon_ = false, picture_window_.open_file(app_, kPngFilters, 1); });
-        if (banner_.has()) banner.other = [this] { banner_.remove(), dirty_ = true; }, banner.other_hint = tr("no banner", "移除横幅", "移除橫幅", "削除");
+        if (banner_.has()) banner.other = [this] {
+            question_.ask(tr("Remove banner?", "移除横幅海报？", "移除橫幅海報？", "バナーを削除しますか？"),
+                          {ed_.title, tr("The event's banner file will be removed.", "将删除此赛事的横幅海报文件。", "將刪除此賽事的橫幅海報檔案。", "イベントのバナーファイルを削除します。")},
+                          tr("Remove", "移除", "移除", "削除"), tr("Cancel", "取消", "取消", "キャンセル"),
+                          [this] { banner_.remove(), dirty_ = true; });
+        }, banner.other_hint = tr("Remove banner", "移除横幅", "移除橫幅", "バナー削除");
         PageRow& ticket = r.action(tr("Ticket", "赛事图标", "賽事圖示", "アイコン画像"), ticket_.state(),
                                    tr("choose a picture (PNG, 296 x 132 shown)", "选择图片（PNG，显示尺寸 296×132）", "選擇圖片（PNG，顯示尺寸 296×132）", "画像を選択（PNG, 296×132）"),
                                    [this] { picking_icon_ = true, picture_window_.open_file(app_, kPngFilters, 1); });
-        if (ticket_.has()) ticket.other = [this] { ticket_.remove(), dirty_ = true; }, ticket.other_hint = tr("no ticket", "移除图标", "移除圖示", "削除");
+        if (ticket_.has()) ticket.other = [this] {
+            question_.ask(tr("Remove ticket?", "移除赛事图标？", "移除賽事圖示？", "アイコンを削除しますか？"),
+                          {ed_.title, tr("The event's ticket file will be removed.", "将删除此赛事的图标文件。", "將刪除此賽事的圖示檔案。", "イベントのアイコンファイルを削除します。")},
+                          tr("Remove", "移除", "移除", "削除"), tr("Cancel", "取消", "取消", "キャンセル"),
+                          [this] { ticket_.remove(), dirty_ = true; });
+        }, ticket.other_hint = tr("Remove ticket", "移除图标", "移除圖示", "アイコン削除");
         const db::ModEventHall hall = db::mod_event_hall(ed_.league);
         std::map<std::string, std::string> dealers;
         for (const auto& car : cars_->cars())
@@ -454,7 +463,7 @@ private:
                      [this] {
                          go_ = [this] {
                              ModEventRace race;
-                             race.course = ed_.races.empty() ? courses_.front().first : ed_.races.back().course;
+                             race.course = ed_.races.empty() ? courses_.front().label : ed_.races.back().course;
                              race.laps = ed_.races.empty() ? 3 : ed_.races.back().laps;
                              open_now(Page::Race, int(ed_.races.size()));
                              ed_.races.push_back(race), dirty_ = true;
@@ -468,12 +477,11 @@ private:
                      export_window_.save_file(app_, kZipFilters, 1, (id_.empty() ? db::mod_event_id(ed_.title) : id_) + ".zip");
                  });
         if (!id_.empty())
-            r.action(armed_ ? tr("Delete: press again", "确认删除（再按一次）", "確認刪除（再按一次）", "削除：もう一度押す") : tr("Delete", "删除赛事", "刪除賽事", "削除"), "",
-                     tr("delete the event (press twice)", "连按两次删除此赛事", "連按兩次刪除此賽事", "2回押してイベントを削除"),
-                     [this] {
-                         if (!std::exchange(armed_, !armed_)) return;
-                         go_ = [this] { delete_event(); };
-                     });
+            r.action(tr("Delete event", "删除赛事", "刪除賽事", "イベント削除"), "", tr("delete", "删除", "刪除", "削除"), [this] {
+                question_.ask(tr("Delete event?", "确认删除赛事？", "確認刪除賽事？", "イベントを削除しますか？"),
+                              {ed_.title, tr("The event and its banner and ticket files will be removed.", "此赛事及其横幅、图标文件都将被删除。", "此賽事及其橫幅、圖示檔案都將被刪除。", "イベントとバナー・アイコンファイルが削除されます。")},
+                              tr("Delete", "删除", "刪除", "削除"), tr("Cancel", "取消", "取消", "キャンセル"), [this] { delete_event(); });
+            });
     }
 
     void build_race(PageRows& r, int k) {
@@ -481,10 +489,13 @@ private:
         ModEventRace& race = ed_.races[size_t(k)];
         r.action(tr("Course", "赛道", "賽道", "コース"), course_name(race.course), tr("choose another", "更换赛道", "更換賽道", "コース変更"), [this, k] {
             go_ = [this, k] {
-                pages_.emplace_back(Page::Courses, k);
-                for (size_t i = 0; i < courses_.size(); ++i)
-                    if (courses_[i].first == ed_.races[size_t(k)].course)
-                        pages_.back().rows.selected = int(i), pages_.back().rows.scroll.first = std::max(0, int(i) - 8);
+                app_.push(make_course_picker(app_, "Event creator", courses_, ed_.races[size_t(k)].course,
+                    [this, k](const std::string& course) {
+                        if (k >= 0 && k < int(ed_.races.size()) && ed_.races[size_t(k)].course != course) {
+                            ed_.races[size_t(k)].course = course;
+                            dirty_ = true;
+                        }
+                    }));
             };
         });
         {
@@ -519,7 +530,7 @@ private:
                          tr("the cars this race draws from", "编辑本场专用对手池", "編輯本場專用對手池", "専用ライバル一覧を編集"), [this, k] { open(Page::Pool, k); });
         }
         {
-            const int most = course_room(race.course), now = racing_you(race);
+            const int most = db::mod_race_opponent_room(ed_.championship), now = racing_you(race);
             std::vector<std::string> counts{tr("None", "无", "無", "なし")};
             for (int n = 1; n <= most; ++n) counts.push_back(count_of(size_t(n), "car", "cars", "辆", "輛", "台"));
             r.choice(tr("Racing you", "同场对手数", "同場對手數", "出走ライバル数"), counts, size_t(now), [&race, this](size_t i) { race.cars = int(i), dirty_ = true; });
@@ -541,27 +552,16 @@ private:
         }
         r.heading("");
         put_back_row(r);
-        r.action(armed_ ? tr("Remove: press again", "确认移除（再按一次）", "確認移除（再按一次）", "削除：もう一度押す") : tr("Remove race", "移除此场比赛", "移除此場比賽", "このレースを削除"), "",
-                 tr("take the race out of the event (press twice)", "连按两次从赛事中删除此场", "連按兩次從賽事中刪除此場", "2回押してレースを削除"),
-                 [this, k] {
-                     if (!std::exchange(armed_, !armed_)) return;
-                     if (ed_.races.size() <= 1) return void(note_ = tr("An event needs a race: change this one instead.", "赛事至少需保留 1 场比赛，请直接修改本场。", "賽事至少需保留 1 場比賽，請直接修改本場。", "イベントには最低1戦必要です。こちらを編集してください。"));
-                     go_ = [this, k] {
-                         ed_.races.erase(ed_.races.begin() + k), dirty_ = true;
-                         if (size_t(k) < ed_.limits.time_limits.size()) ed_.limits.time_limits.erase(ed_.limits.time_limits.begin() + k);
-                         pages_.pop_back();
-                     };
-                 });
-    }
-
-    void build_courses(PageRows& r, int k) {
-        for (size_t i = 0; i < courses_.size(); ++i)
-            r.action(courses_[i].second, "", tr("race here", "选择此赛道", "選擇此賽道", "このコースに決定"), [this, k, i] {
-                go_ = [this, k, i] {
-                    if (k >= 0 && k < int(ed_.races.size())) ed_.races[size_t(k)].course = courses_[i].first, dirty_ = true;
-                    pages_.pop_back();
-                };
+        r.action(tr("Remove race", "移除此场比赛", "移除此場比賽", "このレースを削除"), "", tr("remove", "移除", "移除", "削除"), [this, k] {
+            if (ed_.races.size() <= 1) return void(note_ = tr("An event needs at least one race.", "赛事至少需保留 1 场比赛。", "賽事至少需保留 1 場比賽。", "イベントには最低1戦必要です。"));
+            question_.ask(tr("Remove race?", "移除此场比赛？", "移除此場比賽？", "このレースを削除しますか？"),
+                          {ed_.title, course_name(ed_.races[size_t(k)].course)},
+                          tr("Remove", "移除", "移除", "削除"), tr("Cancel", "取消", "取消", "キャンセル"), [this, k] {
+                ed_.races.erase(ed_.races.begin() + k), dirty_ = true;
+                if (size_t(k) < ed_.limits.time_limits.size()) ed_.limits.time_limits.erase(ed_.limits.time_limits.begin() + k);
+                pages_.pop_back();
             });
+        });
     }
 
     void build_pool(PageRows& r, int race) {
@@ -572,8 +572,7 @@ private:
                      [this, race] {
                          go_ = [this, race] {
                              CarPickerOptions o;
-                             o.title = tr("EVENT CREATOR: AN OPPONENT", "赛事编辑器：选择对手车", "賽事編輯器：選擇對手車", "イベント作成：ライバル選択");
-                             if (!pool(race).empty()) o.now = {entry_car(pool(race).back()), 0};
+                             o.title = tr("Opponent", "选择对手车", "選擇對手車", "ライバル選択");
                              app_.push(make_car_picker(app_, cars_, o, [this, race](const PickedCar& c) {
                                  std::vector<ModEventCar>& q = pool(race);
                                  if (q.size() >= kMaxPool) return;
@@ -593,11 +592,11 @@ private:
         if (i < 0 || i >= int(p.size())) return;
         ModEventCar& c = p[size_t(i)];
         const std::string car = entry_car(c);
-        r.action(tr("Car", "车型", "車型", "車種"), cars_->name(car), tr("choose another (as sold)", "更换车型", "更換車型", "車種変更"), [this, race, i, car] {
-            go_ = [this, race, i, car] {
+        r.action(tr("Car", "车型", "車型", "車種"), cars_->name(car), tr("choose another (as sold)", "更换车型", "更換車型", "車種変更"), [this, race, i, car, color = c.color] {
+            go_ = [this, race, i, car, color] {
                 CarPickerOptions o;
-                o.title = tr("EVENT CREATOR: AN OPPONENT", "赛事编辑器：选择对手车", "賽事編輯器：選擇對手車", "イベント作成：ライバル選択");
-                o.now = {car, 0};
+                o.title = tr("Opponent", "选择对手车", "選擇對手車", "ライバル選択");
+                o.now = {car, color == 0xFFFFFFFFu ? -1 : int(color)};
                 app_.push(make_car_picker(app_, cars_, o, [this, race, i](const PickedCar& pc) {
                     if (i < int(pool(race).size())) pool(race)[size_t(i)] = {pc.label, u32(pc.paint)}, dirty_ = true;
                 }));
@@ -655,16 +654,15 @@ private:
             }
         r.heading("");
         put_back_row(r);
-        r.action(armed_ ? tr("Remove: press again", "确认移除（再按一次）", "確認移除（再按一次）", "削除：もう一度押す") : tr("Remove", "移出列表", "移出列表", "削除"), "",
-                 tr("take it out of the list (press twice)", "连按两次从对手列表移除", "連按兩次從對手列表移除", "2回押してリストから削除"),
-                 [this, race, i] {
-                     if (!std::exchange(armed_, !armed_)) return;
-                     go_ = [this, race, i] {
-                         std::vector<ModEventCar>& q = pool(race);
-                         if (i < int(q.size())) q.erase(q.begin() + i), dirty_ = true;
-                         pages_.pop_back();
-                     };
-                 });
+        r.action(tr("Remove opponent", "移除对手", "移除對手", "ライバル削除"), "", tr("remove", "移除", "移除", "削除"), [this, race, i] {
+            question_.ask(tr("Remove opponent?", "确认移除此对手？", "確認移除此對手？", "このライバルを削除しますか？"),
+                          {entry_name(pool(race)[size_t(i)])},
+                          tr("Remove", "移除", "移除", "削除"), tr("Cancel", "取消", "取消", "キャンセル"), [this, race, i] {
+                auto& q = pool(race);
+                if (i < int(q.size())) q.erase(q.begin() + i), dirty_ = true;
+                pages_.pop_back();
+            });
+        });
     }
     bool fits(const std::string& car, const std::string& item) {
         const std::string key = car + "|" + item;
@@ -703,8 +701,8 @@ private:
         auto choose = [this](size_t at) {
             go_ = [this, at] {
                 CarPickerOptions o;
-                o.title = tr("EVENT CREATOR: THE PRIZE CAR", "赛事编辑器：选择奖励车", "賽事編輯器：選擇獎勵車", "イベント作成：プレゼントカー");
-                if (at < ed_.prize_cars.size()) o.now = {ed_.prize_cars[at].car, std::max(0, ed_.prize_cars[at].paint)};
+                o.title = tr("Prize car", "选择奖励车", "選擇獎勵車", "プレゼントカー");
+                if (at < ed_.prize_cars.size()) o.now = {ed_.prize_cars[at].car, ed_.prize_cars[at].paint};
                 app_.push(make_car_picker(app_, cars_, o, [this, at](const PickedCar& c) {
                     if (at < ed_.prize_cars.size()) ed_.prize_cars[at] = {c.label, c.paint};
                     else ed_.prize_cars.push_back({c.label, c.paint});
@@ -714,25 +712,28 @@ private:
         };
         const bool several = ed_.prize_cars.size() > 1 && room > 1;
         for (size_t i = 0; i < std::min(ed_.prize_cars.size(), room); ++i) {
-            PageRow& car = r.action(i == 0 ? tr("Prize car", "奖励车", "獎勵車", "プレゼントカー") : tr("or", "或", "或", "または"),
-                                    cars_->name(ed_.prize_cars[i].car),
-                                    several ? std::string(tr("choose a car; the roulette picks one for ", "选择奖励车；每次获胜通过轮盘抽取一辆：", "選擇獎勵車；每次獲勝透過輪盤抽取一輛：", "車を選択（優勝ごとにルーレット抽選）：")) + won
-                                            : std::string(tr("choose a car, given for ", "选择获胜赠送车辆：", "選擇獲勝贈送車輛：", "優勝時の贈呈車：")) + won,
+            const ModEventPrize& prize = ed_.prize_cars[i];
+            PageRow& car = r.action(several ? std::string(tr("Prize car ", "奖励车 ", "獎勵車 ", "プレゼントカー ")) + std::to_string(i + 1) : std::string(tr("Prize car", "奖励车", "獎勵車", "プレゼントカー")),
+                                    cars_->name(prize.car),
+                                    several ? std::string(tr("Change prize car", "更换奖励车", "更換獎勵車", "プレゼントカー変更"))
+                                            : std::string(tr("Choose a car for ", "选择获胜赠送车辆：", "選擇獲勝贈送車輛：", "優勝時の贈呈車：")) + won,
                                     [choose, i] { choose(i); });
-            car.other = [this, i] { ed_.prize_cars.erase(ed_.prize_cars.begin() + s64(i)), dirty_ = true; },
-            car.other_hint = several ? tr("take it out", "移除", "移除", "外す") : tr("none", "清除", "清除", "なし");
+            car.other = [this, i] {
+                ed_.prize_cars.erase(ed_.prize_cars.begin() + s64(i));
+                dirty_ = true;
+            };
+            car.other_hint = tr("Remove prize car", "移除奖励车", "移除獎勵車", "プレゼントカー削除");
             std::vector<std::string> pn = {tr("Random", "随机颜色", "隨機顏色", "ランダム")};
-            for (const CarCatalog::Paint& pt : cars_->paints(ed_.prize_cars[i].car)) pn.push_back(pt.name);
-            r.choice(tr("Its color", "车漆颜色", "車漆顏色", "ボディカラー"), pn, size_t(std::clamp(ed_.prize_cars[i].paint + 1, 0, int(pn.size()) - 1)),
+            for (const CarCatalog::Paint& pt : cars_->paints(prize.car)) pn.push_back(pt.name);
+            r.choice(tr("Its color", "车漆颜色", "車漆顏色", "ボディカラー"), pn, size_t(std::clamp(prize.paint + 1, 0, int(pn.size()) - 1)),
                      [this, i](size_t k) { ed_.prize_cars[i].paint = int(k) - 1, dirty_ = true; });
         }
         if (ed_.prize_cars.empty())
             r.action(tr("Prize car", "奖励车", "獎勵車", "プレゼントカー"), tr("None", "无", "無", "なし"),
                      std::string(tr("choose a car, given for ", "选择获胜赠送车辆：", "選擇獲勝贈送車輛：", "優勝時の贈呈車：")) + won, [choose] { choose(0); });
         else if (ed_.prize_cars.size() < room)
-            r.action("", tr("Add a car for the roulette", "添加轮盘候选奖励车", "新增輪盤候選獎勵車", "ルーレット用の車を追加"),
-                     std::string(tr("with two to four cars the roulette picks one for ", "2至4辆车时每次获胜将通过轮盘随机抽取一辆：", "2至4輛車時每次獲勝將透過輪盤隨機抽取一輛：", "2〜4台登録すると優勝ごとにルーレット抽選：")) +
-                         won + tr(", every time", "", "", ""),
+            r.action(tr("Add a car for the roulette", "添加轮盘候选奖励车", "新增輪盤候選獎勵車", "ルーレット用の車を追加"), "",
+                     tr("Draw one prize car per win", "每次获胜通过轮盘抽取一辆", "每次獲勝透過輪盤抽取一輛", "優勝ごとに1台ルーレット抽選"),
                      [choose, at = ed_.prize_cars.size()] { choose(at); });
         r.heading("");
         put_back_row(r);
@@ -842,7 +843,7 @@ private:
             r.action(tr("Add a car", "添加车型", "新增車型", "車種を追加"), "", tr("choose a car", "选择车辆", "選擇車輛", "車種を選択"), [this] {
                 go_ = [this] {
                     CarPickerOptions o;
-                    o.title = tr("EVENT CREATOR: A CAR ALLOWED", "赛事编辑器：允许参赛车型", "賽事編輯器：允許參賽車型", "イベント作成：参戦可能車種");
+                    o.title = tr("Allowed car", "允许参赛车型", "允許參賽車型", "参戦可能車種");
                     o.colors = false;
                     app_.push(make_car_picker(app_, cars_, o, [this](const PickedCar& c) {
                         if (std::find(ed_.allowed.begin(), ed_.allowed.end(), c.label) == ed_.allowed.end() && ed_.allowed.size() < list_room_)
@@ -871,18 +872,26 @@ private:
     }
 
     // ---- The right side ------------------------------------------------------------------------------------------------
-    void side(App& app, Ui& ui, const PageState& p) {
-        const float x = 416, w = 208;
-        float y = 32;
+    void side(App& app, Ui& ui, const PageState& p, gt3r::UiRect area) {
+        gt3r::MenuClip clip(ui, area);
+        const float x = area.x + 14, w = area.w - 28, top = area.y + 10 - details_.offset();
+        float y = top;
         const auto line = [&](const std::string& t, Color c = colors::kText) {
-            for (const std::string& l : Ui::wrap(t, w)) ui.text(x, y, l, c), y += 12;
+            const bool heading = c.r == colors::kAccent.r && c.g == colors::kAccent.g;
+            const auto color = heading ? ui.palette().bright : c.r == colors::kDim.r ? ui.palette().muted : c;
+            const float em = heading ? 19.0f : 15.0f;
+            for (const auto& l : Ui::wrap(t, w * Ui::kBodyEm / em)) {
+                ui.label({x, y, w, em + 4}, l, em, color, 0, heading ? gt3r::FontFace::Title : gt3r::FontFace::Body);
+                y += em + 4;
+            }
+            y += 4;
         };
         if (p.kind == Page::List) {
             const int sel = p.rows.selected - 1;
             if (sel >= 0 && sel < int(events_.size())) {
                 const gt3r::data::ModEventDef& d = events_[size_t(sel)];
-                line(d.title, colors::kAccent);
-                if (!d.description.empty()) line(d.description, colors::kDim);
+                line(gt3r::data::mod_event_title(d, language_), colors::kAccent);
+                if (const auto& about = gt3r::data::mod_event_description(d, language_); !about.empty()) line(about, colors::kDim);
                 y += 6;
                 line(destination(d.league), colors::kDim);
                 std::string races;
@@ -893,13 +902,9 @@ private:
                 for (size_t i = 0; i < std::min(d.prize_cars.size(), d.prize_room()); ++i) prizes += (i ? " / " : "") + cars_->name(d.prize_cars[i].car);
                 if (!prizes.empty()) line(std::string(tr("Prize car: ", "奖励车：", "獎勵車：", "プレゼントカー：")) + prizes, colors::kDim);
             } else {
-                line(tr("Make your own Gran Turismo mode events: the courses, the laps and the cars you race, single races or a championship, the prize money and a prize car. Gran Turismo mode lists them in the hall you choose.",
-                        "创建专属 GT 生涯赛事：自定义赛道、圈数、对手阵容、单场或锦标赛、奖金与奖励车，并在所选赛场中游玩。",
-                        "建立專屬 GT 生涯賽事：自訂賽道、圈數、對手陣容、單場或錦標賽、獎金與獎勵車，並在所選賽場中遊玩。",
-                        "独自のGTモードイベントを作成します：コース・周回数・ライバル・賞金・プレゼントカーを自由に設定できます。"),
-                     colors::kDim);
-                y += 6;
-                line(tr("They are kept in the mods folder as mods/my_events.", "赛事文件保存在 mods/my_events 目录中。", "賽事檔案儲存在 mods/my_events 目錄中。", "mods/my_events フォルダに保存されます。"), colors::kDim);
+                line(tr("GT Mode", "GT 生涯模式", "GT 生涯模式", "GTモード"), colors::kAccent);
+                line(tr("Create a single race or championship for a hall in GT Mode.", "创建专属 GT 生涯单场比赛或锦标赛并添加到所选赛场。", "建立專屬 GT 生涯單場比賽或錦標賽並新增至所選賽場。", "GTモードの各ホール向けに単戦・チャンピオンシップを作成します。"), colors::kDim);
+                line(tr("Saved in mods/my_events", "保存于 mods/my_events", "儲存於 mods/my_events", "mods/my_events に保存"), colors::kDim);
             }
         } else if (p.kind == Page::Event) {
             const SDL_FRect banner{x, y, w, w * 285 / 640};
@@ -917,18 +922,17 @@ private:
         } else if (p.kind == Page::Race && p.race >= 0 && p.race < int(ed_.races.size())) {
             const ModEventRace& r = ed_.races[size_t(p.race)];
             line(course_name(r.course), colors::kAccent);
-            line(std::string(tr("Room for ", "此赛道最多容纳 ", "此賽道最多容納 ", "最大ライバル数：")) + count_of(size_t(course_room(r.course)), "opponent", "opponents", "名对手", "名對手", "台") + tr(" here.", "。", "。", "。"), colors::kDim);
+            line(std::string(tr("Up to ", "最多容纳 ", "最多容納 ", "最大")) + count_of(size_t(course_room()), "opponent", "opponents", "名对手", "名對手", "台のライバル") + tr(".", "。", "。", "。"), colors::kDim);
             y += 6;
             line(ed_.championship || r.opponents.empty() ? tr("It draws from the event's opponents:", "从赛事通用对手抽取：", "從賽事通用對手抽取：", "イベント共通のライバルから選出：")
                                                         : tr("It draws from its own cars:", "从本场独立对手抽取：", "從本場獨立對手抽取：", "専用ライバルから選出："),
                  colors::kDim);
             for (const ModEventCar& c : race_pool(r)) {
-                if (y > 320) break;
                 line(entry_name(c));
             }
         } else if (p.kind == Page::Pool) {
             line(std::to_string(pool(p.race).size()) + " / " + std::to_string(kMaxPool) + tr(" cars.", " 辆车上限。", " 輛車上限。", " 台上限。"), colors::kDim);
-            line(tr("A race draws its opponents from them; with its grid as listed, in this order.", "比赛从此池抽取对手；若设为按列表顺序，则严格按此顺序发车。", "比賽從此池抽取對手；若設為依列表順序，則嚴格依此順序發車。", "レースはこの一覧からライバルを選出します（リスト順の場合はこの順番）。"), colors::kDim);
+            line(tr("A fixed grid uses this order.", "固定阵容将严格按此顺序发车。", "固定陣容將嚴格依此順序發車。", "固定グリッドはこの順番を使用します。"), colors::kDim);
         } else if (p.kind == Page::Entry) {
             line(tr("As sold: the car as the dealers sell it. \"As in\": the car as one of the disc's races fields it. Your tune: the car with the tune shops' parts you choose, the rest its own.",
                     "原厂状态：车行出售的原车。“As in”：直接复用原版某赛事的 AI 调校车。自定义改装：自行装配改装店零件。",
@@ -962,7 +966,8 @@ private:
                  colors::kDim);
             if (p.kind == Page::Allowed) line(std::to_string(ed_.allowed.size()) + " / " + std::to_string(list_room_) + tr(" cars.", " 辆上限。", " 輛上限。", " 台上限。"), colors::kDim);
         }
-        if (!note_.empty()) y += 8, line(note_, colors::kAccent);
+        details_.layout(area, y - top + 20, 30);
+        details_.draw(ui);
     }
 
     // ---- Moving between pages ------------------------------------------------------------------------------------------
@@ -973,10 +978,10 @@ private:
         PageState p(kind, race, entry);
         if (kind != Page::Event) p.opened = ed_;
         pages_.push_back(std::move(p));
-        armed_ = false, note_.clear();
+        details_.jump(0), note_.clear();
     }
     void back() {
-        armed_ = false, note_.clear();
+        details_.jump(0), note_.clear();
         if (pages_.size() > 1) {
             if (dirty_) persist();
             if (pages_.back().kind == Page::Event) read_events();
@@ -988,7 +993,7 @@ private:
 
     ModEventRace first_race() const {
         ModEventRace r;
-        r.course = courses_.front().first, r.laps = 3;
+        r.course = courses_.front().label, r.laps = 3;
         return r;
     }
     void new_event() {
@@ -1015,7 +1020,7 @@ private:
         const auto keep = [this](std::vector<ModEventCar>& v) { std::erase_if(v, [this](const ModEventCar& c) { return !cars_->find(entry_car(c)); }); };
         keep(ed_.field);
         for (ModEventRace& r : ed_.races) keep(r.opponents);
-        std::erase_if(ed_.races, [this](const ModEventRace& r) { return std::none_of(courses_.begin(), courses_.end(), [&](const auto& c) { return c.first == r.course; }); });
+        std::erase_if(ed_.races, [this](const ModEventRace& r) { return std::none_of(courses_.begin(), courses_.end(), [&](const auto& c) { return c.label == r.course; }); });
         if (ed_.races.empty()) ed_.races.push_back(first_race());
         dirty_ = false;
         open_now(Page::Event);
@@ -1036,9 +1041,11 @@ private:
             for (int n = 2; gt3r::host_path_exists(dir + "/events/" + id_ + ".ini"); ++n) id_ = base + "_" + std::to_string(n);
         }
         ed_.id = id_;
-        // A race draws no more cars than its course holds.
-        for (ModEventRace& r : ed_.races)
-            if (r.cars > course_room(r.course) || (r.cars < 0 && course_room(r.course) < kMaxOpponents)) r.cars = course_room(r.course);
+        // A race keeps its explicit count within the room its kind allows; unset stays unset.
+        for (ModEventRace& r : ed_.races) {
+            const int room = db::mod_race_opponent_room(ed_.championship);
+            if (r.cars > room) r.cars = room;
+        }
         // The tunes a lineup still names (a car switched back leaves its tune behind).
         std::erase_if(ed_.tunes, [this](const ModEventTune& t) {
             const auto named = [&](const std::vector<ModEventCar>& v) {
@@ -1126,12 +1133,12 @@ private:
     }
 
     App& app_;
+    std::string language_;
     std::shared_ptr<CarCatalog> cars_;
-    std::vector<std::pair<std::string, std::string>> courses_; // label, name
+    std::vector<gt3r::PickerCourse> courses_;
     std::map<std::string, std::vector<Version>> versions_;    // per car: the disc's versions of it
     std::map<std::string, std::string> enemy_car_;            // an ENEMY_CARS label's car
     std::array<std::vector<ModEventCar>, 3> hall_field_;      // each hall's first race's opponents
-    std::map<std::string, int> rooms_;
     std::map<std::string, bool> fits_;
     std::unique_ptr<menu::Runtime> menus_;
     u32 max_prize_ = 0, max_bonus_ = 0;
@@ -1143,7 +1150,9 @@ private:
     std::function<void()> go_;
     gt3r::data::ModEventDef ed_;
     std::string id_; // its file's name ("" not saved yet)
-    bool dirty_ = false, saved_ = false, armed_ = false;
+    bool dirty_ = false, saved_ = false;
+    PageQuestion question_;
+    gt3r::MenuScroll details_;
     std::string note_;
     EventPicture banner_{db::kModEventPictureW, db::kModEventPictureH, ""};
     EventPicture ticket_{db::kModEventIconW, db::kModEventIconH, "_icon"};

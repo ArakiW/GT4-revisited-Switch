@@ -267,7 +267,9 @@ std::optional<ModCarDef> parse_mod_car(std::string_view text, std::string* error
                 } else if (key == "fit_body") {
                     d.fit_body = yes(v);
                 } else if (key == "driver_side") {
-                    // (the other game's VR seat: this game's cockpits say)
+                    const std::string side = to_lower(v);
+                    if (side != "left" && side != "right") return fail("[car] driver_side is left or right, not '" + v + "'");
+                    d.car_driver_left = side == "left";
                 } else known = false;
             } else if (sn == "body") {
                 if (key == "weight_kg") set_u16(d.weight_kg);
@@ -356,6 +358,12 @@ std::optional<ModCarDef> parse_mod_car(std::string_view text, std::string* error
                 else if (key == "wheel") d.wheel = v;
                 else if (key == "tire") d.tire = v;
                 else if (key == "tire_blur") d.tire_blur = v;
+                else if (key == "wheel_front") d.wheel_front = v;
+                else if (key == "wheel_rear") d.wheel_rear = v;
+                else if (key == "tire_front") d.tire_front = v;
+                else if (key == "tire_rear") d.tire_rear = v;
+                else if (key == "tire_blur_front") d.tire_blur_front = v;
+                else if (key == "tire_blur_rear") d.tire_blur_rear = v;
                 else if (key == "lower_mm") {
                     if (const auto n = num()) d.model_lower_mm = float(*n);
                 } else if (key == "exhaust") {
@@ -390,6 +398,10 @@ std::optional<ModCarDef> parse_mod_car(std::string_view text, std::string* error
                     }
                     if (!(f[3] > 0)) return fail("[model] wing: width must be positive");
                     d.wing = ModCarDef::WingSpec{{f[0], f[1], f[2]}, f[3]};
+                } else if (key == "driver") {
+                    const std::string side = to_lower(v);
+                    if (side != "left" && side != "right") return fail("[model] driver is left or right, not '" + v + "'");
+                    d.model_driver_left = side == "left";
                 } else known = false;
             } else if (sn.rfind("material.", 0) == 0) {
                 // [material.<name>]: the settings of the body's materials whose names contain <name>
@@ -442,16 +454,23 @@ std::optional<ModCarDef> parse_mod_car(std::string_view text, std::string* error
             if (!known) warn("[" + sec.name + "] unknown key '" + key_raw + "'");
         }
     }
+    if (d.driver_left() && d.model_file.empty() && d.model_menu.empty() && d.model_race.empty() && d.model_time[0].empty() &&
+        d.model_time[1].empty() && d.model_time[2].empty())
+        warn(std::string(d.model_driver_left ? "[model] driver" : "[car] driver_side") +
+             ": only a body of the mod's own ([model]) moves the driver; the body car's seat is kept");
     if (!d.paints.empty() && d.model_file.empty() && d.model_menu.empty() && d.model_race.empty() && d.model_time[0].empty() &&
         d.model_time[1].empty() && d.model_time[2].empty()) {
         warn("[paints]: only a body of the mod's own ([model]) takes them; the body car's paints are kept");
         d.paints.clear();
     }
     if (d.paints.size() > 64) return fail("[paints]: at most 64");
-    if (!d.wheel.empty() && !gt3r::valid_wheel_label(d.wheel)) {
-        warn("[model] wheel \"" + d.wheel + "\": a wheel label is 1 to 32 characters of a-z, 0-9 and _; the body car's wheels are kept");
-        d.wheel.clear();
-    }
+    const std::pair<const char*, std::string*> wheels[] = {{"wheel", &d.wheel}, {"wheel_front", &d.wheel_front}, {"wheel_rear", &d.wheel_rear}};
+    for (const auto& [key, wheel] : wheels)
+        if (!wheel->empty() && !gt3r::valid_wheel_label(*wheel)) {
+            warn(std::string("[model] ") + key + " \"" + *wheel + "\": a wheel label is 1 to 32 characters of a-z, 0-9 and _; " +
+                 (wheel == &d.wheel ? "the body car's wheels are kept" : "that axle wears [model] wheel, else the body car's"));
+            wheel->clear();
+        }
     if (!valid_label(d.label)) return fail("[car] label is 1 to 40 characters of a-z, 0-9 and _");
     if (d.name.empty()) return fail("[car] name is needed");
     if (d.donor.empty()) return fail("[car] donor is needed (a car of the disc its other parts are taken from)");

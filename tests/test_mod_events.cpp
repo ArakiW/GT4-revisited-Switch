@@ -8,6 +8,7 @@
 #include "formats/png_writer.h"
 #include "base/game_random.h"
 #include "game/data/mod_events.h"
+#include "gt4r/formats/db/mod_cars.h"
 #include "gt4r/formats/db/mod_events.h"
 #include "vfs/mod_archive.h"
 #include "gt4r/formats/db/race_events.h"
@@ -21,6 +22,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <set>
 
 using script::Value;
 
@@ -854,4 +856,331 @@ TEST(mod_event_dealer_without_cars_disc) {
         CHECK(warned == (std::string(key) == "nosuchmaker"));
         CHECK(m.f->clean());
     }
+}
+
+TEST(mod_event_level_and_localized_ini) {
+    Disc* disc = gt4_disc();
+    if (!disc) SKIP("set GT4R_DISC to a Gran Turismo 4 disc");
+    {
+        ModEventFlow m(*disc, "edge",
+                       "[event]\n"
+                       "title = Edge of the Road\n"
+                       "title.es = Borde del camino\n"
+                       "TITLE.fr = Bord de la route\n"
+                       "title.US = \n"
+                       "description = Default description\n"
+                       "description.ES = Descripcion en espanol\n"
+                       "description.gb = British description ; inline comment\n"
+                       "level = Hard\n"
+                       "league = rally\n"
+                       "[field]\nopponents = civic_sir2_92\n"
+                       "[race1]\ncourse = grandcanyon\nlaps = 2\n");
+        CHECK(m.f->gt_mode_with_a_car());
+        const auto& ev = menu::natives_of(*m.f->rt)->db().db->mod_events();
+        CHECK(ev.series().size() == 1 && ev.statuses().size() == 1);
+        if (ev.series().size() == 1) {
+            const db::ModEventSeries& s = ev.series()[0];
+            CHECK(s.level == "hard");
+            CHECK(s.series == "rh_x_m_edge_h");
+            CHECK(s.titles.size() == 2);
+            CHECK(s.titles.at("ES") == "Borde del camino");
+            CHECK(s.titles.at("FR") == "Bord de la route");
+            CHECK(s.descriptions.size() == 2);
+            CHECK(s.descriptions.at("ES") == "Descripcion en espanol");
+            CHECK(s.descriptions.at("GB") == "British description");
+            CHECK(ev.statuses()[0].warnings.empty());
+        }
+    }
+    {
+        ModEventFlow m(*disc, "bad",
+                       "[event]\n"
+                       "title = Bad Level\n"
+                       "level = extreme\n"
+                       "league = rally\n"
+                       "[field]\nopponents = civic_sir2_92\n"
+                       "[race1]\ncourse = grandcanyon\nlaps = 2\n");
+        CHECK(m.f->gt_mode_with_a_car());
+        const auto& ev = menu::natives_of(*m.f->rt)->db().db->mod_events();
+        CHECK(ev.series().size() == 1 && ev.statuses().size() == 1);
+        if (ev.series().size() == 1) {
+            const db::ModEventSeries& b = ev.series()[0];
+            CHECK(b.level.empty());
+            CHECK(b.series == "rh_x_m_bad");
+            CHECK(std::any_of(ev.statuses()[0].warnings.begin(), ev.statuses()[0].warnings.end(),
+                              [](const std::string& w) { return w.find("unknown level") != std::string::npos; }));
+        }
+    }
+}
+
+TEST(mod_event_series_stem_level) {
+    // Empty level keeps legacy behavior verbatim.
+    CHECK(db::series_stem("rally", "m", "edge_e") == "rh_x_m_edge_x");
+    CHECK(db::series_stem("rally", "m", "edge_n") == "rh_x_m_edge_x");
+    CHECK(db::series_stem("rally", "m", "edge_h") == "rh_x_m_edge_x");
+    const std::string long_legacy = db::series_stem("rally", "enth_rally", "super_long_rally_event_name");
+    CHECK(long_legacy.size() == 26);
+
+    // Non-empty level preserves suffix and strips existing _e/_n/_h before appending.
+    CHECK(db::series_stem("rally", "m", "edge", "easy") == "rh_x_m_edge_e");
+    CHECK(db::series_stem("rally", "m", "edge", "normal") == "rh_x_m_edge_n");
+    CHECK(db::series_stem("rally", "m", "edge", "hard") == "rh_x_m_edge_h");
+    CHECK(db::series_stem("rally", "m", "edge_e", "easy") == "rh_x_m_edge_e");
+    CHECK(db::series_stem("rally", "m", "edge_n", "hard") == "rh_x_m_edge_h");
+
+    // Long names truncate base to 24 chars (16 + '_' + 7 hex) and append _e/_n/_h (total 26).
+    const std::string raw = "rh_x_enth_rally_super_long_rally_event_name";
+    char expected_tail[16];
+    std::snprintf(expected_tail, sizeof expected_tail, "_%07x", db::mod_row_id(raw, "SERIES", 0) & 0x0FFFFFFFu);
+    const std::string expected_hard = raw.substr(0, 16) + expected_tail + "_h";
+    const std::string got_hard = db::series_stem("rally", "enth_rally", "super_long_rally_event_name_e", "hard");
+    CHECK(got_hard.size() == 26);
+    CHECK(got_hard == expected_hard);
+    CHECK(got_hard.ends_with("_h"));
+
+    // Long names of one mod: each level its own hashed base, stable from build to build.
+    CHECK(db::series_stem("rally", "enth_rally", "11_edge_facil", "easy") == "rh_x_enth_rally__41a1b0b_e");
+    CHECK(db::series_stem("rally", "enth_rally", "21_edge_normal", "normal") == "rh_x_enth_rally__b4faeb2_n");
+    CHECK(db::series_stem("rally", "enth_rally", "31_edge_dificil", "hard") == "rh_x_enth_rally__399cbf4_h");
+}
+
+TEST(mod_event_translate_localized) {
+    menu::RuntimeConfig cfg;
+    cfg.language = "ES";
+    menu::Runtime rt([](const std::string&) { return std::optional<Bytes>(); }, cfg);
+    rt.add_text("EventName", "k", "Default Title");
+    rt.add_localized_text("EventName", "k", "es", "Titulo ES");
+    rt.add_localized_text("EventName", "k", "us", "Title US");
+
+    const Value nil;
+    CHECK(rt.translate(nil, "EventName", "k") == "Titulo ES");
+    rt.set_language("US");
+    CHECK(rt.translate(nil, "EventName", "k") == "Title US");
+    rt.set_language("GB");
+    CHECK(rt.translate(nil, "EventName", "k") == "Title US"); // GB -> US fallback
+    rt.set_language("FR");
+    CHECK(rt.translate(nil, "EventName", "k") == "Default Title"); // fallback to add_text
+
+    // US -> GB fallback when only GB is defined.
+    rt.add_text("EventInfo", "k", "Default Info");
+    rt.add_localized_text("EventInfo", "k", "GB", "Info GB");
+    rt.set_language("US");
+    CHECK(rt.translate(nil, "EventInfo", "k") == "Info GB");
+    rt.set_language("DE");
+    CHECK(rt.translate(nil, "EventInfo", "k") == "Default Info");
+}
+
+TEST(disc_mod_event_level_and_localized) {
+    Disc* disc = gt4_disc();
+    if (!disc) SKIP("set GT4R_DISC to a Gran Turismo 4 disc");
+    ModEventFlow m(*disc, "edge_h",
+                   "[event]\n"
+                   "title = Edge of the Road\n"
+                   "title.ES = Borde del camino\n"
+                   "title.US = Edge Road US\n"
+                   "description = Default Desc\n"
+                   "description.ES = Descripci\xC3\xB3n ES\n"
+                   "level = hard\n"
+                   "league = rally\n"
+                   "[field]\nopponents = civic_sir2_92\n"
+                   "[race1]\ncourse = grandcanyon\nlaps = 1\n");
+    CHECK(m.f->gt_mode_with_a_car());
+    script::Vm& vm = m.f->rt->vm();
+    const std::string stem = "rh_x_m_edge_h";
+    const std::string code = stem + "_0001";
+    const Value level_args[1] = {Value::string(code)};
+    const Value level = vm.call(vm.lookup("GTmodeProject::getEventLevelByRaceCode"), level_args);
+    CHECK(level.kind == script::Kind::String && level.as_string() == "h");
+
+    const Value text_args[3] = {m.f->rt->context(), vm.lookup("GTmodeProject::EventHallRoot"), Value::string(code)};
+    const Value name_fn = vm.lookup("GTmodeProject::getEventNameByRaceCode");
+    const Value title_fn = vm.lookup("GTmodeProject::getEventNameByRaceCodeForTitle");
+    const Value desc_fn = vm.lookup("GTmodeProject::getEventDescriptionByRaceCode");
+    auto check_lang = [&](const char* lang, const char* expected_name, const char* expected_desc) {
+        m.f->rt->set_language(lang);
+        const Value name = vm.call(name_fn, text_args);
+        const Value title = vm.call(title_fn, text_args);
+        const Value desc = vm.call(desc_fn, text_args);
+        CHECK(name.to_string() == expected_name);
+        CHECK(title.to_string() == expected_name);
+        CHECK(desc.to_string() == expected_desc);
+    };
+    check_lang("US", "Edge Road US", "Default Desc");
+    check_lang("GB", "Edge Road US", "Default Desc");
+    check_lang("ES", "Borde del camino", "Descripci\xC3\xB3n ES");
+    check_lang("FR", "Edge of the Road", "Default Desc");
+    CHECK(m.f->clean());
+}
+
+namespace {
+// An event file of mod "m" outside the flow's folder, for a flow's `extra` list (loaded before the flow's own file).
+std::string extra_event(const std::string& name, const std::string& text) {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "gt4r_test_mod_event_extra" / "m" / "events";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / (name + ".ini")) << text;
+    return "m\t" + (dir / (name + ".ini")).string() + "\n";
+}
+std::string rally_event(const std::string& title, const std::string& level) {
+    return "[event]\ntitle = " + title + "\n" + (level.empty() ? std::string() : "level = " + level + "\n") +
+           "league = rally\n[field]\nopponents = civic_sir2_92\n[race1]\ncourse = grandcanyon\nlaps = 1\n";
+}
+const db::ModEventStatus* status_of(const db::ModEvents& ev, const std::string& name) {
+    for (const db::ModEventStatus& s : ev.statuses())
+        if (s.file.find("/" + name + ".ini") != std::string::npos) return &s;
+    return nullptr;
+}
+} // namespace
+
+// A difficulty level outside Rally and an unknown language are left out with a warning; the event loads as without them.
+TEST(mod_event_level_outside_rally) {
+    Disc* disc = gt4_disc();
+    if (!disc) SKIP("set GT4R_DISC to a Gran Turismo 4 disc");
+    ModEventFlow m(*disc, "beg",
+                   "[event]\ntitle = Beg\ntitle.en = English?\nlevel = hard\nleague = beginner\n"
+                   "[field]\nopponents = civic_sir2_92\n[race1]\ncourse = grandcanyon\nlaps = 1\n");
+    CHECK(m.f->gt_mode_with_a_car());
+    const auto& ev = menu::natives_of(*m.f->rt)->db().db->mod_events();
+    CHECK(ev.series().size() == 1 && ev.statuses().size() == 1);
+    if (ev.series().size() != 1 || ev.statuses().size() != 1) return;
+    CHECK(ev.series()[0].series == "am_x_m_beg" && ev.series()[0].level.empty() && ev.series()[0].titles.empty());
+    const std::vector<std::string>& w = ev.statuses()[0].warnings;
+    CHECK(std::any_of(w.begin(), w.end(), [](const std::string& s) { return s.find("only Rally events") != std::string::npos; }));
+    CHECK(std::any_of(w.begin(), w.end(), [](const std::string& s) { return s.find("unknown language 'en'") != std::string::npos; }));
+}
+
+// Files whose codes or title names come out the same: the first loaded keeps them, a later one is refused. Levelled
+// events of one base share its title name.
+TEST(mod_event_series_collisions) {
+    Disc* disc = gt4_disc();
+    if (!disc) SKIP("set GT4R_DISC to a Gran Turismo 4 disc");
+    std::filesystem::remove_all(std::filesystem::temp_directory_path() / "gt4r_test_mod_event_extra");
+    const std::string extra = extra_event("edge_e", rally_event("Edge", "easy")) + extra_event("edge_n", rally_event("Edge", "normal")) +
+                              extra_event("cup", rally_event("Cup", "")) + extra_event("cup_h", rally_event("Cup hard", "hard")) +
+                              extra_event("edge", rally_event("Edge again", "easy")) + extra_event("ring", rally_event("Ring", "hard"));
+    // The flow's own file: "ring_h" (hard) has the codes of "ring" (hard).
+    ModEventFlow m(*disc, "ring_h", rally_event("Ring twice", "hard"), true, extra);
+    CHECK(m.f->gt_mode_with_a_car());
+    const auto& ev = menu::natives_of(*m.f->rt)->db().db->mod_events();
+    std::set<std::string> series;
+    for (const db::ModEventSeries& s : ev.series()) series.insert(s.series);
+    CHECK(series == std::set<std::string>({"rh_x_m_edge_e", "rh_x_m_edge_n", "rh_x_m_cup", "rh_x_m_ring_h"}));
+    for (const char* refused : {"cup_h", "edge", "ring_h"}) {
+        const db::ModEventStatus* st = status_of(ev, refused);
+        CHECK(st && st->error.find("rename one of the files") != std::string::npos);
+    }
+    for (const char* loaded : {"edge_e", "edge_n", "cup", "ring"}) {
+        const db::ModEventStatus* st = status_of(ev, loaded);
+        CHECK(st && st->error.empty());
+    }
+    // The plain event keeps its own title where the title name is looked up.
+    script::Vm& vm = m.f->rt->vm();
+    const Value args[3] = {m.f->rt->context(), vm.lookup("GTmodeProject::EventHallRoot"), Value::string("rh_x_m_cup_0001")};
+    CHECK(vm.call(vm.lookup("GTmodeProject::getEventNameByRaceCodeForTitle"), args).to_string() == "Cup");
+    const Value e_args[3] = {m.f->rt->context(), vm.lookup("GTmodeProject::EventHallRoot"), Value::string("rh_x_m_edge_n_0001")};
+    CHECK(vm.call(vm.lookup("GTmodeProject::getEventNameByRaceCodeForTitle"), e_args).to_string() == "Edge");
+    std::filesystem::remove_all(std::filesystem::temp_directory_path() / "gt4r_test_mod_event_extra");
+}
+
+// The Event creator opens a folder's events and writes them back: the level and the per-language texts stay.
+TEST(mod_event_creator_keeps_level_and_languages) {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "gt4r_test_mod_event_creator_keep";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir / "events");
+    std::ofstream(dir / "events" / "edge_h.ini") << "[event]\ntitle = Edge\ntitle.ES = Borde\ndescription = Plain\n"
+                                                     "description.gb = British\nlevel = hard\nleague = rally\n"
+                                                     "[race1]\ncourse = grandcanyon\nlaps = 1\n";
+    std::ofstream(dir / "events" / "plain.ini") << "[event]\ntitle = Plain\n[race1]\ncourse = grandcanyon\nlaps = 1\n";
+    const std::vector<gt3r::data::ModEventDef> defs = db::read_mod_event_folder(dir.string());
+    CHECK(defs.size() == 2);
+    for (const gt3r::data::ModEventDef& d : defs) {
+        const std::string text = gt3r::data::format_mod_event(d);
+        std::string err;
+        const auto back = gt3r::data::parse_mod_event(text, d.id, &err);
+        CHECK(back && back->titles == d.titles && back->descriptions == d.descriptions && back->level == d.level);
+        if (d.id == "edge_h") CHECK(d.level == "hard" && d.titles.at("ES") == "Borde" && d.descriptions.at("GB") == "British");
+        if (d.id == "plain") CHECK(text.find("level") == std::string::npos && text.find("title.") == std::string::npos);
+    }
+    std::filesystem::remove_all(dir);
+}
+
+TEST(mod_event_opponent_room) {
+    CHECK(db::mod_race_opponent_room(false) == 31);
+    CHECK(db::mod_race_opponent_room(true) == 5);
+    gt3r::data::ModEventRace r;
+    CHECK(db::mod_race_opponent_count(r, false) == 5);
+    CHECK(db::mod_race_opponent_count(r, true) == 5);
+    r.cars = 0;
+    CHECK(db::mod_race_opponent_count(r, false) == 0);
+    r.cars = 31;
+    CHECK(db::mod_race_opponent_count(r, false) == 31);
+    CHECK(db::mod_race_opponent_count(r, true) == 5);
+    r.cars = 32;
+    CHECK(db::mod_race_opponent_count(r, false) == 31);
+}
+
+TEST(disc_mod_event_many_opponents) {
+    Disc* disc = gt4_disc();
+    if (!disc) SKIP("set GT4R_DISC to a Gran Turismo 4 disc");
+    gt3r::data::ModEventDef d;
+    d.id = "many", d.title = "Many", d.league = db::mod_event_league(db::ModEventHall::Beginner);
+    d.field = {{"civic_sir2_92", 0xFFFFFFFFu}};
+    gt3r::data::ModEventRace r;
+    r.course = "tsukuba", r.laps = 1, r.cars = 31;
+    d.races = {r};
+    ModEventFlow m(*disc, "many", gt3r::data::format_mod_event(d));
+    CHECK(m.f->gt_mode_with_a_car());
+    const std::shared_ptr<menu::GameNatives> n = menu::natives_of(*m.f->rt);
+    const db::ModEventStatus* st = nullptr;
+    for (const db::ModEventStatus& s : n->db().db->mod_events().statuses()) st = &s;
+    CHECK(st && st->loaded() && st->warnings.empty());
+    const ByteSpan row = m.row("am_x_m_many_0001");
+    CHECK(row.size() > 0x3E && row[0x3E] == 32);
+    gt3r::Volume* v = &disc->volume();
+    const db::RaceEvents events(*n->db().db, [v](const std::string& path) -> std::optional<Bytes> {
+        const gt3r::Volume::Entry* e = v->find(path);
+        return e ? std::optional<Bytes>(v->read(*e)) : std::nullopt;
+    });
+    const std::optional<db::RaceEvent> e = events.event("am_x_m_many_0001");
+    CHECK(e && e->grid == 32);
+    menu::RaceRequest q;
+    q.sequence = "solo_event", q.race = "am_x_m_many_0001", q.car = "civic_sir2_92";
+    if (e) {
+        CHECK(sim::ai::grid_places(events, *e, q) == 32);
+        CHECK(sim::ai::grid_for(events, q, 1u).size() == 32);
+    }
+    // A 32-car result finishing 7th: every row is kept, no prize, the save's top-six counter is untouched.
+    menu::RaceResult res;
+    res.kind = menu::RaceResult::Kind::Event, res.race = "am_x_m_many_0001", res.finished = true;
+    res.place = 6, res.time_ms = 60000, res.distance_m = 2000;
+    for (int i = 0; i < 32; ++i) {
+        menu::RaceResult::Finisher f;
+        f.entry = i == 6 ? 0 : (i < 6 ? i + 1 : i);
+        f.car = "civic_sir2_92", f.finished = true, f.time_ms = 60000 + u32(i) * 100;
+        res.order.push_back(f);
+    }
+    const u32 counted = m.f->rt->game().rank_counts[6];
+    CHECK(m.f->rt->race_finished(res) == 0);
+    CHECK(menu::quick_work(m.f->rt->game()).rows.size() == 32);
+    CHECK(menu::quick_work(m.f->rt->game()).get("playerGridNumber") == 6);
+    CHECK(m.f->rt->game().rank_counts[6] == counted);
+    CHECK(m.f->clean());
+
+    // A championship with six requested opponents warns and stays at six cars; omitted `cars` stays at five opponents.
+    gt3r::data::ModEventDef c;
+    c.id = "champmany", c.title = "ChampMany", c.league = db::mod_event_league(db::ModEventHall::Beginner);
+    c.championship = true;
+    c.field = {{"civic_sir2_92", 0xFFFFFFFFu}};
+    gt3r::data::ModEventRace cr;
+    cr.course = "tsukuba", cr.laps = 1, cr.cars = 6;
+    c.races = {cr, cr};
+    ModEventFlow cm(*disc, "champmany", gt3r::data::format_mod_event(c));
+    CHECK(cm.f->gt_mode_with_a_car());
+    const std::shared_ptr<menu::GameNatives> cn = menu::natives_of(*cm.f->rt);
+    const db::ModEventStatus* cs = nullptr;
+    for (const db::ModEventStatus& s : cn->db().db->mod_events().statuses()) cs = &s;
+    bool warned = false;
+    if (cs) for (const std::string& w : cs->warnings) warned = warned || w.find("at most 5 opponents") != std::string::npos;
+    CHECK(cs && cs->loaded() && warned);
+    const ByteSpan cr1 = cm.row("am_x_m_champmany_0201");
+    CHECK(cr1.size() > 0x3E && cr1[0x3E] == 6);
+    CHECK(cm.f->clean());
 }

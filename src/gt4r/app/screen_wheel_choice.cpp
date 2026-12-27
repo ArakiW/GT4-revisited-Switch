@@ -18,6 +18,7 @@ namespace {
 
 class WheelChoiceScreen : public Screen {
 public:
+    bool landscape_ui() const override { return true; }
     void update(App& app, double) override {
         if (!loaded_) list_ = settings::load_wheel_choice(app.save_dir()), loaded_ = true;
         if (built_ != changes_) build(app); // (first, and after the list changed here or in the car picker)
@@ -27,19 +28,15 @@ public:
     }
 
     void render(App& app, Ui& ui) override {
-        page_header(app, ui, tr("CAR WHEEL TEXTURE CHOICE", "车轮贴图选项", "車輪貼圖選項", "ホイールテクスチャ選択"), "");
-        float y = 30;
-        const char* title_text = tr("The cars on this list keep their showroom wheels' own texture in races. Choose a car on the list to take it off.",
-                                    "此名单中的车辆在比赛中会保留展厅轮毂原始贴图。选择列表中的车辆可将其移出。",
-                                    "此名單中的車輛在比賽中會保留展廳輪圈原始貼圖。選擇列表中的車輛可將其移出。",
-                                    "この一覧の車種はレース中もショールーム用ホイールテクスチャを維持します。選択すると解除されます。");
-        for (const std::string& line : Ui::wrap(title_text, 600)) ui.text(20, y, line, colors::kText), y += 12;
-        ui.text(20, y + 2,
-                Ui::elide(error_.empty() ? std::string(tr("Kept in the save folder: ", "保存于存档目录：", "儲存於存檔目錄：", "セーブフォルダに保存：")) + std::string(settings::kWheelChoiceFile) : error_, 600),
-                error_.empty() ? colors::kDim : colors::kBad);
-        y += 14;
-        rows_.render(ui, {20, y + 8, 600, gt3r::Ui::kHeight - (y + 8) - 30});
-        ui.footer(rows_.hint() + tr("  {Triangle}: back", "  {Triangle}: 返回", "  {Triangle}: 返回", "  {Triangle}: 戻る"));
+        page_header(app, ui, tr("Showroom wheel textures", "车轮贴图选项", "車輪貼圖選項", "ホイールテクスチャ選択"), settings::kWheelChoiceFile);
+        const auto area = gt3r::menu_message(ui, gt3r::menu_body(ui),
+            error_.empty() ? tr("These cars keep their showroom wheel textures in races. Select a car to remove it.",
+                                "此名单中的车辆在比赛中会保留展厅轮毂原始贴图。选择列表中的车辆可将其移出。",
+                                "此名單中的車輛在比賽中會保留展廳輪圈原始貼圖。選擇列表中的車輛可將其移出。",
+                                "この一覧の車種はレース中もショールーム用ホイールテクスチャを維持します。選択すると解除されます。")
+                           : error_, !error_.empty());
+        rows_.render(ui, area);
+        ui.footer(rows_.hint() + tr("   {Triangle} Back", "   {Triangle} 返回", "   {Triangle} 返回", "   {Triangle} 戻る"));
     }
 
 private:
@@ -61,7 +58,7 @@ private:
                                     tr("choose a car from the car list", "从车辆列表选择", "從車輛列表選擇", "車種リストから選択"),
                                     [a, change] {
                                         CarPickerOptions o;
-                                        o.title = tr("A car that keeps its showroom wheel texture", "选择保留展厅轮毂贴图的车辆", "選擇保留展廳輪圈貼圖的車輛", "ショールームホイール維持車種");
+                                        o.title = tr("Wheel donor", "保留展厅轮毂贴图的车辆", "保留展廳輪圈貼圖的車輛", "ホイール提供車");
                                         o.colors = false;
                                         a->push(make_car_picker(*a, CarCatalog::of(*a), o, [change](const PickedCar& c) {
                                             change([&](std::vector<std::string>& list) {

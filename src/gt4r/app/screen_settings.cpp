@@ -24,6 +24,7 @@
 #include "formats/pcsx2_textures.h"
 #include "race/custom_cameras.h"
 
+#include "app/frame_rate_choices.h"
 #include "base/build_info.h"
 #include "base/file.h"
 #include "base/log.h"
@@ -96,12 +97,15 @@ private:
 };
 
 class SettingsScreen : public Screen {
+    gt3r::FrameRateMenu frame_rates_;
+
 public:
-    enum Page { kDisplay, kAudio, kControls, kViews, kDisc, kMods, kPages };
+    enum Page { kDisplay, kAudio, kControls, kViews, kDisc, kMods, kTouch, kPages };
     static_assert(int(kDisplay) == kDisplayPage && int(kMods) == kModsPage && int(kDisc) == kDiscPage);
 
     SettingsScreen(App& app, int page, std::string install) : scripted_(app.scripted()), page_(std::clamp(page, 0, int(kPages) - 1)), install_(std::move(install)) {}
 
+    bool landscape_ui() const override { return true; }
     bool menu_input_any_device() const override { return true; }
     // (nothing is taken in while a job reads the disc or the mods)
     bool takes_dropped_file(const std::string& path) const override { return dump_.running() || job_ || is_zip(path); }
@@ -109,6 +113,11 @@ public:
 
     void on_event(App& app, const SDL_Event& e) override {
         if (name_field_.active()) return name_field_.event(e);
+        if (!sub_page() && !rows_.choosing() && !question_.open() && !job_ && !dump_.running()) {
+            const bool was_focused = sections_.focused;
+            if (int d = sections_.key_event(e, app.menu())) return turn_by(app, d, sections_.focused);
+            if (was_focused && !sections_.focused) rows_.reveal();
+        }
         if (e.type == SDL_EVENT_DROP_FILE && e.drop.data && is_zip(e.drop.data)) install(app, e.drop.data);
         // (back from a file manager: what was copied in or taken away)
         if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) look_again_ = true;
@@ -140,28 +149,37 @@ public:
         bench_running_ = bench_running;
         if (dump_.running()) {
             if (m.pressed(PadButton::Triangle)) dump_.cancel();
+            for (const auto& a : app.pointer())
+                if (a.kind == Pointer::Kind::Click && stop_.contains(a.x, a.y)) dump_.cancel();
             return;
         }
         build(app);
-        if (!sub_page()) // (a sub-page: its own page, no tabs)
-            for (const Pointer& a : app.pointer()) {
-                if (a.kind != Pointer::Kind::Click) continue;
-                for (int i = 0; i < kPages; ++i)
-                    if (tabs_[i].contains(a.x, a.y)) return turn_to(app, i);
-            }
+        if (rows_.choosing()) {
+            rows_.update(app);
+            return build(app);
+        }
+        if (!sub_page()) {
+            const int next = sections_.input(app.pointer(), app.menu_dt());
+            if (next >= 0 && next < (app.touch_ui() ? kPages : kTouch)) return turn_to(app, page_at(app, next));
+        }
         if (m.pressed(PadButton::Triangle)) {
             back(app);
             return build(app); // (the page it came back to, drawn this frame)
         }
         if (!sub_page() && (m.pressed(PadButton::L1) || m.pressed(PadButton::R1)))
-            return turn_to(app, (page_ + (m.pressed(PadButton::R1) ? 1 : kPages - 1)) % kPages);
-        if (on_tabs_) {
-            if (m.horizontal()) return turn_to(app, (page_ + m.horizontal() + kPages) % kPages, true);
-            if (m.vertical() > 0 || m.pressed(PadButton::Cross)) on_tabs_ = false;
-            return;
+            return turn_by(app, m.pressed(PadButton::R1) ? 1 : -1, false);
+        if (sections_.focused) {
+            if (m.vertical()) return turn_by(app, m.vertical(), true);
+            if (m.horizontal() > 0 || m.pressed(PadButton::Cross)) {
+                sections_.focused = false;
+                return rows_.reveal();
+            }
+            if (app.pointer().empty()) return;
+            for (const Pointer& a : app.pointer())
+                if (a.kind == Pointer::Kind::Click) sections_.focused = false;
         }
         const PageRows::Done done = rows_.update(app);
-        if (done.above && !sub_page()) on_tabs_ = true;
+        if (done.above && !sub_page()) sections_.focused = true;
         build(app);
     }
 
@@ -177,48 +195,73 @@ public:
             tr("Views & replays", "视角回放", "視角重播", "視点・リプレイ"),
             tr("Disc & saves", "光盘与存档", "光碟與存檔", "ディスク・セーブ"),
             tr("Mods", "画质包/Mod", "畫質包/Mod", "Mod"),
+            tr("Touch", "触控", "觸控", "タッチ"),
         };
         const bool sub = sub_page();
-        if (sub) { // a sub-page: its name in the title, back to its tab, and no tabs
-            page_header(app, ui, std::string(tr("SETTINGS", "系统设置", "系統設定", "設定")) + "  >  " + page_title_, "", std::string("< ") + tab_names[page_]);
-            for (gt3r::UiRect& t : tabs_) t = {};
-        } else {
-            page_header(app, ui, tr("SETTINGS", "系统设置", "系統設定", "設定"), "GT4 Revisited " GT4R_VERSION);
-            float x = 20;
-            for (int i = 0; i < kPages; ++i) {
-                tabs_[i] = {x, 25, ui.tab_width(tab_names[i]), 17};
-                ui.tab(x, 25, 17, tab_names[i], i == page_, on_tabs_ && i == page_);
-                x += tabs_[i].w + 6;
-            }
+        page_header(app, ui, sub ? page_title_ : std::string(tr("Settings", "系统设置", "系統設定", "設定")), "GT4 Revisited " GT4R_VERSION,
+                    sub ? tab_names[page_] : tr("Back", "返回", "返回", "戻る"));
+        UiRect area = gt3r::menu_body(ui);
+        if (!sub) {
+            const size_t count = app.touch_ui() ? kPages : kTouch;
+            const char* names[kPages];
+            for (size_t i = 0; i < count; ++i) names[i] = tab_names[page_at(app, int(i))];
+            area = sections_.draw(ui, area, {names, count}, section(app));
         }
-        if (page_ == kMods && mod_.empty() && app.vfs() && app.vfs()->mods().empty())
-            ui.text(30, 150, tr("No mods are installed.", "尚未安装任何 Mod / 画质包。", "尚未安裝任何 Mod / 畫質包。", "Mod はインストールされていません。"), colors::kDim);
-        rows_.render(ui, sub ? gt3r::UiRect{20, 28, 600, 17 * 17 + 1} : gt3r::UiRect{20, 48, 600, 17 * 16 + 1}, !on_tabs_);
-        if (name_field_.active()) ui.text(24, 327, Ui::elide(std::string(tr("Type its name, then Enter: ", "输入名称后按回车：", "輸入名字後按 Enter：", "名前を入力してEnter：")) + name_field_.text + "_", 590), colors::kAccent);
-        else if (!message_.empty()) ui.text(24, 327, Ui::elide(message_, 590), message_bad_ ? colors::kBad : colors::kGood);
-        std::string hint = on_tabs_ ? std::string(tr("{Left/Right}: page", "{Left/Right}: 切换分页", "{Left/Right}: 切換分頁", "{Left/Right}: ページ切替")) : rows_.hint();
-        hint += (hint.empty() ? "" : "  ") + (sub ? std::string(tr("{Triangle}: back to ", "{Triangle}: 返回 ", "{Triangle}: 返回 ", "{Triangle}: 戻る: ")) + tab_names[page_]
-                                                  : std::string(on_tabs_ ? "" : tr("{L1} {R1}: page  ", "{L1} {R1}: 切换分页  ", "{L1} {R1}: 切換分頁  ", "{L1} {R1}: ページ切替  ")) + tr("{Triangle}: back", "{Triangle}: 返回", "{Triangle}: 返回", "{Triangle}: 戻る"));
-        ui.footer(hint);
-        if (job_ && (job_->stage() == InstallJob::Stage::Reading || job_->stage() == InstallJob::Stage::Installing)) work(ui, job_->stage() == InstallJob::Stage::Reading ? tr("Reading the archive", "正在读取压缩包", "正在讀取壓縮檔", "アーカイブを読込中") : tr("Installing", "正在安装", "正在安裝", "インストール中"), job_->progress());
-        if (dump_.running()) work(ui, std::string(tr("Saving the textures (", "正在导出贴图 (", "正在匯出貼圖 (", "テクスチャを保存中 (")) + std::to_string(dump_.saved()) + ")", dump_.progress(), tr("{Triangle}: stop", "{Triangle}: 停止", "{Triangle}: 停止", "{Triangle}: 中止"));
+        if (name_field_.active()) area = gt3r::menu_message(ui, area, name_field_.text + "_");
+        else if (!message_.empty()) area = gt3r::menu_message(ui, area, message_, message_bad_);
+        else if (page_ == kMods && mod_.empty() && app.vfs() && app.vfs()->mods().empty())
+            area = gt3r::menu_message(ui, area, tr("No mods installed.", "尚未安装任何 Mod / 画质包。", "尚未安裝任何 Mod / 畫質包。", "Mod はインストールされていません。"));
+        rows_.render(ui, area, !sections_.focused);
+        const std::string hint = sections_.focused
+            ? std::string(tr("{Up/Down} Section   {Cross} Open", "{Up/Down} 选择分区   {Cross} 打开", "{Up/Down} 選擇分區   {Cross} 開啟", "{Up/Down} セクション   {Cross} 開く"))
+            : rows_.hint();
+        const bool keyboard = Ui::prompts_keyboard() && !sub;
+        const auto cycle = sub ? "" : keyboard
+            ? tr("   {L1|Tab} Next section", "   {L1|Tab} 下一分区", "   {L1|Tab} 下一分區", "   {L1|Tab} 次のセクション")
+            : tr("   {L1} {R1} Section", "   {L1} {R1} 切换分区", "   {L1} {R1} 切換分區", "   {L1} {R1} セクション");
+        ui.footer(hint + cycle + (keyboard && !sections_.focused
+            ? tr("   {Triangle|Escape} Sections", "   {Triangle|Escape} 分区列表", "   {Triangle|Escape} 分區列表", "   {Triangle|Escape} セクション一覧")
+            : tr("   {Triangle} Back", "   {Triangle} 返回", "   {Triangle} 返回", "   {Triangle} 戻る")));
+        rows_.overlay(ui);
+        if (job_ && (job_->stage() == InstallJob::Stage::Reading || job_->stage() == InstallJob::Stage::Installing))
+            work(ui, job_->stage() == InstallJob::Stage::Reading ? tr("Reading the archive", "正在读取压缩包", "正在讀取壓縮檔", "アーカイブを読込中") : tr("Installing", "正在安装", "正在安裝", "インストール中"), job_->progress());
+        if (dump_.running())
+            work(ui, std::string(tr("Saving the textures (", "正在导出贴图 (", "正在匯出貼圖 (", "テクスチャを保存中 (")) + std::to_string(dump_.saved()) + ")", dump_.progress(), tr("{Triangle}: stop", "{Triangle}: 停止", "{Triangle}: 停止", "{Triangle}: 中止"));
         if (question_.open()) question_.render(ui);
     }
 
 private:
+    // Keep the public page numbers stable for launch shortcuts.
+    static constexpr Page kTouchOrder[] = {kDisplay, kAudio, kControls, kTouch, kViews, kDisc, kMods};
+    int section(App& app) const {
+        if (app.touch_ui())
+            for (int i = 0; i < kPages; ++i)
+                if (kTouchOrder[i] == page_) return i;
+        return page_;
+    }
     // A sub-page (a camera's, the song list, the benchmark's results, a mod's): its own page under its tab, back one step to it.
     bool sub_page() const {
         return (page_ == kViews && camera_page_) || (page_ == kAudio && song_list_) || (page_ == kDisplay && bench_results_) ||
                (page_ == kMods && !mod_.empty());
     }
 
+    static int page_at(App& app, int index) { return app.touch_ui() ? int(kTouchOrder[index]) : index; }
+    void turn_by(App& app, int delta, bool keep_tabs) {
+        const int count = app.touch_ui() ? kPages : kTouch;
+        turn_to(app, page_at(app, (section(app) + delta + count) % count), keep_tabs);
+    }
     void turn_to(App& app, int page, bool keep_tabs = false) {
-        if (page == page_) return;
+        if (page == page_) {
+            sections_.focused = keep_tabs;
+            return;
+        }
         stop_preview(app);
         page_ = page, mod_.clear(), message_.clear(), song_list_ = false, bench_results_ = false, camera_page_ = 0;
         rows_.selected = 0, rows_.scroll.first = 0;
-        on_tabs_ = keep_tabs;
+        sections_.focused = keep_tabs;
         look_again_ = page == kMods || page == kDisc;
+        rows_.reveal();
+        build(app);
     }
     void back(App& app) {
         if (camera_page_) { // a camera's page: back to the list, at it
@@ -243,12 +286,19 @@ private:
     }
     void say(std::string text, bool bad = false) { message_ = std::move(text), message_bad_ = bad; }
 
-    static void work(Ui& ui, const std::string& what, float done, const char* hint = nullptr) {
+    void work(Ui& ui, const std::string& what, float done, const char* hint = nullptr) {
+        const auto& p = ui.palette();
+        const auto s = ui.safe();
+        const float w = std::min(390.0f, s.w - 20), h = hint ? 124.0f : 80.0f;
+        const float x = s.x + (s.w - w) / 2, y = s.y + (s.h - h) / 2;
         ui.fill(0, 0, ui.width(), ui.height(), Color{0, 0, 0, 170});
-        ui.fill_round(170, 150, 300, 60, 6, colors::kPanel);
-        ui.text_center(162, what, colors::kText);
-        ui.bar(190, 182, 260, 6, done, colors::kAccent);
-        if (hint) ui.text_center(194, hint, colors::kDim);
+        ui.fill(x, y, w, h, p.panel);
+        ui.label({x + 15, y, w - 30, 48}, what, 17, p.ink);
+        ui.bar(x + 15, y + 52, w - 30, 5, done, p.bright);
+        if (hint) {
+            stop_ = {x + w - 117, y + 69, 105, 48};
+            gt3r::menu_button(ui, stop_, ui.touch() ? "Stop" : "{Triangle} Stop");
+        }
     }
 
     void build(App& app) {
@@ -267,6 +317,7 @@ private:
             return display(app), vr_display_rows(app, rows_); // (a headset's build: its rows first)
         case kAudio: return song_list_ ? song_list(app) : audio(app);
         case kControls: return controls(app);
+        case kTouch: return touch(app);
         case kViews: return views(app);
         case kDisc: return disc(app);
         default:
@@ -324,14 +375,9 @@ private:
         rows_.choice(tr("VSync", "垂直同步", "垂直同步", "垂直同期 (VSync)"),
                      {tr("Lowest input delay", "关闭（最低延迟）", "關閉（最低延遲）", "オフ（低遅延）"), tr("No tearing", "开启（防撕裂）", "開啟（防撕裂）", "オン（ティアリング防止）")},
                      v.vsync, [set](size_t i) { set([&](auto& n) { n.vsync = i == 1; }); });
-        {
-            const double hz = app.frame_rate_setting_hz(), rate = settings::limited_rate(hz, true);
-            const std::string all = hz > 0 ? std::string(tr("Match display (", "跟随屏幕 (", "跟隨螢幕 (", "ディスプレイ同期 (")) + std::to_string(int(std::lround(hz))) + " fps)"
-                                           : std::string(tr("Match display", "跟随屏幕", "跟隨螢幕", "ディスプレイ同期"));
-            const std::string less = rate > 0 ? std::to_string(int(std::lround(rate))) + " fps" : hz > 0 ? all : "60 fps";
-            PageRow& r = rows_.choice(tr("Frame rate", "帧率上限", "幀率上限", "フレームレート"), {all, less}, v.limit_60fps, [set](size_t i) { set([&](auto& n) { n.limit_60fps = i == 1; }); });
-            if (hz > 0 && rate <= 0) r.enabled = false, r.value = all;
-        }
+        auto rates = frame_rates_.choices(app.window(), v.frame_rate_target);
+        rows_.choice(tr("Frame rate target", "帧率目标", "幀率目標", "目標フレームレート"), std::move(rates.labels), rates.selected,
+                     [set, targets = std::move(rates.targets)](size_t i) { set([&](auto& n) { n.frame_rate_target = targets.at(i); }); });
 #if defined(SDL_PLATFORM_ANDROID) && !GT3R_XR
         // ([video] thermal: the frame rate stepped down as the device warms and back up as it cools; app/app_thermal.cpp)
         rows_.choice(tr("Thermal control", "温控降频", "溫控降頻", "サーマル制御"),
@@ -343,12 +389,12 @@ private:
         rows_.slider(tr("Gamma", "伽马亮度", "伽瑪亮度", "ガンマ"), v.gamma, gt3r::render::kGammaMin, gt3r::render::kGammaMax, gt3r::render::kGammaStep,
                      [](float g) {
                          char b[32];
-                         std::snprintf(b, sizeof b, gt3r::render::gamma_changes(g) ? "%.2f" : "%.2f (1.00)", double(g));
+                         std::snprintf(b, sizeof b, "%.2f", double(g));
                          return std::string(b);
                      },
                      [set](float g) { set([&](auto& n) { n.gamma = gt3r::render::gamma_changes(g) ? g : 1.0f; }); });
         PageRow& gamma = rows_.rows.back();
-        gamma.other = [set] { set([](auto& n) { n.gamma = 1.0f; }); }, gamma.other_hint = tr("reset", "重置", "重設", "リセット");
+        gamma.other = [set] { set([](auto& n) { n.gamma = 1.0f; }); }, gamma.other_hint = tr("Reset gamma", "重置伽马", "重設伽瑪", "ガンマをリセット");
         gamma.enabled = app.gpu() != nullptr;
 
         // The device test (app/device_test.cpp): what Automatic means on this device for anti-aliasing, tire smoke, car detail
@@ -685,7 +731,7 @@ private:
     // The player's songs, each checked (on the list) or not.
     // The performance benchmark's results (app/device_test.cpp): what it measured and what each Automatic setting is now.
     static const char* bench_row_label() { return tr("Performance benchmark", "性能基准测试", "效能基準測試", "パフォーマンス測定"); }
-    void open_bench_results() { bench_results_ = true, page_ = kDisplay, on_tabs_ = false, rows_.selected = 0, rows_.scroll.first = 0; }
+    void open_bench_results() { bench_results_ = true, page_ = kDisplay, sections_.focused = false, rows_.selected = 0, rows_.scroll.first = 0; }
     void bench_results(App& app) {
         const App::DeviceTestStatus t = app.device_test_status();
         const gt3r::render::device_test::FileState* f = app.device_test_result();
@@ -818,7 +864,6 @@ private:
                                      {"XInput", tr("Raw Input, with the triggers' motors", "Raw Input（支持扳机震动）", "Raw Input（支援扳機震動）", "Raw Input（トリガー振動対応）")}, in.xbox_rawinput(), [&in, keep](size_t i) { in.set_xbox_rawinput(i == 1), keep(); });
         if (const char* started = SDL_GetHint(SDL_HINT_JOYSTICK_RAWINPUT); started && in.xbox_rawinput() != (*started == '1')) xbox.tag = tr("after a restart", "重启后生效", "重啟後生效", "再起動後に適用");
 #endif
-        if (app.touch_ui()) touch(app);
         rows_.heading(tr("Connected", "已连接设备", "已連線裝置", "接続中のデバイス"));
         const std::vector<std::string> names = in.device_names();
         for (const std::string& n : names) rows_.info(n, "");
@@ -1176,7 +1221,7 @@ private:
                                       });
             r.bad = !k.there;
             if (!k.from_folder && !builtin)
-                r.other = [this, a, path = k.path] { a->forget_disc(path), discs_known_ = false; }, r.other_hint = tr("off the list", "移出列表", "移出列表", "一覧から削除");
+                r.other = [this, a, path = k.path] { a->forget_disc(path), discs_known_ = false; }, r.other_hint = tr("Forget disc", "移出列表", "移出列表", "一覧から削除");
         }
         save_rows(app);
         rows_.action(tr("Saved games", "存档列表", "存檔列表", "セーブ一覧"), "", tr("open the list", "打开列表", "開啟列表", "一覧を開く"), [a] { a->push(make_saves_screen(*a)); });
@@ -1449,7 +1494,7 @@ private:
                     r.press = [this, id = m.id] { mod_ = id, message_.clear(), list_row_ = rows_.selected, list_first_ = rows_.scroll.first, rows_.selected = 0, rows_.scroll.first = 0; }, r.press_hint = tr("open", "详情", "詳情", "詳細");
                     const bool readonly_mod = m.root.rfind("romfs:/", 0) == 0 || m.root.rfind("dlc2:/", 0) == 0;
                     if (!readonly_mod)
-                        r.other = [this, a, id = m.id] { ask_remove(*a, id); }, r.other_hint = tr("remove", "卸载", "移除", "削除");
+                        r.other = [this, a, id = m.id] { ask_remove(*a, id); }, r.other_hint = tr("Remove mod", "卸载 Mod", "移除 Mod", "Modを削除");
                 }
     }
 
@@ -1631,7 +1676,7 @@ private:
 
     void install(App& app, const std::string& path) {
         if (job_ || dump_.running()) return;
-        page_ = kMods, mod_.clear(), on_tabs_ = false;
+        page_ = kMods, mod_.clear(), sections_.focused = false;
         say("");
         job_ = std::make_unique<InstallJob>(path, app.mods_dir(), app.data_dir() + "mods-staging");
     }
@@ -1723,12 +1768,13 @@ private:
 
     bool scripted_ = false;
     int page_ = 0, list_row_ = 0, list_first_ = 0;
-    bool on_tabs_ = false, look_again_ = true, discs_known_ = false, message_bad_ = false, previewing_ = false, asked_ = false;
+    bool look_again_ = true, discs_known_ = false, message_bad_ = false, previewing_ = false, asked_ = false;
     bool bench_results_ = false, bench_running_ = false; // (the benchmark's results page; a run seen going)
     std::string page_title_, select_label_; // a sub-page's name in the title; the row to select when the page is built next
     bool song_list_ = false, music_picking_ = false, music_refused_ = false; // (Your music)
     PageRows rows_;
-    UiRect tabs_[kPages];
+    gt3r::MenuSections sections_;
+    UiRect stop_{};
     PageQuestion question_;
     std::vector<Known> discs_;
     FileWindow archive_;

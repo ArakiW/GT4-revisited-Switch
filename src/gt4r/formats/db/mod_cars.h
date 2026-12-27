@@ -82,9 +82,13 @@ struct ModCarDef {
     std::string model_file, model_menu, model_race;
     std::array<std::string, 3> model_time; // day, eve, night
     std::string wheel;
+    // [model] wheel_front, wheel_rear: one axle's own default rim, in place of `wheel` there (race/mod_car_body.h mod_car_wheels).
+    std::string wheel_front, wheel_rear;
     // [model] tire / tire_blur: the tires' pictures (PNG, relative to the mod folder) in place of the body car's, still and
-    // turning (the turning one: the still one when left out).
+    // turning (the turning one: the still one when left out). tire_front, tire_rear, tire_blur_front, tire_blur_rear: one
+    // axle's own, in place of `tire` and `tire_blur` there (race/mod_car_body.h ModCarBody::tire_pictures).
     std::string tire, tire_blur;
+    std::string tire_front, tire_rear, tire_blur_front, tire_blur_rear;
     float model_lower_mm = 0;
     struct ExhaustSpec {
         std::array<float, 3> pos{0, 0, 0};  // glTF frame (m, origin on ground, front +z)
@@ -96,6 +100,10 @@ struct ModCarDef {
     };
     std::vector<ExhaustSpec> exhausts; // [model] exhaust: exhaust ends in glTF frame
     std::optional<WingSpec> wing;      // [model] wing: fitted wing mount and width in glTF frame
+    // The side the driver borrowed from the body car sits on in a body of the mod's own (true left): [model] driver, else
+    // [car] driver_side (the other game's key, which this game reads the same way); unset: the body car's side.
+    std::optional<bool> model_driver_left, car_driver_left;
+    std::optional<bool> driver_left() const { return model_driver_left ? model_driver_left : car_driver_left; }
     gt3r::race::ModLamps lamps; // [lamps]: a body of its own's lamp glows (the engine's race/car_lamp_list.h)
     // [material.<name>]: a body of its own's lighting and reflections per material by name (the engine's formats/model/gltf.h)
     std::vector<gt3r::GlbMaterialSettings> materials;
