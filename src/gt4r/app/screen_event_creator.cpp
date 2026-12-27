@@ -489,7 +489,7 @@ private:
         ModEventRace& race = ed_.races[size_t(k)];
         r.action(tr("Course", "赛道", "賽道", "コース"), course_name(race.course), tr("choose another", "更换赛道", "更換賽道", "コース変更"), [this, k] {
             go_ = [this, k] {
-                app_.push(make_course_picker(app_, "Event creator", courses_, ed_.races[size_t(k)].course,
+                app_.push(make_course_picker(app_, tr("Event creator", "赛事编辑器", "賽事編輯器", "イベント作成"), courses_, ed_.races[size_t(k)].course,
                     [this, k](const std::string& course) {
                         if (k >= 0 && k < int(ed_.races.size()) && ed_.races[size_t(k)].course != course) {
                             ed_.races[size_t(k)].course = course;

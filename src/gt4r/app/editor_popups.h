@@ -34,7 +34,7 @@ inline gt3r::UiRect popup_panel(Ui& ui, gt3r::HitList& hits, float w, float h, c
         ui.gradient({r.x, r.y, r.w, 46}, p.chrome, p.panel);
         ui.label({r.x + 12, r.y, w - 110, 46}, title, 19, p.ink, 0, FontFace::Title);
         const UiRect cancel{r.right() - 94, r.y, 90, 46};
-        menu_button(ui, cancel, "Cancel");
+        menu_button(ui, cancel, tr("Cancel", "取消", "取消", "キャンセル"));
         hits.add(cancel, kPopupCancel);
     }
     return r;

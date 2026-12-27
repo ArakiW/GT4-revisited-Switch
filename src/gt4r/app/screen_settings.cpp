@@ -297,7 +297,7 @@ private:
         ui.bar(x + 15, y + 52, w - 30, 5, done, p.bright);
         if (hint) {
             stop_ = {x + w - 117, y + 69, 105, 48};
-            gt3r::menu_button(ui, stop_, ui.touch() ? "Stop" : "{Triangle} Stop");
+            gt3r::menu_button(ui, stop_, ui.touch() ? tr("Stop", "停止", "停止", "中止") : tr("{Triangle} Stop", "{Triangle} 停止", "{Triangle} 停止", "{Triangle} 中止"));
         }
     }
 

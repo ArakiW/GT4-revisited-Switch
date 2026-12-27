@@ -312,9 +312,12 @@ public:
                                      "{Cross} 開く   {L1}/{R1} ページ   {Start} 起動から実行   {Triangle} 戻る"));
             return;
         }
-        const char* state = state_ == kFocusBits ? "Focused" : state_ == kActive ? "Active" : state_ == kInsensitive ? "Unavailable" : "At rest";
+        const char* state = state_ == kFocusBits ? tr("Focused", "聚焦", "聚焦", "フォーカス")
+                          : state_ == kActive ? tr("Active", "激活", "啟用", "アクティブ")
+                          : state_ == kInsensitive ? tr("Unavailable", "不可用", "不可用", "無効")
+                                                   : tr("At rest", "静置", "靜置", "待機");
         tools_.header(ui, project_->name(), project_->module_name() + "   /   " + project_->language(), Back,
-                      {{State, state, state_ != 0, 106}, {Expand, "Full screen"}, {Run, "Run script"}});
+                      {{State, state, state_ != 0, 106}, {Expand, tr("Full screen", "全屏", "全螢幕", "全画面")}, {Run, tr("Run script", "运行脚本", "執行腳本", "スクリプト実行")}});
         if (!error_.empty()) body = gt3r::menu_message(ui, body, error_, true);
         const float list = std::floor(body.w * 0.38f);
         const int n = int(pages_.size());

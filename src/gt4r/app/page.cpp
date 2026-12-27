@@ -180,9 +180,13 @@ void PageRows::move(int d) {
 
 namespace {
 bool is_switch(const PageRow& r) {
-    return r.options.size() == 2 && r.change &&
-           ((r.options[0] == "Off" && r.options[1] == "On") ||
-            (r.options[0] == "Disabled" && r.options[1] == "Enabled"));
+    if (r.options.size() != 2 || !r.change) return false;
+    const auto& a = r.options[0];
+    const auto& b = r.options[1];
+    return (a == "Off" && b == "On") || (a == "Disabled" && b == "Enabled") ||
+           (a == "关" && b == "开") || (a == "关闭" && b == "开启") || (a == "禁用" && b == "启用") || (a == "已禁用" && b == "已启用") ||
+           (a == "關" && b == "開") || (a == "關閉" && b == "開啟") || (a == "停用" && b == "啟用") || (a == "已停用" && b == "已啟用") ||
+           (a == "オフ" && b == "オン") || (a == "無効" && b == "有効");
 }
 } // namespace
 
@@ -190,8 +194,8 @@ void PageRows::choose(PageRow& r, bool more) {
     choosing_label_ = r.label;
     more_ = more;
     if (more) {
-        std::vector<std::string> options{r.other_hint.empty() ? "More" : r.other_hint};
-        if (r.clear) options.emplace_back("Clear binding");
+        std::vector<std::string> options{r.other_hint.empty() ? std::string(tr("More", "更多操作", "更多操作", "その他")) : r.other_hint};
+        if (r.clear) options.emplace_back(tr("Clear binding", "清除绑定", "清除綁定", "割り当て解除"));
         choices_.open(r.label, std::move(options));
     } else {
         choices_.open(r.label, r.options, int(r.current));

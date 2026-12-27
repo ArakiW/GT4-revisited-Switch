@@ -81,7 +81,7 @@ void online_mod_cars(App& app, net::Lobby& l) {
         l.wants_wheel = [a](const std::string& label) { return a->db() && net::wants_wheel(*a->db(), label); };
     if (!l.on_wheel)
         l.on_wheel = [a](const gt3r::game::WheelOffer& w, const Bytes& blob, const std::string& from) -> std::string {
-            if (!a->vfs()) return "no wheel database";
+            if (!a->vfs()) return tr("no wheel database", "无轮毂数据库", "無輪圈資料庫", "ホイールDBがありません");
             return net::install_wheel(*a->vfs(), a->mods_dir(), w, from, blob, [&] {
                 a->rescan_mods();
                 online_setup(*a);

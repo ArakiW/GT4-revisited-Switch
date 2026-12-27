@@ -63,7 +63,7 @@ public:
         if (result == Result::Remove) {
             const auto filter = run.older_format() ? rs::RunList::IncludeOlder : rs::RunList::Current;
             if (!suspend_saves_of(app).remove_run(run.probe.resume->run_id, filter))
-                error_ = "Could not delete the suspended race.";
+                error_ = tr("Could not delete the suspended race.", "无法删除该挂起比赛存档。", "無法刪除該暫停比賽存檔。", "中断データを削除できませんでした。");
             else refresh(app, true);
         } else if (!run.older_format()) resume_selected(app, run);
     }
@@ -89,7 +89,8 @@ private:
             if (run.older_format()) {
                 const std::string& version = run.probe.identity->app_version;
                 warning = !version.empty() && version.size() <= 24 && version.find_first_not_of("0123456789.") == std::string::npos
-                              ? "Saved by GT4 Revisited " + version + ". Use that build to resume this race."
+                              ? std::string(tr("Saved by GT4 Revisited ", "此存档由 GT4 Revisited ", "此存檔由 GT4 Revisited ", "GT4 Revisited ")) + version +
+                                    tr(". Use that build to resume this race.", " 保存，请使用该版本继续此比赛。", " 儲存，請使用該版本繼續此比賽。", " で保存されました。再開するにはそのバージョンを使用してください。")
                               : rs::failure_message(rs::FailureKind::IncompatibleBuild);
             }
             items.push_back({run.probe.resume->run_id, rs::run_title(run), rs::run_detail(run), warning});

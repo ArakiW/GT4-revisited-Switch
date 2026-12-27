@@ -62,7 +62,7 @@ public:
                 std::vector<gt3r::VehicleRecord> rows;
                 for (const auto& c : cdb_->cars())
                     rows.push_back({rows.size(), c.maker, c.name, c.year, c.power, c.weight, c.price,
-                                    c.for_sale ? cdb_->credits(c.price) : "Not for sale"});
+                                    c.for_sale ? cdb_->credits(c.price) : std::string(tr("Not for sale", "非卖品", "非賣品", "非売品"))});
                 view_.load(std::move(rows), prologue_ ? VehicleCatalog::Edition::Prologue : VehicleCatalog::Edition::Cars,
                            cdb_->power_unit());
             } catch (const std::exception& e) {
@@ -190,6 +190,26 @@ private:
         // The dealer and the additional database fields describe the same car.
         // Group them by system here, keeping the game's units and precision.
         const auto rows = cdb_->specs(label);
+        const auto label_tr = [](const std::string& key) -> std::string {
+            if (key == "Type") return tr("Type", "发动机类型", "引擎類型", "エンジン形式");
+            if (key == "Aspiration") return tr("Aspiration", "进气方式", "進氣方式", "吸気方式");
+            if (key == "Displacement") return tr("Displacement", "排量", "排氣量", "総排気量");
+            if (key == "Power") return tr("Power", "最大马力", "最大馬力", "最高出力");
+            if (key == "Torque") return tr("Torque", "最大扭矩", "最大扭力", "最大トルク");
+            if (key == "Rev limit") return tr("Rev limit", "最高转速", "最高轉速", "レブリミット");
+            if (key == "Gearbox") return tr("Gearbox", "变速箱", "變速箱", "トランスミッション");
+            if (key == "Ratios") return tr("Ratios", "齿比", "齒比", "ギア比");
+            if (key == "L / W / H") return tr("L / W / H", "长 / 宽 / 高", "長 / 寬 / 高", "全長 / 全幅 / 全高");
+            if (key == "Wheelbase") return tr("Wheelbase", "轴距", "軸距", "ホイールベース");
+            if (key == "Tread F / R") return tr("Tread F / R", "前 / 后轮距", "前 / 後輪距", "トレッド 前/後");
+            if (key == "Front weight") return tr("Front weight", "前轴配重", "前軸配重", "フロント荷重");
+            if (key == "Weight / power") return tr("Weight / power", "马力推重比", "馬力推重比", "パワーウェイトレシオ");
+            if (key == "Front tires") return tr("Front tires", "前轮胎", "前輪胎", "フロントタイヤ");
+            if (key == "Rear tires") return tr("Rear tires", "后轮胎", "後輪胎", "リアタイヤ");
+            if (key == "Category") return tr("Category", "车型类别", "車型類別", "カテゴリー");
+            if (key == "List price") return tr("List price", "标价", "定價", "車両価格");
+            return key;
+        };
         const auto group = [&](const char* title, std::initializer_list<const char*> fields) {
             bool started = false;
             for (const auto* field : fields) {
@@ -202,7 +222,7 @@ private:
                 if (name == "Displacement") value = catalog_unit(value, "cc");
                 if (name == "Power" || name == "Torque") {
                     value = catalog_unit(value, name == "Power" ? cdb_->power_unit() : cdb_->torque_unit());
-                    if (const auto i = value.rfind('/'); i != std::string::npos) value.replace(i, 1, " at ");
+                    if (const auto i = value.rfind('/'); i != std::string::npos) value.replace(i, 1, tr(" at ", " @ ", " @ ", " / "));
                     value = catalog_unit(value, "rpm");
                 }
                 if (name == "Rev limit") value = catalog_unit(value, "rpm");
@@ -217,13 +237,13 @@ private:
                 if (name == "Weight / power") value = catalog_unit(value, "kg");
                 if (name == "Tires, front") name = "Front tires";
                 if (name == "Tires, rear") name = "Rear tires";
-                sheet_.row(std::move(name), std::move(value));
+                sheet_.row(label_tr(name), std::move(value));
             }
         };
-        group("Engine", {"Type", "Aspiration", "Displacement", "Power", "Torque", "Rev limit"});
-        group("Drivetrain", {"Gearbox", "Ratios"});
-        group("Chassis", {"Dimensions", "Wheelbase", "Tread F / R", "Weight on the front", "Weight / power", "Tires, front", "Tires, rear"});
-        group("Model", {"Category", "List price"});
+        group(tr("Engine", "发动机", "引擎", "エンジン"), {"Type", "Aspiration", "Displacement", "Power", "Torque", "Rev limit"});
+        group(tr("Drivetrain", "传动系统", "傳動系統", "駆動系"), {"Gearbox", "Ratios"});
+        group(tr("Chassis", "底盘", "底盤", "シャシー"), {"Dimensions", "Wheelbase", "Tread F / R", "Weight on the front", "Weight / power", "Tires, front", "Tires, rear"});
+        group(tr("Model", "车型信息", "車型資訊", "モデル情報"), {"Category", "List price"});
     }
     void build_sheet() {
         const auto& c = car();
@@ -240,7 +260,8 @@ private:
             break;
         case VehicleCatalog::Tab::Power: {
             const auto cv = cdb_->curve(c.label);
-            if (!cv || cv->rpm.size() < 2) return sheet_.note("No engine curve for this car.");
+            if (!cv || cv->rpm.size() < 2)
+                return sheet_.note(tr("No engine curve for this car.", "该车无发动机工况曲线数据。", "該車無引擎工況曲線資料。", "この車のエンジン出力曲線データはありません。"));
             auto& graph = sheet_.curve.emplace();
             graph.rpm.assign(cv->rpm.begin(), cv->rpm.end());
             graph.limit = float(cv->rev_limit);
@@ -251,11 +272,11 @@ private:
             auto peak = [&](const char* label, float value, const std::string& unit, int rpm, int decimals) {
                 char text[96];
                 std::snprintf(text, sizeof text, "%.*f %s", decimals, double(value), unit.c_str());
-                sheet_.row(label, std::string(text) + (rpm > 0 ? " at " + std::to_string(rpm) + " rpm" : ""));
+                sheet_.row(label, std::string(text) + (rpm > 0 ? std::string(tr(" at ", " @ ", " @ ", " / ")) + std::to_string(rpm) + " rpm" : ""));
             };
-            peak("Peak power", cv->peak_power, cv->power_unit, cv->power_rpm, 1);
-            peak("Peak torque", cv->peak_torque, cv->torque_unit, cv->torque_rpm, 2);
-            sheet_.row("Rev limit", std::to_string(cv->rev_limit) + " rpm");
+            peak(tr("Peak power", "峰值马力", "峰值馬力", "最高出力"), cv->peak_power, cv->power_unit, cv->power_rpm, 1);
+            peak(tr("Peak torque", "峰值扭矩", "峰值扭力", "最大トルク"), cv->peak_torque, cv->torque_unit, cv->torque_rpm, 2);
+            sheet_.row(tr("Rev limit", "最高转速", "最高轉速", "レブリミット"), std::to_string(cv->rev_limit) + " rpm");
             break;
         }
         case VehicleCatalog::Tab::Parts: {
@@ -263,9 +284,10 @@ private:
             for (const auto& kind : cdb_->upgrades(c.label)) {
                 if (kind.group != group) sheet_.heading(group = kind.group);
                 for (const auto& part : kind.parts)
-                    sheet_.row(part.name, part.stock ? "Stock" : part.price > 0 ? cdb_->credits(part.price) : "Free");
+                    sheet_.row(part.name, part.stock ? std::string(tr("Stock", "原厂", "原廠", "標準装備"))
+                                                     : part.price > 0 ? cdb_->credits(part.price) : std::string(tr("Free", "免费", "免費", "無料")));
             }
-            if (sheet_.empty()) sheet_.note("No tuning parts for this car.");
+            if (sheet_.empty()) sheet_.note(tr("No tuning parts for this car.", "该车无可用改装零件。", "該車無可用改裝零件。", "この車のチューニングパーツはありません。"));
             break;
         }
         case VehicleCatalog::Tab::Events: {

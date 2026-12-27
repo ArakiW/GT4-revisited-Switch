@@ -234,8 +234,9 @@ std::vector<gt3r::PaintInfo> LobbySide::paints(const gt3r::PickerCar& c) {
     // The catalog numbers unnamed colors. Avoid a second number next to
     // the lobby counter and give the lone finish a useful label.
     for (size_t i = 0; i < out.size(); ++i)
-        if (out[i].name == "Color " + std::to_string(i + 1))
-            out[i].name = out.size() == 1 ? "Fixed finish" : "";
+        if (out[i].name == "Color " + std::to_string(i + 1) ||
+            out[i].name == std::string(tr("Color ", "颜色 ", "顏色 ", "カラー ")) + std::to_string(i + 1))
+            out[i].name = out.size() == 1 ? tr("Fixed finish", "固定涂装", "固定塗裝", "固定カラー") : "";
     if (c.garage >= 0) return {out[size_t(std::clamp(c.paint, 0, int(out.size()) - 1))]}; // (its own)
     return out;
 }

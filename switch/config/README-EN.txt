@@ -1,16 +1,16 @@
 ================================================================
-  GT4 Revisited v0.3.0 (Nintendo Switch Port - Locked 60 FPS)
+  GT4 Revisited v0.4.1 (Nintendo Switch Port - 60 FPS + Online)
   FAT32-Native Release: 1 Base + 2 Standard DLC NSPs (All < 4 GiB)
   Maintainer: ArakiW  GitHub: https://github.com/ArakiW/GT4-revisited-Switch
 ================================================================
 
 [Package List (Every .nsp is standalone & strictly < 4 GiB for FAT32!)]
-  1. 01_GT4R_v0.3.0_Base.nsp             (~3.38 GiB) [Required - Base Game v0.3.0]
-     Executable (v0.3.0 / gt3r v0.10.0) + icon + 3 disc manifests + pool first half
+  1. 01_GT4R_v0.4.1_Base.nsp             (~3.38 GiB) [Required - Base Game v0.4.1]
+     Executable (v0.4.1 / gt3r v0.11.1, Online enabled) + icon + 3 disc manifests + pool first half
   2. 02_GT4R_v0.2.1_DataPack_DLC1.nsp    (~3.40 GiB) [Required - DataPack DLC]
-     Second half of deduplicated pool (unchanged from v0.2.1 — no redownload needed)
+     Second half of deduplicated pool (unchanged from v0.2.1/v0.2.2/v0.3.0 — no redownload needed)
   3. 03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp   (~1.60 GiB) [Optional - HD Tracks DLC]
-     15,763 Switch 60FPS HD track retextures (unchanged from v0.2.1)
+     15,763 Switch 60FPS HD track retextures (unchanged from v0.2.1/v0.2.2/v0.3.0)
 
 [Installation (Zero PC / Zero Splitting / Zero Archive-Bit Needed!)]
   1. Download directly on Switch, copy via phone, or copy onto a FAT32 SD
@@ -43,7 +43,33 @@
      all 3 discs); switch back anytime under Settings -> Display -> Menu aspect.
 
 ----------------------------------------------------------------
-[Highlights in v0.3.0-switch-r1]
+[Highlights in v0.4.1-switch-r1 (Latest)]
+  - NEW — Native Nintendo Switch Online Battle & LAN Cross-Play:
+    * Implemented libnx socketInitializeDefault() / nifm IPv4 & subnet directed
+      broadcast support for Switch <-> Switch / PC / Android 6-car cross-play!
+    * Works over the default public relay (gt3r.gameversions.com:47631), zero-
+      server LAN auto-discovery / direct IP, or an optional self-hosted
+      tools/gt3r-relay server; supports session codes and Protocol 8 lobby
+      downloads for mod courses & axle wheels.
+    * CFW Wi-Fi Safety Reminder: Always keep Atmosphere DNS MITM / Exosphere
+      enabled on CFW Switches when connecting to Wi-Fi!
+  - Merged upstream GT4 Revisited v0.4.1 (2be85efd) and gt3r v0.11.1 (91905059):
+    * Redesigned landscape dual-column menus (Home launcher, Vehicle Catalog,
+      Car/Course pickers, Saved Games, Settings sidebar — controller & touch);
+    * Up to 32-car custom offline grids (Quick Race & Event Creator, with
+      multi-page race results);
+    * Direct in-race Pause SUSPEND save/resume, Frame Rate Target (30/60/Unlimited,
+      Switch defaults to 60 fps), plus random race freeze, wheel motion blur &
+      Spec II fixes.
+  - Complete 4-language localization (EN / SC / TC / JA) across every new v0.4.1
+    & gt3r v0.11.1 landscape UI screen; 100% of Switch 60 FPS CPU optimizations
+    (audited 32-car safe) & Plan B 16:9 widescreen menus preserved.
+  * Upgrading from v0.2.1 / v0.2.2 / v0.3.0: ONLY install the new
+    01_GT4R_v0.4.1_Base.nsp! 02 DLC1 and 03 DLC2 are 100% compatible and
+    unchanged; all saves and settings carry over automatically.
+
+----------------------------------------------------------------
+[Earlier Highlights (v0.3.0-switch-r1)]
   - All-course CPU optimization (measured on Switch Citron GLES3):
     * Grand Canyon Rally (grandcanyon) per-frame CPU work mean 27.62 -> 3.81 ms
       (-86.2%, 7.25x faster); scene animation sync anim.sync 22.15 -> 0.02 ms;

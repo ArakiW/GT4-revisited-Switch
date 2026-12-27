@@ -532,7 +532,7 @@ private:
             if (r.swatch) field.swatch = {r.rgb[0], r.rgb[1], r.rgb[2]};
             if (r.activate) {
                 field.press = [this, f = r.activate] { f(); touch(); };
-                field.press_hint = r.kind == Row::Kind::Number ? "Enter" : r.cross_hint;
+                field.press_hint = r.kind == Row::Kind::Number ? std::string(tr("Enter", "输入数值", "輸入數值", "数値入力")) : r.cross_hint;
             }
             if (r.change) field.change = [this, f = r.change](int d) { f(d); touch(); };
             if (r.choose) {
@@ -546,7 +546,8 @@ private:
                 field.other = [this, f = r.square] { f(); touch(); };
                 const size_t start = r.square_hint.find_first_not_of(": ", r.square_hint.starts_with("{Square}") ? 8 : 0);
                 if (start != std::string::npos) field.other_hint = r.square_hint.substr(start);
-                if (!field.other_hint.empty()) field.other_hint[0] = char(std::toupper(static_cast<unsigned char>(field.other_hint[0])));
+                if (!field.other_hint.empty() && static_cast<unsigned char>(field.other_hint[0]) >= 'a' && static_cast<unsigned char>(field.other_hint[0]) <= 'z')
+                    field.other_hint[0] = char(field.other_hint[0] - ('a' - 'A'));
             }
         }
     }
@@ -592,15 +593,15 @@ private:
         save_button_ = {header.right() - 104, header.y, 104, ui.header_height()};
         UiRect back;
         const std::string identity = prologue_ ? title_ :
-            state().username + "    " + credits(state().money) + "    Day " + with_commas(editor_->days() + 1) +
-            "    " + times(state().garage_count(), "car", "cars");
-        const std::string heading = stack_.size() > 1 ? p.title : "Save editor";
+            state().username + "    " + credits(state().money) + tr("    Day ", "    第 ", "    第 ", "    ") + with_commas(editor_->days() + 1) +
+            tr("", " 天", " 天", "日目") + "    " + times(state().garage_count(), "car", "cars");
+        const std::string heading = stack_.size() > 1 ? p.title : std::string(tr("Save editor", "存档编辑器", "存檔編輯器", "セーブエディター"));
         const Row* current = fields_.selected >= 0 && fields_.selected < int(rows_.size()) ? &rows_[size_t(fields_.selected)] : nullptr;
         const std::string& car = current && !current->car.empty() ? current->car : p.car;
         const bool icon = !car.empty() && header.w >= 680;
-        gt3r::menu_header(ui, heading, identity, &back, "Back", save_button_.x - (icon ? 76 : 0));
+        gt3r::menu_header(ui, heading, identity, &back, tr("Back", "返回", "返回", "戻る"), save_button_.x - (icon ? 76 : 0));
         app_.set_back_button(back);
-        gt3r::menu_button(ui, save_button_, edited_ ? "Save *" : "Save", false, edited_);
+        gt3r::menu_button(ui, save_button_, edited_ ? tr("Save *", "保存 *", "儲存 *", "保存 *") : tr("Save", "保存", "儲存", "保存"), false, edited_);
         const auto tabs_text = tabs();
         std::vector<const char*> names;
         for (const auto& name : tabs_text) names.push_back(name.c_str());

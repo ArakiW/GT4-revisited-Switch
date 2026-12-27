@@ -109,9 +109,9 @@ public:
     void render(App&, Ui& ui) override {
         if (available_) return lobby_render(ui);
         ui.clear();
-        gt3r::menu_header(ui, "Online battle", {}, &unavailable_back_);
-        gt3r::menu_message(ui, gt3r::menu_body(ui), "This disc has no online races", true);
-        gt3r::menu_footer(ui, "{Triangle} Back");
+        gt3r::menu_header(ui, tr("Online battle", "在线对战", "線上對戰", "オンライン対戦"), {}, &unavailable_back_);
+        gt3r::menu_message(ui, gt3r::menu_body(ui), tr("This disc has no online races", "此光盘不支持在线对战", "此光碟不支援線上對戰", "このディスクはオンライン対戦に非対応です"), true);
+        gt3r::menu_footer(ui, tr("{Triangle} Back", "{Triangle} 返回", "{Triangle} 返回", "{Triangle} 戻る"));
     }
     void on_event(App& app, const SDL_Event& e) override { lobby_event(app.menu(), e); }
     // The Discord status (app/presence.h): the lobby and its players.
@@ -335,7 +335,7 @@ private:
         if (cars_.has(car_sel_)) side_.draw_card(area, cars_[car_sel_], paint_);
     }
     void open_course_page() override {
-        course_pages_.open(courses_, course_sel_);
+        course_pages_.open(courses_, course_sel_, tr("Online battle", "在线对战", "線上對戰", "オンライン対戦"));
         open_page(Page::Courses);
         page_sound(app_, "ok");
     }
@@ -1230,7 +1230,9 @@ private:
                 if (*yes) net::lobby().accept(w.hash);
                 else net::lobby().decline(w.hash);
             }
-            status(*yes ? "Downloading wheels from " + p.from + "..." : "Skipped wheel download.", false);
+            status(*yes ? std::string(tr("Downloading wheels from ", "正在下载来自 ", "正在下載來自 ", "")) + p.from + tr("...", " 的轮毂...", " 的輪圈...", " のホイールをダウンロード中...")
+                        : std::string(tr("Skipped wheel download.", "已跳过轮毂下载。", "已略過輪圈下載。", "ホイールのダウンロードをスキップしました。")),
+                   false);
         } else if (*yes) {
             net::lobby().accept(p.hash);
             status(p.livery ? std::string(tr("Downloading ", "正在下载 ", "正在下載 ", "")) + p.from + tr("'s livery...", " 的涂装...", " 的塗裝...", " のリバリーをダウンロード中...")

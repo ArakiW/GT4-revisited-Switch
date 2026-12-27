@@ -443,7 +443,7 @@ private:
         }
         // Mod events' single races (a championship stays out of Quick Race).
         {
-            Category cat{"Mod events", "Gran Turismo mode", {}};
+            Category cat{tr("Mod events", "Mod 赛事", "Mod 賽事", "Modイベント"), tr("Gran Turismo mode", "GT 生涯模式", "GT 生涯模式", "GTモード"), {}};
             const db::ModEvents& mods = app.db()->mod_events();
             for (const db::ModEventSeries& s : mods.series()) {
                 if (s.championship) continue;
@@ -624,7 +624,7 @@ private:
 
     void open_car_picker() {
         CarPickerOptions o;
-        o.title = "Your car";
+        o.title = tr("Your car", "玩家车辆", "玩家車輛", "自車");
         o.now = car_;
         if (prologue_) o.allowed = [this](const CarCatalog::Car& c) { return prologue_races_.contains(c.label); };
         app_.push(make_car_picker(app_, cars_, std::move(o), [this](const PickedCar& c) { car_ = c, keep(); }));
@@ -810,8 +810,9 @@ private:
         const std::string t(gt3r::trim(name_field_.text));
         if (t.empty()) return;
         if (std::any_of(saved_.begin(), saved_.end(), [&](const auto& race) { return race.name == t; }))
-            question_.ask("Replace race setup?", {t, "This overwrites the saved setup."},
-                          "Replace", "Cancel", [this, t] { save_as(t); });
+            question_.ask(tr("Replace race setup?", "覆盖已有比赛配置？", "覆蓋已有比賽設定？", "レース設定を上書きしますか？"),
+                          {t, tr("This overwrites the saved setup.", "这将覆盖之前保存的配置。", "這將覆蓋先前儲存的設定。", "保存済みの設定が上書きされます。")},
+                          tr("Replace", "覆盖", "覆蓋", "上書き"), tr("Cancel", "取消", "取消", "キャンセル"), [this, t] { save_as(t); });
         else save_as(t);
     }
 
@@ -884,7 +885,7 @@ private:
             if (e.course == current) selected = int(course_list_.size());
             course_list_.push_back({e.course, e.course_name, custom ? 0 : e.grid});
         }
-        picker_.open(course_list_, selected, custom ? "Custom race" : "Single race");
+        picker_.open(course_list_, selected, custom ? tr("Custom race", "自定义比赛", "自訂比賽", "カスタムレース") : tr("Single race", "单人赛", "單人賽", "シングルレース"));
         pages_.push_back({Page::Courses});
     }
 

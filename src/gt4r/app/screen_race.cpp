@@ -8092,7 +8092,7 @@ private:
         if (target.needs_confirmation(suspend_target_)) {
             if (!pause_) {
                 suspend_target_ = target;
-                suspend_error_ = "This replaces your suspended race. Press again to go on.";
+                suspend_error_ = tr("This replaces your suspended race. Press again to go on.", "这将覆盖当前挂起的比赛存档，请再按一次确认。", "這將覆蓋目前暫停的比賽存檔，請再按一次確認。", "現在の中断データを上書きします。もう一度押すと続行します。");
             } else {
                 // Another save appeared while paused. Show the current question before writing.
                 open_pause(app);

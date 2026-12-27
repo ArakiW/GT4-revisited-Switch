@@ -4,24 +4,26 @@
 
 **简体中文** | [English](README_EN.md) | [Upstream README](README_UPSTREAM.md)
 
-将《跑车浪漫旅 4》（Gran Turismo 4）C++ 原生重制引擎 **GT4 Revisited `v0.3.0`**（底层共享引擎 `gt3r v0.10.0`）移植并深度优化至 **Nintendo Switch**，支持全程稳定 **60 FPS**、**《GT4》国行简体中文正式版**、**《GT4 Spec II》繁简中文 + PSP 车辆 MOD 原生支持**、**《GT4 序章》官方中文配音教学盘热切**、**FAT32 免电脑直装原生三包架构（1 本体 + 2 标准 AddOnContent DLC，全部严格 `< 4 GiB`）**以及 **4 语种额外菜单**。
+将《跑车浪漫旅 4》（Gran Turismo 4）C++ 原生重制引擎 **GT4 Revisited `v0.4.1`**（底层共享引擎 `gt3r v0.11.1`）移植并深度优化至 **Nintendo Switch**，支持全程稳定 **60 FPS**、**Switch 原生在线联机 / 局域网跨平台对战**、**最高 32 车自定义离线发车**、**全新横屏双栏菜单**、**《GT4》国行简体中文正式版**、**《GT4 Spec II》繁简中文 + PSP 车辆 MOD 原生支持**、**《GT4 序章》官方中文配音教学盘热切**、**FAT32 免电脑直装原生三包架构（1 本体 + 2 标准 AddOnContent DLC，全部严格 `< 4 GiB`）**以及 **4 语种额外菜单**。
 
 > **免责声明**：本仓库及 GitHub Releases **仅包含开源引擎移植层、Switch 60 FPS 优化代码、多盘去重重组工具（`gt4tool repack-discs` / `pack-texmod`）、原生 DLC 打包脚本与不含游戏数据的纯程序本体（`gt4r.nsp` / `gt4r.nro`）**，**不包含任何 PlayStation 2 游戏光盘镜像（`.iso` / `.chd` / `.gt4d`）、高清贴图包、版权资产、主机密钥或官方 SDK 文件**。游戏数据须由玩家自行提取自合法拥有的原版光盘。上游原项目文档见 [README_UPSTREAM.md](README_UPSTREAM.md)。
 
 ![Platform](https://img.shields.io/badge/platform-Nintendo%20Switch-red)
-![Version](https://img.shields.io/badge/upstream-v0.3.0%20(gt3r%200.10.0)-blue)
+![Version](https://img.shields.io/badge/upstream-v0.4.1%20(gt3r%200.11.1)-blue)
 ![FPS](https://img.shields.io/badge/performance-Locked%2060%20FPS-brightgreen)
+![Online](https://img.shields.io/badge/online-Switch%20LAN%20%26%20Cross--Play-teal)
 ![FAT32](https://img.shields.io/badge/FAT32-Native%203xNSP%20%3C4GiB-blueviolet)
 ![Graphics](https://img.shields.io/badge/graphics-SDL3%20%2F%20OpenGL%20ES%203.2%20Mesa-orange)
 ![Repo](https://img.shields.io/badge/repo-source%20only-brightgreen)
 
 ---
 
-## v0.3.0-switch-r1 核心特性一览
+## v0.4.1-switch-r1 核心特性一览
 
 | 功能特性 | 状态与说明 |
 |---|---|
-| **⓪ 上游 `GT4 Revisited v0.3.0` + `gt3r v0.10.0` 全量合并 · 全赛道 CPU 深度优化（大峡谷拉力 Switch 实测 **7.25×** 提速）· 308 条新增四语文本 · 震动强度滑块 (`r1`，最新)** | ✅ 在保留全部 Switch 独占特性（Wave 16 60 FPS、16:9 宽屏菜单、`.gt4d` 三盘重组、DLC1/DLC2、四语额外菜单、Switch 3D HD 震动）的前提下，一次完成上游大版本升级与全赛道 CPU 瓶颈根治：<br>• **全赛道 CPU 深度优化（Citron GLES3 实测）**：`grandcanyon`（大峡谷拉力）每帧 CPU 工作均值 **27.62 → 3.81 ms（-86.2%，7.25×）**，其中场景动画同步 `anim.sync` **22.15 → 0.02 ms**；绘制调用 `grandcanyon` 383 → 191、`paris_rally` 601 → 310、`route5` 590 → 424、`icerace` 528 → 173、`assisi` 458 → 172、`tsukuba` 479 → 224。核心手段：动画人群/观众改为 **GPU 顶点变形（`MorphPalette`）+ 多层模型独立拆分 + 按视图惰性生成动画**、跑道 `Runway` 墙面/三角形空间索引、`Session` 每步零分配（`scratch` 缓冲 + 2 车起并行 `SimPool`）、`RaceSound` 位置缓冲复用、音频线程固定到 Core 2 并在多步帧延后混音；上述 **全部优化经合并后复测 `draw call`/`anim.sync` 与合并前 100% 一致**<br>• **同步上游 `GT4 Revisited v0.3.0`（`ecdaa204`）+ `gt3r v0.10.0`（`4afe5303`）**：上游官方 **Spec II / Online Test（`SCUS_974.36`）完整实现**（取代本分支 r5 版自制钩子，并保留 Switch `.gt4d` 三盘包的 Spec II 自动识别）、重构 **在线对战大厅（CPU 车、车辆规则、轮胎限制、赛车调校、驾驶辅助）**、Mod 涂装/轮毂/赛事、跑道垂直簇碰撞 `cluster_at()`、`Rumble strength` 震动强度、鼠标转向、Spec II 声明页等（Switch 默认关闭 `GT3R_SHADER_MODS`）<br>• **新增 308 条四语文本（简体 / 繁體 / 日本語 / English）**：在线大厅、车辆规则、Spec II 声明、暂停菜单、控制设置等全部 `v0.3.0` 新界面 **100% 四语翻译**<br>• **`Rumble strength`（震动强度）真正作用于 Switch 3D HD 震动**：游戏内震动强度滑块（0–200%）现在线性缩放 Joy-Con / Pro 手柄的左右双马达 HD 震动幅度；Plan B 16:9 宽屏菜单同步覆盖上游新增的奖品车轮盘（`PrizeRoulette`） |
+| **★ 新增：上游 `GT4 Revisited v0.4.1` + `gt3r v0.11.1` 全量合并 · Switch 原生在线联机/局域网跨平台对战 · 最高 32 车离线发车 · 全新横屏双栏菜单 (`v0.4.1-switch-r1`，最新)** | ✅ 在 100% 保留全部 Switch 60 FPS CPU 优化（全链路 32 车安全审计通过）、方案 B 16:9 宽屏菜单、`.gt4d` 三盘去重包、DLC1/DLC2、3D HD 震动与四语零缺字的基础上，迎来重大版本升级：<br>• **全新 — Nintendo Switch 原生在线对战与局域网跨平台联机**：底层接入 libnx `socketInitializeDefault()` / `nifm` IPv4 与子网广播，正式支持 **Switch ↔ Switch / PC / Android 跨平台 6 车在线联机对战**！支持默认公网中继服务器（`gt3r.gameversions.com:47631`）、免服务器局域网自动发现/直连，或自建 `tools/gt3r-relay` 中继；支持房间码输入与 Protocol 8 大厅在线下载 Mod 赛道与轮毂（⚠️ **大气层破解机联机安全提示**：连接 Wi-Fi 联机前请务必确认已开启 **Atmosphère DNS MITM / Exosphere** 屏蔽任天堂官方服务器！）<br>• **同步上游 `GT4 Revisited v0.4.1`（`2be85efd`）+ `gt3r v0.11.1`（`91905059`）**：全面重制 **横屏双栏菜单界面**（主界面、车辆图鉴、选车/选赛道、存档管理、设置侧栏，原生适配手柄与触屏）、快速比赛与赛事编辑器支持 **最高 32 车同场离线竞速**（含多页赛果显示）、赛中暂停页直接支持 `SUSPEND` 中途挂起保存/续赛、新增 **帧率目标（Frame Rate Target：`30` / `60` / `无限制`，Switch 默认 `60`）**，以及上游随机比赛卡死修复、车轮动态模糊与 Spec II 多项修复<br>• **全部新增横屏 UI 100% 四语（简体 / 繁體 / 日本語 / English）汉化**：完整覆盖 `gt4r` 与 `gt3r` 全部 `v0.4.0`/`v0.4.1` 新页面、弹窗与主界面「界面语言」快捷项；老用户升级（`v0.2.1` / `v0.2.2` / `v0.3.0`）**仅需覆盖安装新的 `01_GT4R_v0.4.1_Base.nsp`**，`02 DLC1` 与 `03 DLC2` 无需重下！ |
+| **⓪ 上游 `GT4 Revisited v0.3.0` + `gt3r v0.10.0` 全量合并 · 全赛道 CPU 深度优化（大峡谷拉力 Switch 实测 **7.25×** 提速）· 308 条新增四语文本 · 震动强度滑块 (`v0.3.0-switch-r1`)** | ✅ 在保留全部 Switch 独占特性（Wave 16 60 FPS、16:9 宽屏菜单、`.gt4d` 三盘重组、DLC1/DLC2、四语额外菜单、Switch 3D HD 震动）的前提下，一次完成上游大版本升级与全赛道 CPU 瓶颈根治：<br>• **全赛道 CPU 深度优化（Citron GLES3 实测）**：`grandcanyon`（大峡谷拉力）每帧 CPU 工作均值 **27.62 → 3.81 ms（-86.2%，7.25×）**，其中场景动画同步 `anim.sync` **22.15 → 0.02 ms**；绘制调用 `grandcanyon` 383 → 191、`paris_rally` 601 → 310、`route5` 590 → 424、`icerace` 528 → 173、`assisi` 458 → 172、`tsukuba` 479 → 224。核心手段：动画人群/观众改为 **GPU 顶点变形（`MorphPalette`）+ 多层模型独立拆分 + 按视图惰性生成动画**、跑道 `Runway` 墙面/三角形空间索引、`Session` 每步零分配（`scratch` 缓冲 + 2 车起并行 `SimPool`）、`RaceSound` 位置缓冲复用、音频线程固定到 Core 2 并在多步帧延后混音；上述 **全部优化经合并后复测 `draw call`/`anim.sync` 与合并前 100% 一致**<br>• **同步上游 `GT4 Revisited v0.3.0`（`ecdaa204`）+ `gt3r v0.10.0`（`4afe5303`）**：上游官方 **Spec II / Online Test（`SCUS_974.36`）完整实现**（取代本分支 r5 版自制钩子，并保留 Switch `.gt4d` 三盘包的 Spec II 自动识别）、重构 **在线对战大厅（CPU 车、车辆规则、轮胎限制、赛车调校、驾驶辅助）**、Mod 涂装/轮毂/赛事、跑道垂直簇碰撞 `cluster_at()`、`Rumble strength` 震动强度、鼠标转向、Spec II 声明页等（Switch 默认关闭 `GT3R_SHADER_MODS`）<br>• **新增 308 条四语文本（简体 / 繁體 / 日本語 / English）**：在线大厅、车辆规则、Spec II 声明、暂停菜单、控制设置等全部 `v0.3.0` 新界面 **100% 四语翻译**<br>• **`Rumble strength`（震动强度）真正作用于 Switch 3D HD 震动**：游戏内震动强度滑块（0–200%）现在线性缩放 Joy-Con / Pro 手柄的左右双马达 HD 震动幅度；Plan B 16:9 宽屏菜单同步覆盖上游新增的奖品车轮盘（`PrizeRoulette`） |
 | **① 全三张光盘 16:9 宽屏菜单背景 / 世界地图 / 真 16:9 3D 展厅舞台 + 居中不变形 2D UI (`r3`)** | ✅ 采用原生重制级 **16:9 宽屏菜单方案（方案 B）**，彻底告别 Spec II / GT4 国行 / GT4 序章菜单两侧黑边，同时保持全部 2D 按钮、文字、图标、车标与弹窗 1:1 居中不变形、触屏与光标命中区域 100% 精准：<br>• **真 16:9 3D 展厅舞台与车标**：`MenuCars` 与 `MenuModels` 视锥数学级扩展至完整 16:9，选车/车行/赛后奖品车舞台及地面反射/阴影铺满全屏零变形<br>• **真 16:9 GT 生涯世界地图与拍照地图**：`ScrollWindow` / `PhotoMapWindow` 横向裁切放宽至全屏，直接展现原版世界地图左右两侧完整区域<br>• **全屏循环背景视频 & 棋盘格 & 车厂/照片背景智能无缝延展**：主标题福特 GT / 模式选择 / 赛道分类 / 纽北赛道预览等循环背景视频以 1:1 等比全屏铺满；语言选择 / 设置页棋盘格纹理自动识别周期无缝平铺（零横条纹）；车厂选择侧栏、二手车与 4S 店实拍图自动匹配平滑延展或柔和虚化侧翼；同步适配转场、加载页与赛前淡出过渡<br>• **实时可切开关**：新增 **`设置 → 画面显示 → 菜单画面比例`**（默认 **`16:9 宽屏（推荐）`**，随时可切回 **`4:3 原版`**，四语全翻译且 0 缺字） |
 | **② Switch 视角向右偏移根治 + 上游最新 `v0.2.2`（中途挂起比赛/动态模糊/屋顶视角/自定义天气）+ 额外菜单 100% 四语全量汉化 (`r2`)** | ✅ 针对实机反馈与上游最新提交完成三项核心升级：<br>• **彻底修复 Switch 比赛视角自动向右偏移 / 甩头**：移除 `switch_race_bindings()` 中误绑定的 `RY = pad.lefty` 与 `RX = pad.rightx`（此前左摇杆转向稍向下偏或右摇杆控制油门/刹车时，会触发后视/环视偏移）；并内置 **旧版 `sdmc:/switch/gt4r/config.ini` 自动迁移**，老用户升级覆盖安装无需删配置或重设键位即可直接根治！<br>• **同步上游最新 `GT4 Revisited v0.2.2`（`8dc1a403`）与 `gt3r`（`0f3e7432`）**：新增 **比赛中途挂起与随时续赛（Suspend & Resume）**（比赛中按 `+` 暂停 → 退出 → **挂起并退出**，随时在主菜单或地图一键恢复，支持耐力赛/锦标赛中途存档）、**驾驶动态模糊**、**自定义赛道天气系统**、**设置 → 关于**、**Mod 轮毂赛中/动态模糊贴图与轮圈高光钳制**、**自定义视角新增车顶（Roof）挂点**、**回放基准性能剖析** 与 **异步卸载 Mod**，同时 100% 保留 Switch Wave 16 60 FPS 与 Spec II 全部特性<br>• **全部额外 UI 与引擎共享界面 100% 四语全量翻译 + 0 缺字**：补齐 **存档修改器、快速比赛、车辆选择器、车辆图鉴、赛事编辑器、在线对战大厅、回放时间轴、视频导出、自定义视角编辑器、屏幕键盘、文件浏览器、模型查看器、触控编辑器、中途挂起比赛、系统设置（含全部动态选项）** 等所有界面与弹窗的 **简体中文 / 繁體中文 / 日本語 / English** 四语翻译；扩充内置 `NotoSansCJK-Subset.otf`（6,473 字），实测全部界面 **0 遗漏、0 缺字** |
 | **② 同步上游 `v0.2.2`（引擎 `gt3r v0.9.7`）叠加 Wave 16 稳锁 60 FPS (`r1`)** | ✅ 完整合并上游 **`GT4 Revisited v0.2.2` + `gt3r v0.9.7`** 全部新功能、渲染加速与百余项修复，并 100% 保留 Switch 全部独占增强：<br>• **移动/瓦片 GPU 渲染再提速（叠加 Wave 16）**：Switch 默认启用 **四分之一分辨率离屏胎烟**（筑波雨战等赛道显著提速）、**单采样环境立方体 + 预放置（零重复变换）**、**不透明贴图自动晋升零 `discard` Early-Z 管线**、**湿滑路面视锥跳过**、**菜单展车轻量反射** 与 **异步菜单/音乐/结算加载**（选车切页告别卡顿），5 号高速夜赛（SSR5）6 车满编 + 高清贴图包依然稳锁 60 FPS<br>• **回放拖拽变速 & 自由拍照 & 离合器/H 档**：回放中按 **`-`（Select）** 调出进度条支持 **暂停、ZL/ZR 逐帧步进、L/R 快退快进、B 键 0.25x–4x 变速与触屏拖拽**；**R3** 一键切换 GT4 原版拍照暂停与自由拍照模式；新增手动挡 **离合器踏板与 1–7/R 挡位映射**<br>• **赛事、维修站与系统体验大修**：新增 **维修站俯拍镜头 / 触屏按钮 / B-Spec 完整进站展示**、**逆行警告标志**、**驾驶任务 25–34 倒计时**、**B-Spec 比赛监视器显示最新圈速**、**锦标赛读档保留原对手/配色**、**自定义赛事拓展至全部赛馆（含限时赛与轮胎/马力/车重/车长/国家限制）**、**Switch 内置文件浏览器直通 `sdmc:/switch/gt4r/`**、**安全自顶向下切盘退出** 与 **崩溃飞行记录仪** |
@@ -47,9 +49,9 @@
 
 | 序号 | 包名（示例） | Title ID | 约占体积 | 类型 | 说明 |
 |---|---|---|---|---|---|
-| 01 | `01_GT4R_v0.3.0_Base.nsp` | `0100673400048000` | ~3.38 GiB | **必装本体** | 主程序（v0.3.0）+ 高清图标/封面 + 三盘 `.gt4d` 索引 + 去重数据池前半（`pool.00`、`pool.01`） |
-| 02 | `02_GT4R_v0.2.1_DataPack_DLC1.nsp` | `0100673400049001` | ~3.40 GiB | **必装数据 DLC1** | 去重数据池后半（`pool.02`、`pool.03`），装完即完整解锁全部 3 张光盘（`v0.2.1` 老用户无需重下） |
-| 03 | `03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp` | `0100673400049002` | ~1.60 GiB | **可选高清 DLC2** | 15,763 张赛道高清贴图合一包（`replacements.gt4tpk`），空间紧张可不装，随时补装（`v0.2.1` 老用户无需重下） |
+| 01 | `01_GT4R_v0.4.1_Base.nsp` | `0100673400048000` | ~3.38 GiB | **必装本体** | 主程序（v0.4.1 / gt3r v0.11.1，支持联机）+ 高清图标/封面 + 三盘 `.gt4d` 索引 + 去重数据池前半（`pool.00`、`pool.01`） |
+| 02 | `02_GT4R_v0.2.1_DataPack_DLC1.nsp` | `0100673400049001` | ~3.40 GiB | **必装数据 DLC1** | 去重数据池后半（`pool.02`、`pool.03`），装完即完整解锁全部 3 张光盘（`v0.2.1`/`v0.2.2`/`v0.3.0` 老用户无需重下） |
+| 03 | `03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp` | `0100673400049002` | ~1.60 GiB | **可选高清 DLC2** | 15,763 张赛道高清贴图合一包（`replacements.gt4tpk`），空间紧张可不装，随时补装（`v0.2.1`/`v0.2.2`/`v0.3.0` 老用户无需重下） |
 
 - **安装步骤**：无论 **FAT32** 还是 **exFAT**，直接把 2 个必装包（或全部 3 个包）拷入 SD 卡或直接在 Switch 端下载，使用 **DBI / Tinfoil / Awoo / Goldleaf** **不限安装顺序**依次安装即可，Switch 主界面仅显示 **1 个图标**！
 - **存档继承**：所有存档、`config.ini` 与日志均保存在 `sdmc:/switch/gt4r/`，老版本升级覆盖安装直接继承存档，SD 卡中旧的散落 ISO 与散图目录可直接清空！
@@ -96,7 +98,7 @@
 ## 从源码构建与自行打包 FAT32 原生三包（Base + DLC1 + DLC2）
 
 ```bash
-# 1. 克隆仓库并拉取 engine/gt3r 子模块 (v0.10.0)
+# 1. 克隆仓库并拉取 engine/gt3r 子模块 (v0.11.1)
 git clone --recursive https://github.com/ArakiW/GT4-revisited-Switch.git
 cd GT4-revisited-Switch
 
@@ -133,7 +135,7 @@ gt4tool pack-texmod ./mods/gt4_retexture ./staging/dlc2_romfs/mods/gt4_retexture
 
 # 4. 打包 01 本体 Base NSP（AddOnContentBaseId=0x0100673400049000, AllOnLaunch）
 powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchNsp.ps1 `
-  -Out 01_GT4R_v0.3.0_Base.nsp -RomfsDir ./staging/base_romfs
+  -Out 01_GT4R_v0.4.1_Base.nsp -RomfsDir ./staging/base_romfs
 
 # 5. 打包 02 核心数据包 DLC1（TitleId=0100673400049001）
 powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchDlc.ps1 `

@@ -92,7 +92,9 @@ OnlineRaceUi::Choice OnlineRaceUi::update_list(App& app, const MenuInput& m) {
         row_ = hit->id;
         if (a.kind == Kind::Click) {
             if (kChoices[size_t(row_)] != Choice::Retire) return kChoices[size_t(row_)];
-            retire_.ask("Retire from the race?", "You will return to the lobby.", "Retire");
+            retire_.ask(tr("Retire from the race?", "确定退出比赛？", "確定退出比賽？", "レースをリタイアしますか？"),
+                        tr("You will return to the lobby.", "退出后将返回联机大厅。", "退出後將返回連線大廳。", "オンラインロビーに戻ります。"),
+                        tr("Retire", "退出比赛", "退出比賽", "リタイア"));
             return Choice::None;
         }
     }

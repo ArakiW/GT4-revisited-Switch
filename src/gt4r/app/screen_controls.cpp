@@ -161,8 +161,9 @@ public:
             meters_.draw(ui);
         }
         std::string hint = rows_.hint();
-        if (selected_binding()) hint += "  {Select|Delete} Clear";
-        ui.footer(hint + (to_game_ ? "   {Triangle} Return to game" : "   {Triangle} Back"));
+        if (selected_binding()) hint += tr("  {Select|Delete} Clear", "  {Select|Delete} 清除", "  {Select|Delete} 清除", "  {Select|Delete} 消去");
+        ui.footer(hint + (to_game_ ? tr("   {Triangle} Return to game", "   {Triangle} 返回游戏", "   {Triangle} 返回遊戲", "   {Triangle} ゲームへ戻る")
+                                   : tr("   {Triangle} Back", "   {Triangle} 返回", "   {Triangle} 返回", "   {Triangle} 戻る")));
         rows_.overlay(ui);
         if (capturing_) {
             std::string held;
@@ -174,9 +175,13 @@ public:
             ui.fill(x, y, w, 148, p.panel);
             ui.label({x + 16, y + 6, w - 32, 34}, target_.label, 20, p.bright, 0, gt3r::FontFace::Title);
             const auto remaining = std::to_string(int(std::ceil(std::max(0.0, capture_left_))));
-            ui.label({x + 16, y + 40, w - 32, 24}, releasing_ ? "Release all buttons, keys and pedals" : "Press a control  (" + remaining + " s)", 16, p.ink);
+            ui.label({x + 16, y + 40, w - 32, 24},
+                     releasing_ ? std::string(tr("Release all buttons, keys and pedals", "请松开所有按键与踏板", "請放開所有按鍵與踏板", "すべてのボタン・キー・ペダルを離してください"))
+                                : std::string(tr("Press a control  (", "请按下要绑定的按键（", "請按下要綁定的按鍵（", "割り当てる操作を入力（")) + remaining + tr(" s)", " 秒）", " 秒）", " 秒）"),
+                     16, p.ink);
             ui.label({x + 16, y + 65, w - 32, 20}, held, 15, p.bright);
-            gt3r::menu_button(ui, {x + 12, y + 91, w - 24, 48}, ui.touch() ? "Cancel" : "{Triangle} Cancel");
+            gt3r::menu_button(ui, {x + 12, y + 91, w - 24, 48},
+                              ui.touch() ? tr("Cancel", "取消", "取消", "キャンセル") : tr("{Triangle} Cancel", "{Triangle} 取消", "{Triangle} 取消", "{Triangle} キャンセル"));
         }
         if (confirm_.open()) confirm_.render(ui);
     }
