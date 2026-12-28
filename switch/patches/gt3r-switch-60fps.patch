@@ -6704,7 +6704,7 @@ index 5590963..8d250dd 100644
  } // namespace gt3r::render::gles
  
 diff --git a/src/render/gpu_model.cpp b/src/render/gpu_model.cpp
-index 7f5bae1..579c937 100644
+index 7f5bae1..3645e5a 100644
 --- a/src/render/gpu_model.cpp
 +++ b/src/render/gpu_model.cpp
 @@ -7,6 +7,7 @@
@@ -7595,7 +7595,7 @@ index 7f5bae1..579c937 100644
      }
      SDL_EndGPUCopyPass(cp);
      if (!SDL_SubmitGPUCommandBuffer(cmd)) return false;
-@@ -454,34 +1113,231 @@ void GpuModel::Geometry::fill_positions() {
+@@ -454,34 +1113,232 @@ void GpuModel::Geometry::fill_positions() {
  
  bool GpuModel::update_vertices(const std::vector<scene::Vertex>& all) {
      if (!vertices_ || all.size() != vertex_count_) return false;
@@ -7668,10 +7668,11 @@ index 7f5bae1..579c937 100644
 +    meshes_[mesh_index].identity_transform = is_identity_mat4(transform);
 +}
 +
-+void GpuModel::set_mesh_bounds(u32 mesh_index, const Vec3& center, float radius) {
++void GpuModel::set_mesh_bounds(u32 mesh_index, const Vec3& center, float radius, bool clear_primitive_spheres) {
 +    if (mesh_index >= meshes_.size()) return;
 +    meshes_[mesh_index].center = center;
 +    meshes_[mesh_index].radius = radius;
++    if (clear_primitive_spheres) meshes_[mesh_index].primitive_spheres.clear();
 +}
 +
 +void GpuModel::set_mesh_hidden(u32 mesh_index, bool hidden) {
@@ -7832,7 +7833,7 @@ index 7f5bae1..579c937 100644
      return up.submit() && ok;
  }
  
-@@ -489,33 +1345,243 @@ GpuModel::GpuModel(GpuContext& ctx, const GpuModel& textures)
+@@ -489,33 +1346,243 @@ GpuModel::GpuModel(GpuContext& ctx, const GpuModel& textures)
      : ctx_(&ctx), device_(ctx.device()), texture_source_(&textures) {}
  
  bool GpuModel::update_geometry(const std::vector<scene::Mesh>& meshes) {
@@ -8087,7 +8088,7 @@ index 7f5bae1..579c937 100644
      meshes_ = std::move(meshes);
      index_baked_ = false;
      index16_ = false; // (u32 indices, as update_geometry)
-@@ -533,12 +1599,14 @@ bool GpuModel::update_geometry_raw(const std::vector<scene::Vertex>& verts, cons
+@@ -533,12 +1600,14 @@ bool GpuModel::update_geometry_raw(const std::vector<scene::Vertex>& verts, cons
      bool ok = vok && iok && stage(uploads, same_indices ? 1 : 2);
      if (ok && keep_) geometry_ = {verts, indices}, geometry_.fill_positions();
      if (ok && !same_indices) uploaded_indices_ = indices;
@@ -8104,7 +8105,7 @@ index 7f5bae1..579c937 100644
      int top = -1;
      for (const MeshInfo& m : meshes_) top = std::max(top, m.node);
      if (top < 0) return;
-@@ -566,7 +1634,61 @@ GpuModel::~GpuModel() {
+@@ -566,7 +1635,61 @@ GpuModel::~GpuModel() {
      if (staging_) SDL_ReleaseGPUTransferBuffer(device_, staging_);
      if (vertices_) SDL_ReleaseGPUBuffer(device_, vertices_);
      if (indices_) SDL_ReleaseGPUBuffer(device_, indices_);
@@ -8168,7 +8169,7 @@ index 7f5bae1..579c937 100644
  
  u8 texture_min_alpha(const u32* rgba, size_t count) {
 diff --git a/src/render/gpu_model.h b/src/render/gpu_model.h
-index aa7fd5b..bc12c00 100644
+index aa7fd5b..bb49cb3 100644
 --- a/src/render/gpu_model.h
 +++ b/src/render/gpu_model.h
 @@ -30,7 +30,14 @@ public:
@@ -8198,8 +8199,8 @@ index aa7fd5b..bc12c00 100644
 +    bool update_vertex_range(const scene::Vertex* data, u32 first_vertex, u32 count, bool discard_rest = false);
 +    // Updates a single mesh's transform (and identity flag) in place without GPU upload.
 +    void set_mesh_transform(u32 mesh_index, const Mat4& transform);
-+    // Updates a single mesh's bounding sphere (e.g. union bounds across morph targets).
-+    void set_mesh_bounds(u32 mesh_index, const Vec3& center, float radius);
++    // Updates a single mesh's bounding sphere (e.g. union bounds across morph targets or posed skins).
++    void set_mesh_bounds(u32 mesh_index, const Vec3& center, float radius, bool clear_primitive_spheres = false);
 +    // Toggles a single mesh's visibility in place without GPU upload (used for pre-uploaded key shapes).
 +    void set_mesh_hidden(u32 mesh_index, bool hidden);
 +    // Updates a single mesh's GPU morph blend weight in place without GPU upload.

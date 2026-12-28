@@ -89,6 +89,7 @@ private:
         race::CarVisual::Shadow shadow;                         // the shadow's look last set
         bool shadow_set = false;
     };
+    struct ModelSet;
     struct Face {
         std::weak_ptr<script::Heap> widget;
         std::string car; // car_code#paint#wing#wheel[#p]: the one drawn (while another of the same car loads, the last one ready)
@@ -99,7 +100,14 @@ private:
         bool stream_told = false;
         // The posed copies of its skinned sets, one per model motion (two motions of one set are
         // two copies in a picture).
-        std::vector<std::unique_ptr<gt3r::render::GpuModel>> posed;
+        struct PosedCopy {
+            std::unique_ptr<gt3r::render::GpuModel> gpu;
+            const ModelSet* set = nullptr;
+            mdls::Palette palette;
+            std::vector<gt3r::scene::Vertex> verts;
+            std::vector<mdls::BoundSkin::Bounds> bounds;
+        };
+        std::vector<PosedCopy> posed;
         // Its own 3D view: the car drawn once a shown picture, at the render scale (MenuCars::draw).
         std::unique_ptr<gt3r::render::View3D> view;
         u64 drawn = 0; // the shown picture (shown_) it was last drawn in
@@ -112,6 +120,7 @@ private:
         std::vector<mdls::Bone> bones;
         std::vector<mdls::Symbol> symbols;
         mdls::SkinTable skin;
+        mdls::BoundSkin bound;
         int skinned_model = -1; // the model drawn with the bones (symbol SKINNING)
     };
     // `wing`: a fitted wing's WING label, "" none; `wheel`: a fitted wheel's WHEEL label, "" the mod's default rim or the car's own.

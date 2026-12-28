@@ -124,14 +124,21 @@ private:
     gt3r::render::GpuContext* ctx_ = nullptr;
     std::vector<menu::SkeletonMotion> motions_, cameras_;
     std::map<std::string, menu::SkeletonMotion::Name> names_, camera_names_;
+    struct PosedCopy {
+        std::unique_ptr<gt3r::render::GpuModel> gpu;
+        mdls::Palette palette;
+        std::vector<gt3r::scene::Vertex> verts;
+        std::vector<mdls::BoundSkin::Bounds> bounds;
+    };
     struct Set {
         std::vector<mdls::Bone> bones;
         std::vector<mdls::Symbol> symbols;
         mdls::SkinTable skin;
+        mdls::BoundSkin bound;
         int skinned = -1;
         std::vector<std::unique_ptr<gt3r::render::GpuModel>> models;
         gt3r::scene::Model stored;
-        std::array<std::unique_ptr<gt3r::render::GpuModel>, kMen> posed;
+        std::array<PosedCopy, kMen> posed;
     };
     Set crew_, shadow_;
     void build_set(ByteSpan set, Set& out, const char* name);

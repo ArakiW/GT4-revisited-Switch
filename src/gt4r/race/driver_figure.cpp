@@ -158,21 +158,24 @@ void DriverFigure::skin() {
     for (size_t i = 0; i < models_.parts_.size(); ++i) {
         const DriverPart& p = models_.parts_[i];
         if (!p.skinned || p.node >= 0 || !models_.models_[i]) continue;
-        models_.bound_[i].pose(palette_, meshes_[i]);
         if (!posed_[i]) {
+            models_.bound_[i].pose(palette_, meshes_[i]);
             posed_[i] = std::make_unique<render::GpuModel>(models_.ctx_, *models_.models_[i]);
             if (!posed_[i]->update_geometry(meshes_[i])) posed_[i].reset(), palette_.clear();
             continue;
         }
-        // Fast path: topology & indices never change across poses — upload flattened vertices in place,
-        // skipping GpuModel::assemble(), sqrt() bounds, index_nodes(), and index buffer uploads.
+        // Fast path: topology & indices never change across poses — pose directly into flat_verts_
+        // and upload in place, skipping mesh copies, GpuModel::assemble(), index_nodes(), and index uploads.
         if (!posed_[i]->uses_tex_array()) {
             std::vector<gt3r::scene::Vertex>& flat = flat_verts_[i];
-            flat.clear();
-            for (const gt3r::scene::Mesh& mesh : meshes_[i])
-                flat.insert(flat.end(), mesh.vertices.begin(), mesh.vertices.end());
-            if (flat.size() == posed_[i]->vertex_count() && posed_[i]->update_vertices(flat)) continue;
+            models_.bound_[i].pose_flat(palette_, flat, &bounds_scratch_);
+            if (flat.size() == posed_[i]->vertex_count() && posed_[i]->update_vertices(flat)) {
+                for (u32 mi = 0; mi < u32(bounds_scratch_.size()); ++mi)
+                    posed_[i]->set_mesh_bounds(mi, bounds_scratch_[mi].center, bounds_scratch_[mi].radius, true);
+                continue;
+            }
         }
+        models_.bound_[i].pose(palette_, meshes_[i]);
         if (!posed_[i]->update_geometry(meshes_[i])) posed_[i].reset(), palette_.clear();
     }
 }

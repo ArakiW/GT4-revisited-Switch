@@ -528,8 +528,16 @@ const MenuCars::ModelSet* MenuCars::model_set(menu::Project* project, const std:
                                 if (opaque[t] && !blended[t])
                                     for (u32& c : m.textures[t].rgba) c |= 0xFF000000u;
                         }
+                        const bool is_skinned = !set.bones.empty() && int(i) == set.skinned_model && !set.skin.empty();
+                        if (is_skinned) {
+                            set.bound = mdls::BoundSkin(m.meshes, set.skin);
+                            // The SKINNING part is never drawn directly from set.models[i] (add_model_motions draws
+                            // f.posed[e] instead). Clearing m.meshes makes set.models[i] a plain non-tex-array texture
+                            // holder so f.posed[e] uses scene::Vertex layout and fast update_vertices() in place.
+                            m.meshes.clear();
+                        }
                         set.models.push_back(std::make_unique<render::GpuModel>(*app_.gpu(), m));
-                        set.stored.push_back(set.bones.empty() ? gt3r::scene::Model{} : std::move(m));
+                        set.stored.push_back(set.bones.empty() || is_skinned ? gt3r::scene::Model{} : std::move(m));
                     }
                 }
             } catch (const std::exception& e) {
@@ -652,14 +660,44 @@ void MenuCars::add_model_motions(Face& f, const menu::CarFaceSettings& s, const 
             out.push_back(it);
         }
         // The skinned model moved by the bones.
-        if (set->skinned_model >= 0 && size_t(set->skinned_model) < set->stored.size() && !set->skin.empty()) {
+        if (set->skinned_model >= 0 && size_t(set->skinned_model) < set->models.size() && !set->bound.empty()) {
             const mdls::Palette pal = menu::palette(set->bones, nodes);
-            std::vector<gt3r::scene::Mesh> meshes;
-            mdls::pose(set->stored[size_t(set->skinned_model)].meshes, set->skin, pal, meshes);
-            std::unique_ptr<render::GpuModel>& g = f.posed[e];
-            if (!g) g = std::make_unique<render::GpuModel>(*app_.gpu(), *set->models[size_t(set->skinned_model)]);
-            if (g->update_geometry(meshes)) {
-                render::DrawItem it{g.get(), Mat4::identity(), 0};
+            Face::PosedCopy& pc = f.posed[e];
+            if (pc.set != set) pc = {}, pc.set = set;
+            auto same_palette = [](const mdls::Palette& a, const mdls::Palette& b) {
+                if (a.size() != b.size()) return false;
+                for (size_t i = 0; i < a.size(); ++i)
+                    for (int k = 0; k < 16; ++k)
+                        if (std::fabs(a[i].m[k] - b[i].m[k]) > 1e-5f) return false;
+                return true;
+            };
+            if (!pc.gpu || !same_palette(pal, pc.palette)) {
+                bool ok = false;
+                if (!pc.gpu) {
+                    pc.gpu = std::make_unique<render::GpuModel>(*app_.gpu(), *set->models[size_t(set->skinned_model)]);
+                    std::vector<gt3r::scene::Mesh> init;
+                    set->bound.pose(pal, init);
+                    ok = pc.gpu->update_geometry(init);
+                } else {
+                    if (!pc.gpu->uses_tex_array()) {
+                        set->bound.pose_flat(pal, pc.verts, &pc.bounds);
+                        if (pc.verts.size() == pc.gpu->vertex_count() && pc.gpu->update_vertices(pc.verts)) {
+                            for (u32 mi = 0; mi < u32(pc.bounds.size()); ++mi)
+                                pc.gpu->set_mesh_bounds(mi, pc.bounds[mi].center, pc.bounds[mi].radius, true);
+                            ok = true;
+                        }
+                    }
+                    if (!ok) {
+                        std::vector<gt3r::scene::Mesh> fallback;
+                        set->bound.pose(pal, fallback);
+                        ok = pc.gpu->update_geometry(fallback);
+                    }
+                }
+                if (ok) pc.palette = pal;
+                else pc.gpu.reset(), pc.palette.clear();
+            }
+            if (pc.gpu) {
+                render::DrawItem it{pc.gpu.get(), Mat4::identity(), 0};
                 it.sphere_map = true;
                 it.alpha = fade;
                 out.push_back(it);
@@ -1104,7 +1142,7 @@ void MenuCars::draw(const menu::LiveWidget& face, menu::Project* project, const 
     if (stage_lights) sh = stage_shadow;
     // (set_shadow makes the shadows' models anew: only when the look changes; the light's
     // direction is set apart, every picture.)
-    if (std::memcmp(&sh, &c->shadow, sizeof sh) != 0 || !c->shadow_set) c->visual->set_shadow(sh), c->shadow = sh, c->shadow_set = true;
+    if (!(sh == c->shadow) || !c->shadow_set) c->visual->set_shadow(sh), c->shadow = sh, c->shadow_set = true;
     c->visual->set_shadow_shear(shear);
     items_.clear();
     // The backdrops' picture stands under the car's, whose own alpha fades only the car and its shadow (0x1D6378).

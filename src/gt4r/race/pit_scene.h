@@ -177,26 +177,34 @@ private:
     Seq seq_[kMen];
     float release_[2][4] = {}, fix_[2][4] = {}; // when a wheel comes off and goes on (0x3CEB90)
     float tire1_z_[4] = {1, 1, 1, 1};           // the new wheel's place along its axis at a motion's start
+    struct PosedCopy {
+        std::unique_ptr<render::GpuModel> gpu;
+        mdls::Palette palette;
+        std::vector<gt3r::scene::Vertex> verts;
+        std::vector<mdls::BoundSkin::Bounds> bounds;
+    };
     std::vector<mdls::Bone> bones_;
     std::vector<mdls::Symbol> symbols_;
     mdls::SkinTable skin_;
+    mdls::BoundSkin bound_;
     int skinned_ = -1;
     std::vector<std::unique_ptr<render::GpuModel>> models_;
     gt3r::scene::Model stored_;
-    std::array<std::unique_ptr<render::GpuModel>, kMen> posed_;
+    std::array<PosedCopy, kMen> posed_;
     // The shadow's figure, and the air hoses.
     std::vector<mdls::Bone> shadow_bones_;
     std::vector<mdls::Symbol> shadow_symbols_;
     mdls::SkinTable shadow_skin_;
+    mdls::BoundSkin shadow_bound_;
     int shadow_skinned_ = -1;
     std::vector<std::unique_ptr<render::GpuModel>> shadow_models_;
     gt3r::scene::Model shadow_stored_;
-    std::array<std::unique_ptr<render::GpuModel>, kMen> shadow_posed_;
+    std::array<PosedCopy, kMen> shadow_posed_;
     render::Vec3 shear_{0, 0, 0};
     bool shadows_ = false;
     std::unique_ptr<render::GpuModel> hose_model_, hose_lines_;
     void add_hoses(std::vector<render::DrawItem>& items, const Stop& c, const std::array<render::Vec3, 4>& guns, const std::array<bool, 4>& with);
-    void build_set(ByteSpan set, std::vector<mdls::Bone>& bones, std::vector<mdls::Symbol>& symbols, mdls::SkinTable& skin, int& skinned,
+    void build_set(ByteSpan set, std::vector<mdls::Bone>& bones, std::vector<mdls::Symbol>& symbols, mdls::SkinTable& skin, mdls::BoundSkin& bound, int& skinned,
                    std::vector<std::unique_ptr<render::GpuModel>>& models, gt3r::scene::Model& stored, const char* name);
     std::vector<Stop> cars_;
     u32 seed_ = 1;

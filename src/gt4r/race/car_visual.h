@@ -228,6 +228,16 @@ public:
         // the race's sponsor's virtual 16 0x3D7448); a menu's car face and the car-selection stage lay theirs at the
         // wheels' contact points (0: the showroom's sponsor's virtual 16 0x459D60, the stage's floor plane 0x6956D8).
         float lift = 0.02f;
+
+        bool operator==(const Shadow& o) const {
+            return on == o.on && depth_pass == o.depth_pass &&
+                   rgb[0] == o.rgb[0] && rgb[1] == o.rgb[1] && rgb[2] == o.rgb[2] &&
+                   alpha == o.alpha && light_factor == o.light_factor &&
+                   lamps == o.lamps && lamp_rgb == o.lamp_rgb &&
+                   headlamps == o.headlamps &&
+                   shear.x == o.shear.x && shear.y == o.shear.y && shear.z == o.shear.z &&
+                   height_drop == o.height_drop && lift == o.lift;
+        }
     };
     void set_shadow(const Shadow& s);
     // Where the light throws the shadow (Shadow::shear), without making the shadows anew (a light
@@ -465,6 +475,17 @@ private:
     bool reflection_by_draw_ = false;
     float reflection_c0_ = -1, reflection_c1_ = 0;
     Shadow shadow_look_;
+    // Runtime alpha scales for shadow_[0..1] when baked at factor = 1.0, plus cached baked state
+    // so animating alpha / light_factor never rebuilds GPU shadow models or re-uploads textures.
+    std::array<float, 2> shadow_alpha_{1.0f, 1.0f};
+    bool shadow_built_ = false;
+    bool shadow_built_on_ = false;
+    bool shadow_built_depth_ = false;
+    u32 shadow_built_rgb_ = 0;
+    std::array<float, 2> shadow_built_factor_{-1.0f, -1.0f};
+    bool shadow_built_lamps_ = false;
+    std::array<u32, 4> shadow_built_lamp_rgb_{};
+    float shadow_built_headlamps_ = -1.0f;
     std::vector<CameraMount> mounts_;
     std::vector<ExhaustEnd> exhausts_;
     std::vector<render::Vec3> spark_points_;

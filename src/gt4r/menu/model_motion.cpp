@@ -67,6 +67,23 @@ struct Reader {
 } // namespace
 
 float SkeletonMotion::Channel::at(float t) const {
+    if (pieces.empty()) return first;
+    if (monotonic && pieces.size() > 8) {
+        if (t <= pieces.front().end_time) {
+            const Piece& p = pieces.front();
+            const float span = p.end_time - start;
+            const float u = span > 0 ? std::clamp((t - start) / span, 0.0f, 1.0f) : 1.0f, w = 1 - u;
+            return w * w * w * first + 3 * w * w * u * p.c1 + 3 * w * u * u * p.c2 + u * u * u * p.end_value;
+        }
+        if (t > pieces.back().end_time) return pieces.back().end_value;
+        const auto it = std::lower_bound(pieces.begin(), pieces.end(), t,
+                                         [](const Piece& p, float x) { return p.end_time < x; });
+        const Piece& p = *it;
+        const Piece& prev = *(it - 1);
+        const float span = p.end_time - prev.end_time;
+        const float u = span > 0 ? std::clamp((t - prev.end_time) / span, 0.0f, 1.0f) : 1.0f, w = 1 - u;
+        return w * w * w * prev.end_value + 3 * w * w * u * p.c1 + 3 * w * u * u * p.c2 + u * u * u * p.end_value;
+    }
     float t0 = start, v0 = first;
     for (const Piece& p : pieces) {
         if (t <= p.end_time) {
@@ -149,13 +166,16 @@ SkeletonMotion SkeletonMotion::parse_object(ByteSpan d, size_t root) {
                 } else {
                     // The step between two segments (a picture's time), straight.
                     const float from = cc.pieces.empty() ? cc.first : cc.pieces.back().end_value;
+                    if (!cc.pieces.empty() && start < cc.pieces.back().end_time) cc.monotonic = false;
                     cc.pieces.push_back({from + (first - from) / 3, from + (first - from) * 2 / 3, start, first});
                 }
                 const u32 pieces = nk >= 2 ? (nk - 2) / 4 : 0;
                 need(d, keys + 0x10, 0x10 * size_t(pieces));
                 for (u32 p = 0; p < pieces; ++p) {
                     const size_t q = keys + 0x10 + 0x10 * size_t(p);
-                    cc.pieces.push_back({f32_at(d, q), f32_at(d, q + 4), f32_at(d, q + 8), f32_at(d, q + 12)});
+                    const float end_t = f32_at(d, q + 8);
+                    if (!cc.pieces.empty() && end_t < cc.pieces.back().end_time) cc.monotonic = false;
+                    cc.pieces.push_back({f32_at(d, q), f32_at(d, q + 4), end_t, f32_at(d, q + 12)});
                 }
             }
             c.channels.push_back(std::move(cc));
@@ -225,6 +245,7 @@ float SkeletonMotion::named(const std::string& name, float t, float otherwise) c
 std::map<std::string, Mat4> SkeletonMotion::nodes(float t, const Mat4& start) const {
     std::map<std::string, Mat4> out;
     std::vector<Mat4> stack;
+    stack.reserve(16);
     Mat4 c = start;
     auto v = [&](const Op& op, size_t i) { return i < op.values.size() ? at(op.values[i], t) : 0.0f; };
     for (const Op& op : program) {
@@ -347,6 +368,7 @@ SkeletonMotion::Pose SkeletonMotion::pose(int sequence, float t, float mix) cons
 std::map<std::string, Mat4> SkeletonMotion::nodes(const Pose& p, const Mat4& start) const {
     std::map<std::string, Mat4> out;
     std::vector<Mat4> stack;
+    stack.reserve(16);
     Mat4 c = start;
     const auto of = [&](int clip, const Value& v) {
         if (v.channel < 0) return v.constant;

@@ -63,12 +63,12 @@ PitScene::PitScene(render::GpuContext* ctx, ByteSpan file) : ctx_(ctx) {
     }
     if (const u32 cams = rd32(file, 8); cams && cams < file.size() && menu::SkeletonMotion::is_motion(file.subspan(cams)))
         cameras_ = menu::SkeletonMotion::parse_all(file.subspan(cams), camera_names_);
-    build_set(file.subspan(crew), bones_, symbols_, skin_, skinned_, models_, stored_, "pit crew");
+    build_set(file.subspan(crew), bones_, symbols_, skin_, bound_, skinned_, models_, stored_, "pit crew");
     if (const u32 shadow = rd32(file, 16); shadow && shadow < file.size() && mdls::is_mdls(file.subspan(shadow)))
-        build_set(file.subspan(shadow), shadow_bones_, shadow_symbols_, shadow_skin_, shadow_skinned_, shadow_models_, shadow_stored_, "pit crew's shadow");
+        build_set(file.subspan(shadow), shadow_bones_, shadow_symbols_, shadow_skin_, shadow_bound_, shadow_skinned_, shadow_models_, shadow_stored_, "pit crew's shadow");
 }
 
-void PitScene::build_set(ByteSpan set, std::vector<mdls::Bone>& bones, std::vector<mdls::Symbol>& symbols, mdls::SkinTable& skin, int& skinned,
+void PitScene::build_set(ByteSpan set, std::vector<mdls::Bone>& bones, std::vector<mdls::Symbol>& symbols, mdls::SkinTable& skin, mdls::BoundSkin& bound, int& skinned,
                          std::vector<std::unique_ptr<render::GpuModel>>& models, scene::Model& stored, const char* name) {
     if (!mdls::is_mdls(set)) throw FormatError("pit file without its crew");
     bones = mdls::read_bones(set);
@@ -89,7 +89,12 @@ void PitScene::build_set(ByteSpan set, std::vector<mdls::Bone>& bones, std::vect
         bool any = false;
         for (const scene::Mesh& mesh : m.meshes) any |= !mesh.indices.empty();
         if (!any) continue;
-        if (int(i) == skinned) stored = m;
+        if (int(i) == skinned && !skin.empty()) {
+            bound = mdls::BoundSkin(m.meshes, skin);
+            m.meshes.clear();
+        } else if (int(i) == skinned) {
+            stored = m;
+        }
         models[i] = std::make_unique<render::GpuModel>(*ctx_, m);
     }
 }
@@ -720,19 +725,48 @@ void PitScene::add_items(std::vector<render::DrawItem>& items, std::vector<Wheel
             guns[size_t(k)] = {g.m[12], g.m[13], g.m[14]}, with[size_t(k)] = true;
         }
         // The models named for a node are drawn at it (the helmet, the wheel gun, the nozzle, the sign), the men by their bones.
-        const auto figure = [&](const Mat4& to, const std::vector<mdls::Symbol>& symbols, const std::vector<mdls::Bone>& bones, const mdls::SkinTable& skin, int skinned,
-                                const std::vector<std::unique_ptr<render::GpuModel>>& models, const scene::Model& stored,
-                                std::array<std::unique_ptr<render::GpuModel>, kMen>& posed) {
+        const auto figure = [&](const Mat4& to, const std::vector<mdls::Symbol>& symbols, const std::vector<mdls::Bone>& bones, const mdls::BoundSkin& bound, int skinned,
+                                const std::vector<std::unique_ptr<render::GpuModel>>& models,
+                                std::array<PosedCopy, kMen>& posed) {
             for (const mdls::Symbol& s : symbols) {
                 const auto it = nodes.find(s.name);
                 if (it == nodes.end() || s.value >= models.size() || !models[s.value]) continue;
                 items.push_back({models[s.value].get(), to * it->second, 0});
             }
-            if (skinned < 0 || size_t(skinned) >= models.size() || !models[size_t(skinned)]) return;
-            mdls::pose(stored.meshes, skin, menu::palette(bones, nodes), meshes);
-            std::unique_ptr<render::GpuModel>& g = posed[size_t(k)];
-            if (!g) g = std::make_unique<render::GpuModel>(*ctx_, *models[size_t(skinned)]);
-            if (g->update_geometry(meshes)) items.push_back({g.get(), to, 0});
+            if (skinned < 0 || size_t(skinned) >= models.size() || !models[size_t(skinned)] || bound.empty()) return;
+            const mdls::Palette pal = menu::palette(bones, nodes);
+            PosedCopy& pc = posed[size_t(k)];
+            auto same_palette = [](const mdls::Palette& a, const mdls::Palette& b) {
+                if (a.size() != b.size()) return false;
+                for (size_t i = 0; i < a.size(); ++i)
+                    for (int m = 0; m < 16; ++m)
+                        if (std::fabs(a[i].m[m] - b[i].m[m]) > 1e-5f) return false;
+                return true;
+            };
+            if (!pc.gpu || !same_palette(pal, pc.palette)) {
+                bool ok = false;
+                if (!pc.gpu) {
+                    pc.gpu = std::make_unique<render::GpuModel>(*ctx_, *models[size_t(skinned)]);
+                    bound.pose(pal, meshes);
+                    ok = pc.gpu->update_geometry(meshes);
+                } else {
+                    if (!pc.gpu->uses_tex_array()) {
+                        bound.pose_flat(pal, pc.verts, &pc.bounds);
+                        if (pc.verts.size() == pc.gpu->vertex_count() && pc.gpu->update_vertices(pc.verts)) {
+                            for (u32 mi = 0; mi < u32(pc.bounds.size()); ++mi)
+                                pc.gpu->set_mesh_bounds(mi, pc.bounds[mi].center, pc.bounds[mi].radius, true);
+                            ok = true;
+                        }
+                    }
+                    if (!ok) {
+                        bound.pose(pal, meshes);
+                        ok = pc.gpu->update_geometry(meshes);
+                    }
+                }
+                if (ok) pc.palette = pal;
+                else pc.gpu.reset(), pc.palette.clear();
+            }
+            if (pc.gpu) items.push_back({pc.gpu.get(), to, 0});
         };
         if (shadows_ && shadow_skinned_ >= 0) {
             // The shadow's figure thrown flat along the light, at most 1.5 m a metre (0x3D1BE0).
@@ -743,9 +777,9 @@ void PitScene::add_items(std::vector<render::DrawItem>& items, std::vector<Wheel
             }
             Mat4 flat;
             flat.m = {1, 0, 0, 0, sx, 0, sz, 0, 0, 0, 1, 0, 0, 0.01f, 0, 1};
-            figure(at * flat, shadow_symbols_, shadow_bones_, shadow_skin_, shadow_skinned_, shadow_models_, shadow_stored_, shadow_posed_);
+            figure(at * flat, shadow_symbols_, shadow_bones_, shadow_bound_, shadow_skinned_, shadow_models_, shadow_posed_);
         }
-        figure(at, symbols_, bones_, skin_, skinned_, models_, stored_, posed_);
+        figure(at, symbols_, bones_, bound_, skinned_, models_, posed_);
     }
     add_hoses(items, c, guns, with);
     for (int k = 0; k < 4; ++k)

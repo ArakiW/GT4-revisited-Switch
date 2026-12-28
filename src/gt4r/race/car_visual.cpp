@@ -1583,12 +1583,13 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan stored, ByteSpan pat, con
         }
     // The shadows: model 1, the body's shape, which the race throws flat along the light, and
     // model 2, the shadow under the car (flat, at y = 0). Black shapes whose vertex alpha is
-    // their strength.
+    // their strength. Extract only the textures actually referenced by each shadow mesh so the
+    // car body's 20-40 unused textures are not duplicated into every shadow GpuModel.
     mdls::Converted shadows(body, body_scene(false, 1), &shared);
     for (u32 k = 0; k < 3 && body_models > k + 1; ++k) {
         gt3r::gtm1::Options o;
         o.node = int(k + 1);
-        shadow_src_[k] = shadows.build(o, name + "/shadow");
+        shadow_src_[k] = scene::extract(shadows.build(o, name + "/shadow"), [](const scene::Mesh&) { return true; });
         if (mod && mod->fit) gt3r::fit_body(shadow_src_[k], *mod->fit);
     }
     const gt3r::BodyFit* const point_fit = mod ? (mod->fit ? &*mod->fit : (mod->donor_fit ? &*mod->donor_fit : nullptr)) : nullptr;
@@ -1989,33 +1990,96 @@ void CarVisual::add_icon_shadow(std::vector<render::DrawItem>& items, const Mat4
 
 void CarVisual::set_shadow(const Shadow& s) {
     shadow_look_ = s;
-    shadow_depth_.reset();
-    if (s.on && s.depth_pass && !shadow_src_[0].meshes.empty()) {
-        scene::Model m = shadow_src_[0];
-        for (scene::Mesh& mesh : m.meshes)
-            for (scene::Primitive& p : mesh.primitives) {
-                p.flags |= scene::kDepthOnly | scene::kDoubleSided;
-                p.flags &= ~u32(scene::kNoDepthWrite | scene::kAlphaBlend | scene::kAdditive | scene::kEnvironmentMap | scene::kAlphaTest);
-            }
-        shadow_depth_ = std::make_unique<render::GpuModel>(*ctx_, m);
+    const bool depth_want = s.on && s.depth_pass && !shadow_src_[0].meshes.empty();
+    if (!shadow_built_ || depth_want != shadow_built_depth_) {
+        shadow_depth_.reset();
+        if (depth_want) {
+            scene::Model m = shadow_src_[0];
+            m.textures.clear(); // kDepthOnly with kAlphaTest cleared never samples textures
+            for (scene::Mesh& mesh : m.meshes)
+                for (scene::Primitive& p : mesh.primitives) {
+                    p.texture = -1;
+                    p.flags |= scene::kDepthOnly | scene::kDoubleSided;
+                    p.flags &= ~u32(scene::kNoDepthWrite | scene::kAlphaBlend | scene::kAdditive | scene::kEnvironmentMap | scene::kAlphaTest);
+                }
+            shadow_depth_ = std::make_unique<render::GpuModel>(*ctx_, m);
+        }
+        shadow_built_depth_ = depth_want;
     }
     const auto pack = [](const float* c) {
         return u32(std::clamp(c[0], 0.0f, 1.0f) * 255) | u32(std::clamp(c[1], 0.0f, 1.0f) * 255) << 8 | u32(std::clamp(c[2], 0.0f, 1.0f) * 255) << 16;
     };
     const u32 rgb = pack(s.rgb);
-    lamp_shadows_.clear();
-    lamp_shadow_of_ = {-1, -1, -1, -1};
-    std::vector<u32> lamp_colors;
-    for (size_t k = 0; k < 3; ++k) {
+    std::array<u32, 4> lamp_rgb{};
+    if (s.lamps)
+        for (size_t t = 0; t < s.lamp_rgb.size(); ++t) lamp_rgb[t] = pack(s.lamp_rgb[t].data());
+
+    // For factor <= 1, bake the shadow geometry once at factor = 1 and apply the alpha scale via
+    // DrawItem::alpha (shadow_alpha_[k]) so animated menu shadowOpacity / bottomShadow never rebuilds
+    // GPU models or re-uploads textures each frame. For factor > 1, bake the exact factor so
+    // vertex-alpha clamping at 255 is preserved identically.
+    for (size_t k = 0; k < 2; ++k) {
+        const bool have = s.on && !shadow_src_[k].meshes.empty();
+        const float factor = have ? std::max(s.alpha * (k == 0 ? s.light_factor : 1.0f), 0.0f) : 0.0f;
+        float want_baked = 0.0f;
+        if (have) {
+            if (factor <= 1.0f + 1e-4f) {
+                // Skip allocating shadow_[0] when thrown shadow is unused (k == 0 && factor == 0,
+                // e.g. non-stage menu car faces). Keep shadow_[1] baked at 1.0 even at factor == 0
+                // so fading shadowOpacity to 0 and back never destroys/rebuilds the GPU model.
+                want_baked = (k == 0 && factor <= 0.0f) ? 0.0f : 1.0f;
+                shadow_alpha_[k] = std::clamp(factor, 0.0f, 1.0f);
+            } else {
+                want_baked = factor;
+                shadow_alpha_[k] = 1.0f;
+            }
+        } else {
+            shadow_alpha_[k] = 0.0f;
+        }
+        const bool lamp_changed = k == 0 && (s.lamps != shadow_built_lamps_ || (s.lamps && lamp_rgb != shadow_built_lamp_rgb_));
+        const bool need_rebuild = !shadow_built_ || s.on != shadow_built_on_ || rgb != shadow_built_rgb_ ||
+                                  want_baked != shadow_built_factor_[k] || lamp_changed;
+        if (!need_rebuild) continue;
         shadow_[k].reset();
-        if (!s.on || shadow_src_[k].meshes.empty()) continue;
-        if (k == 2) {
-            // The headlamps' light on the road: its own colors, added, at the course's strength.
-            if (s.headlamps <= 0) continue;
-            scene::Model m = shadow_src_[k];
+        if (k == 0) {
+            lamp_shadows_.clear();
+            lamp_shadow_of_ = {-1, -1, -1, -1};
+        }
+        if (want_baked > 0.0f) {
+            const scene::Model m = shadow_model(shadow_src_[k], rgb, want_baked);
+            shadow_[k] = std::make_unique<render::GpuModel>(*ctx_, m);
+            // The lamps' thrown shapes in their records' colors: the same alphas, one model a color other than the course's.
+            if (k == 0 && s.lamps) {
+                std::vector<u32> lamp_colors;
+                for (size_t t = 0; t < lamp_rgb.size(); ++t) {
+                    const u32 c = lamp_rgb[t];
+                    if (c == rgb) continue;
+                    const auto have_c = std::find(lamp_colors.begin(), lamp_colors.end(), c);
+                    if (have_c != lamp_colors.end()) {
+                        lamp_shadow_of_[t] = int(have_c - lamp_colors.begin());
+                        continue;
+                    }
+                    scene::Model lm = m;
+                    for (scene::Mesh& mesh : lm.meshes)
+                        for (scene::Vertex& v : mesh.vertices) v.color = c | (v.color & 0xFF000000u);
+                    lamp_shadow_of_[t] = int(lamp_shadows_.size());
+                    lamp_colors.push_back(c);
+                    lamp_shadows_.push_back(std::make_unique<render::GpuModel>(*ctx_, lm));
+                }
+            }
+        }
+        shadow_built_factor_[k] = want_baked;
+    }
+
+    // k == 2: the headlamps' light on the road: its own colors, added, at the course's strength.
+    const float want_headlamps = (s.on && !shadow_src_[2].meshes.empty() && s.headlamps > 0.0f) ? s.headlamps : 0.0f;
+    if (!shadow_built_ || want_headlamps != shadow_built_headlamps_) {
+        shadow_[2].reset();
+        if (want_headlamps > 0.0f) {
+            scene::Model m = shadow_src_[2];
             for (scene::Mesh& mesh : m.meshes) {
                 for (scene::Vertex& v : mesh.vertices) {
-                    const u32 a = u32(std::clamp(float(v.color >> 24) * s.headlamps, 0.0f, 255.0f));
+                    const u32 a = u32(std::clamp(float(v.color >> 24) * want_headlamps, 0.0f, 255.0f));
                     v.color = (v.color & 0x00FFFFFFu) | a << 24;
                 }
                 for (scene::Primitive& p : mesh.primitives) {
@@ -2023,31 +2087,16 @@ void CarVisual::set_shadow(const Shadow& s) {
                     p.flags &= ~u32(scene::kAlphaBlend | scene::kEnvironmentMap | scene::kAlphaTest);
                 }
             }
-            shadow_[k] = std::make_unique<render::GpuModel>(*ctx_, m);
-            continue;
+            shadow_[2] = std::make_unique<render::GpuModel>(*ctx_, m);
         }
-        // The shape's own alpha is the shadow's strength; its color is the course's.
-        const float factor = s.alpha * (k == 0 ? s.light_factor : 1.0f);
-        const scene::Model m = shadow_model(shadow_src_[k], rgb, factor);
-        shadow_[k] = std::make_unique<render::GpuModel>(*ctx_, m);
-        // The lamps' thrown shapes in their records' colors: the same alphas, one model a color other than the course's.
-        if (k != 0 || !s.lamps) continue;
-        for (size_t t = 0; t < s.lamp_rgb.size(); ++t) {
-            const u32 c = pack(s.lamp_rgb[t].data());
-            if (c == rgb) continue;
-            const auto have = std::find(lamp_colors.begin(), lamp_colors.end(), c);
-            if (have != lamp_colors.end()) {
-                lamp_shadow_of_[t] = int(have - lamp_colors.begin());
-                continue;
-            }
-            scene::Model lm = m;
-            for (scene::Mesh& mesh : lm.meshes)
-                for (scene::Vertex& v : mesh.vertices) v.color = c | (v.color & 0xFF000000u);
-            lamp_shadow_of_[t] = int(lamp_shadows_.size());
-            lamp_colors.push_back(c);
-            lamp_shadows_.push_back(std::make_unique<render::GpuModel>(*ctx_, lm));
-        }
+        shadow_built_headlamps_ = want_headlamps;
     }
+
+    shadow_built_ = true;
+    shadow_built_on_ = s.on;
+    shadow_built_rgb_ = rgb;
+    shadow_built_lamps_ = s.lamps;
+    shadow_built_lamp_rgb_ = lamp_rgb;
 }
 
 Mat4 CarVisual::body_matrix(const CarState& s) const { return race::body_matrix(s, spec_); }
@@ -2457,13 +2506,15 @@ void CarVisual::add_shadow_items(std::vector<render::DrawItem>& items, const Car
         const float q = gt3_file_ ? 0.0f : (spec_.ride_height[0] + spec_.ride_height[1]) * 0.5f;
         auto cast = [&](const render::Vec3& light_shear, float alpha, const render::GpuModel* model, float radius) {
             if (alpha < 0.01f) return;
+            const float eff = std::min(alpha, 1.0f) * shadow_alpha_[0];
+            if (eff <= 0.0f) return;
             const render::Vec3 shear = view ? spread_shear(light_shear, radius, view->spread_u, view->spread_v) : light_shear;
             const float sx = render::dot(shear, side), sz = render::dot(shear, back);
             Mat4 flat;
             const float drop = shadow_look_.height_drop;
             flat.m = {1, 0, 0, 0, sx, -drop, sz, 0, 0, 0, 1, 0, sx * q, -drop * q, sz * q, 1};
             render::DrawItem it{model, ground * flat, 0};
-            it.alpha = std::min(alpha, 1.0f);
+            it.alpha = eff;
             items.push_back(it);
         };
         if (light && light->lamps) {
@@ -2497,11 +2548,11 @@ void CarVisual::add_shadow_items(std::vector<render::DrawItem>& items, const Car
             for (const CarLight::Cast& k : light->casts) cast_lamp(k);
         } else cast(shadow_look_.shear, light ? light->shadow : 1.0f, shadow_[0].get(), kSunRadius);
     }
-    if (shadow_[1]) {
+    if (shadow_[1] && shadow_alpha_[1] > 0.0f) {
         render::DrawItem it{shadow_[1].get(), ground, 0};
         // Where the shadow maps stand in for the thrown shape, the shadow under the car is drawn at 0.85: dark enough
         // that the car still sits on the road.
-        if (skip_cast_shadow) it.alpha = 0.85f;
+        it.alpha = (skip_cast_shadow ? 0.85f : 1.0f) * shadow_alpha_[1];
         items.push_back(it);
     }
     if (shadow_[2] && !skip_headlamp_pool) items.push_back({shadow_[2].get(), ground, 0});

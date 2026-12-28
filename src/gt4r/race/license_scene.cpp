@@ -75,7 +75,12 @@ void LicenseScene::build_set(ByteSpan set, Set& out, const char* name) {
         bool any = false;
         for (const scene::Mesh& mesh : m.meshes) any |= !mesh.indices.empty();
         if (!any) continue;
-        if (int(i) == out.skinned) out.stored = m;
+        if (int(i) == out.skinned && !out.skin.empty()) {
+            out.bound = mdls::BoundSkin(m.meshes, out.skin);
+            m.meshes.clear();
+        } else if (int(i) == out.skinned) {
+            out.stored = m;
+        }
         out.models[i] = std::make_unique<render::GpuModel>(*ctx_, m);
     }
 }
@@ -230,11 +235,40 @@ void LicenseScene::add_items(std::vector<render::DrawItem>& items) {
                 if (it == nodes.end() || s.value >= set.models.size() || !set.models[s.value]) continue;
                 items.push_back({set.models[s.value].get(), to * it->second, 0});
             }
-            if (set.skinned < 0 || size_t(set.skinned) >= set.models.size() || !set.models[size_t(set.skinned)]) return;
-            mdls::pose(set.stored.meshes, set.skin, menu::palette(set.bones, nodes), meshes);
-            std::unique_ptr<render::GpuModel>& g = set.posed[size_t(k)];
-            if (!g) g = std::make_unique<render::GpuModel>(*ctx_, *set.models[size_t(set.skinned)]);
-            if (g->update_geometry(meshes)) items.push_back({g.get(), to, 0});
+            if (set.skinned < 0 || size_t(set.skinned) >= set.models.size() || !set.models[size_t(set.skinned)] || set.bound.empty()) return;
+            const mdls::Palette pal = menu::palette(set.bones, nodes);
+            PosedCopy& pc = set.posed[size_t(k)];
+            auto same_palette = [](const mdls::Palette& a, const mdls::Palette& b) {
+                if (a.size() != b.size()) return false;
+                for (size_t i = 0; i < a.size(); ++i)
+                    for (int m = 0; m < 16; ++m)
+                        if (std::fabs(a[i].m[m] - b[i].m[m]) > 1e-5f) return false;
+                return true;
+            };
+            if (!pc.gpu || !same_palette(pal, pc.palette)) {
+                bool ok = false;
+                if (!pc.gpu) {
+                    pc.gpu = std::make_unique<render::GpuModel>(*ctx_, *set.models[size_t(set.skinned)]);
+                    set.bound.pose(pal, meshes);
+                    ok = pc.gpu->update_geometry(meshes);
+                } else {
+                    if (!pc.gpu->uses_tex_array()) {
+                        set.bound.pose_flat(pal, pc.verts, &pc.bounds);
+                        if (pc.verts.size() == pc.gpu->vertex_count() && pc.gpu->update_vertices(pc.verts)) {
+                            for (u32 mi = 0; mi < u32(pc.bounds.size()); ++mi)
+                                pc.gpu->set_mesh_bounds(mi, pc.bounds[mi].center, pc.bounds[mi].radius, true);
+                            ok = true;
+                        }
+                    }
+                    if (!ok) {
+                        set.bound.pose(pal, meshes);
+                        ok = pc.gpu->update_geometry(meshes);
+                    }
+                }
+                if (ok) pc.palette = pal;
+                else pc.gpu.reset(), pc.palette.clear();
+            }
+            if (pc.gpu) items.push_back({pc.gpu.get(), to, 0});
         };
         if (shadows_ && shadow_.skinned >= 0) {
             // The shadow's figure thrown along the light, at most 1.5 m a metre, onto the road's plane under the man (0x408490,

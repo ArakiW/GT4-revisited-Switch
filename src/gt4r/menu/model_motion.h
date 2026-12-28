@@ -33,6 +33,7 @@ struct SkeletonMotion {
             float c1 = 0, c2 = 0, end_time = 0, end_value = 0;
         };
         std::vector<Piece> pieces;
+        bool monotonic = true; // pieces sorted in non-decreasing end_time (O(log N) lookup)
         float at(float t) const; // a cubic Bezier in value between each two keys
     };
     // Something a clip says at a time (the pit crew's sounds): a name's times and values.
