@@ -68,9 +68,10 @@ bool set_why(std::string* why, std::string text) {
 
 std::string time_stamp() {
     const std::time_t t = std::time(nullptr);
-    const std::tm tm = *std::localtime(&t);
+    const std::tm* p = std::localtime(&t);
+    if (!p) return "0000-00-00 00.00.00";
     char b[40];
-    std::snprintf(b, sizeof b, "%04d-%02d-%02d %02d.%02d.%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    std::snprintf(b, sizeof b, "%04d-%02d-%02d %02d.%02d.%02d", p->tm_year + 1900, p->tm_mon + 1, p->tm_mday, p->tm_hour, p->tm_min, p->tm_sec);
     return b;
 }
 

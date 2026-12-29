@@ -210,7 +210,8 @@ public:
         else render_pages(ui);
         if (picker_.active) {
             picker_.render(ui, hits_);
-            if (const std::string& label = picker_.items[size_t(picker_.sel)].picture; !label.empty()) pictures_.draw(app_, label, picker_.picture.x, picker_.picture.y);
+            if (picker_.sel >= 0 && size_t(picker_.sel) < picker_.items.size())
+                if (const std::string& label = picker_.items[size_t(picker_.sel)].picture; !label.empty()) pictures_.draw(app_, label, picker_.picture.x, picker_.picture.y);
         }
         if (pad_.active) pad_.render(ui, hits_);
         if (text_.active) text_.render(ui, hits_);
@@ -303,10 +304,11 @@ private:
                 if (g.current) l.label += tr("   (current)", "   (当前)", "   (目前)", "   (現在)");
                 if (g.readable && !prologue_) l.value = credits(g.money) + ", " + times(g.cars, "car", "cars", "辆车", "輛車", "台");
                 if (g.when) {
-                    const std::tm tm = *std::localtime(&g.when);
-                    char b[40];
-                    std::snprintf(b, sizeof b, "%s%04d-%02d-%02d %02d:%02d", l.value.empty() ? "" : ", ", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
-                    l.value += b;
+                    if (const std::tm* p = std::localtime(&g.when)) {
+                        char b[40];
+                        std::snprintf(b, sizeof b, "%s%04d-%02d-%02d %02d:%02d", l.value.empty() ? "" : ", ", p->tm_year + 1900, p->tm_mon + 1, p->tm_mday, p->tm_hour, p->tm_min);
+                        l.value += b;
+                    }
                 }
                 list_.push_back(std::move(l));
             }
@@ -532,7 +534,9 @@ private:
             if (r.swatch) field.swatch = {r.rgb[0], r.rgb[1], r.rgb[2]};
             if (r.activate) {
                 field.press = [this, f = r.activate] { f(); touch(); };
-                field.press_hint = r.kind == Row::Kind::Number ? std::string(tr("Enter", "输入数值", "輸入數值", "数値入力")) : r.cross_hint;
+                field.press_hint = r.kind == Row::Kind::Number
+                    ? tr("Enter", "输入数值", "輸入數值", "数値入力")
+                    : (r.cross_hint ? r.cross_hint : tr("open", "打开", "開啟", "開く"));
             }
             if (r.change) field.change = [this, f = r.change](int d) { f(d); touch(); };
             if (r.choose) {
@@ -594,7 +598,7 @@ private:
         UiRect back;
         const std::string identity = prologue_ ? title_ :
             state().username + "    " + credits(state().money) + tr("    Day ", "    第 ", "    第 ", "    ") + with_commas(editor_->days() + 1) +
-            tr("", " 天", " 天", "日目") + "    " + times(state().garage_count(), "car", "cars");
+            tr("", " 天", " 天", "日目") + "    " + times(state().garage_count(), "car", "cars", "辆车", "輛車", "台");
         const std::string heading = stack_.size() > 1 ? p.title : std::string(tr("Save editor", "存档编辑器", "存檔編輯器", "セーブエディター"));
         const Row* current = fields_.selected >= 0 && fields_.selected < int(rows_.size()) ? &rows_[size_t(fields_.selected)] : nullptr;
         const std::string& car = current && !current->car.empty() ? current->car : p.car;

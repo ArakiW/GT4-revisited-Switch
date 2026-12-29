@@ -43,7 +43,22 @@
      all 3 discs); switch back anytime under Settings -> Display -> Menu aspect.
 
 ----------------------------------------------------------------
-[Highlights in v0.4.1-switch-r1 (Latest)]
+[Highlights in v0.4.1-switch-r3 (Latest)]
+  - v0.4.1-r3 Hotfix — Fixed immediate crash when opening the built-in Save Editor on retail GT4 / all ISOs:
+    * Root cause fixed: guarded nullable `Row::cross_hint` before `std::string`
+      construction in `screen_save_editor.cpp` (regression from v0.4.1-r1 4-language
+      landscape UI pass that threw uncaught `std::logic_error` as soon as any save
+      was opened), plus null-safe `std::localtime` checks, picker bounds guard,
+      and 4-language garage count text. Verified full edit + add car + backup save
+      on Switch ARM64 & PC with zero crashes.
+  - v0.4.1-r2 Hotfix — Fixed severe GT Auto (Oil Change / Car Wash / Entrance) stutter:
+    * Root cause fixed: pruned 20-40 unused car-body textures carried inside car
+      shadow models and cached shadow GPU models with runtime DrawItem::alpha
+      scaling so animated shadowOpacity / bottomShadow channels trigger zero GPU
+      rebuilds or GL_TEXTURE_2D_ARRAY re-uploads (85.97 ms -> 5-10 ms, locked 60 FPS!).
+    * Skinned character & motion curve optimization across GT Auto mechanics,
+      pit crew (6 mechanics), license staff, and race drivers via in-place
+      BoundSkin::pose_flat vertex buffer updates and O(log N) Mot1 binary search.
   - NEW — Native Nintendo Switch Online Battle & LAN Cross-Play:
     * Implemented libnx socketInitializeDefault() / nifm IPv4 & subnet directed
       broadcast support for Switch <-> Switch / PC / Android 6-car cross-play!
