@@ -115,6 +115,7 @@ public:
             case 7: app.push(make_game_screen(app)); break;
             case 32: app.push(make_suspended_screen(app)); break;
             case 26: app.push(make_quick_race_screen(app)); break;
+            case 34: app.push(make_split_setup_screen(app)); break;
             case 30: app.push(make_event_creator_screen(app)); break;
             case 28: app.push(make_online_game_screen(app)); break;
             case 8: app.push(make_controls_screen(app)); break;
@@ -188,6 +189,7 @@ private:
                         MenuIcon::Resume, 0, race::suspend::run_title(runs.front()));
             }
             add(26, tr("Quick race", "快速比赛", "快速比賽", "クイックレース"), MenuIcon::Flag);
+            add(34, tr("2P Split-screen", "双人同屏对战", "雙人同屏對戰", "2P画面分割対戦"), MenuIcon::Car);
             if (net::online_disc(d)) add(28, tr("Online battle", "联机对战", "連線對戰", "オンライン対戦"), MenuIcon::Network);
             if (!prologue) add(30, tr("Event creator", "赛事编辑器", "賽事編輯器", "イベント作成"), MenuIcon::Edit);
             add(27, tr("Car database", "车辆图鉴", "車輛圖鑑", "車種データベース"), MenuIcon::Car);

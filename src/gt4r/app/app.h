@@ -114,6 +114,8 @@ public:
     virtual bool back_is_start() const { return false; }
     // Dynamic resolution keeps its scale while this screen is on top (the menus).
     virtual bool holds_dynamic_resolution() const { return false; }
+    // Split-screen 60 FPS performance mode active on this screen (allows Switch dynamic resolution to step lower for 2 viewports).
+    virtual bool split_performance_active() const { return false; }
 };
 
 class App {
@@ -188,6 +190,9 @@ public:
     void device_test_race(const gt3r::render::device_test::RaceTime& t) { device_race_ = t; }
     // The scale dynamic resolution has settled on now, null while it is off.
     const gt3r::render::DynamicScale* dynamic_scale() const { return dynamic_on_ ? &dynamic_ : nullptr; }
+    // Whether the active top screen is running in 2P split-screen 60 FPS performance mode.
+    bool split_performance_active() const { return split_perf_active_; }
+    void set_split_performance_active(bool on);
     // Automatic car detail: how much the race view's picture may have.
     gt3r::render::DetailBudget& detail_budget() { return detail_; }
 
@@ -457,6 +462,7 @@ private:
     PerformanceHint performance_hint_;
     gt3r::render::DynamicScale dynamic_;
     bool dynamic_on_ = false;
+    bool split_perf_active_ = false;
     gt3r::platform::ThermalMonitor thermal_monitor_;
     gt3r::render::ThermalGovernor thermal_;
     bool thermal_on_ = false;
@@ -600,6 +606,8 @@ std::unique_ptr<Screen> make_quick_race_screen(App& app);
 // The Event creator (screen_event_creator.cpp): the player's own Gran Turismo mode events. Throws FormatError without the
 // disc's database, and on Prologue.
 std::unique_ptr<Screen> make_event_creator_screen(App& app);
+// Local 2-player split-screen setup (screen_split_setup.cpp): works across all discs (GT4, Spec II, Prologue & Mods).
+std::unique_ptr<Screen> make_split_setup_screen(App& app);
 // --sweep: the races of a list run one after another in this window, a picture of each
 // (screen_sweep.cpp).
 std::unique_ptr<Screen> make_sweep_screen(const std::string& list, const std::string& out);

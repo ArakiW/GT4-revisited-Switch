@@ -297,6 +297,7 @@ TEST(settings_video_round_trip) {
     v.draw_distance = DrawDistance::Unlimited;
     v.msaa = 8, v.anisotropy = 16, v.render_scale = 1.25f, v.gamma = 1.15f, v.aspect = gt3r::platform::Aspect::Classic, v.gpu = Gpu::Gles;
     v.split_side_by_side = true;
+    v.split_performance = !v.split_performance;
     v.thermal = false;
     v.smoke_picture = SmokePicture::Smaller;
     v.car_reflections = CarReflections::PerTriangle;
@@ -308,7 +309,7 @@ TEST(settings_video_round_trip) {
     // The log's words for it: config.ini's.
     CHECK_EQ(describe(v), std::string("fullscreen on, vsync off, frame_rate_target 60, thermal off, msaa 8, anisotropy 16, texture_compression on, render_scale 1.25, smoke_picture smaller, car_reflection_method triangle, scenery_sort off, menu_car_stage full, weather_effects auto, dynamic_resolution on, "
                                       "menu_models console, texture_packs off, car_detail high, generate_mod_lods on, draw_distance unlimited, showroom_wheels " + std::string(v.showroom_wheels ? "on" : "off") +
-                                      ", aspect 4:3, menu_aspect wide, stretch_images_to_16_9 off, split_screen side_by_side, gamma 1.15, gpu gles, splash on"));
+                                      ", aspect 4:3, menu_aspect wide, stretch_images_to_16_9 off, split_screen side_by_side, split_performance " + std::string(v.split_performance ? "on" : "off") + ", gamma 1.15, gpu gles, splash on"));
     // Back to the defaults: the same again (gamma's line goes).
     Video{}.save(ini);
     CHECK(Video::load(ini) == Video{});

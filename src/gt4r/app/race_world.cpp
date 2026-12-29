@@ -2513,6 +2513,7 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
     Impl& m = *impl_;
     Scene s;
     const bool split = half >= 0, first_view = half <= 0;
+    const bool split_perf = split && setup_.split_performance;
     s.split = split, s.hidden = hidden;
     Impl::ViewState& v = m.views[first_view ? 0 : 1];
     const bool photo = lens_ && lens_->photo_lists;
@@ -2526,7 +2527,7 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
     s.focus_car_dist = render::length(s.focus_car_pos - pose.eye);
     const gt3r::race::SunParams& env = course_->env();
     const float course_far = unlimited ? std::max(course_->far_clip(), 15000.0f) : course_->far_clip();
-    const float far = course_far * (split ? 0.5f : 1.0f);
+    const float far = split_perf ? std::min(course_far * 0.5f, 380.0f) : course_far * (split ? 0.5f : 1.0f);
     s.far = far;
 
     const bool prof = gt4r_profile_enabled();
@@ -2557,7 +2558,7 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
     m.items.clear();
     // The view's axes in course space (the rows of the view matrix's turn).
     const RVec cam_right{pose.view.at(0, 0), pose.view.at(0, 1), pose.view.at(0, 2)}, cam_up{pose.view.at(1, 0), pose.view.at(1, 1), pose.view.at(1, 2)};
-    course_->add_items(m.items, pose.eye, lists, &v.fade, unlimited ? solid : nullptr, unlimited ? 15000.0f : 400.0f);
+    course_->add_items(m.items, pose.eye, lists, &v.fade, unlimited ? solid : nullptr, unlimited ? 15000.0f : (split_perf ? 220.0f : 400.0f));
     if (m.sun_disc.active()) {
         // The sun's disc right after the sky (the first item), before the backdrop. GT4 draws it as the shared engine's routine does
         // (fn_00398650 -> 0x4986D8: the sun's RGB x gain / 2, added at As / 128) into the frame that is then multiplied by the
@@ -2569,15 +2570,15 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
         for (render::DrawItem& it : disc) it.background = false, it.in_order = true, it.no_fog = true;
         m.items.insert(m.items.begin() + 1, disc.begin(), disc.end());
     }
-    if (m.billboards.count() && (course_->env().view_flags[split ? 1 : 0] & 1)) {
+    if (!split_perf && m.billboards.count() && (course_->env().view_flags[split ? 1 : 0] & 1)) {
         m.billboards.add_items(m.items, cam_right, solid);
         for (const gt3r::race::SceneryFade::Group& g : v.fade.faded())
             if (!g.nodes.empty()) m.billboards.add_items(m.items, cam_right, &g.nodes, g.weight, g.leaving);
     }
     // The road's reflection goes here, after the scenery and before the cars (draw_view: each view its own).
-    // (A split screen's halves have none but where the course asks for it: Env0 +0x10 bit 24.)
+    // (A split screen's halves have none but where the course asks for it: Env0 +0x10 bit 24; skipped in split_perf for 60 FPS.)
     const ByteSpan env0 = course_->section(course::kSlotEnv);
-    s.wet = app_.video().wet_road && m.wet.active() && (!split || (env0.size() >= 0x14 && (rd32(env0, 0x10) & 0x1000000)));
+    s.wet = !split_perf && app_.video().wet_road && m.wet.active() && (!split || (env0.size() >= 0x14 && (rd32(env0, 0x10) & 0x1000000)));
     s.wet_at = m.items.size();
     // (Everything so far gets the frame's second multiply, Env0 +0x3C; the road's reflection too, below; not the cars.)
     race::scenery_multiply(m.items, 0, s.wet_at, course_->scenery_fix());
@@ -2590,7 +2591,7 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
     const Uint64 t_cars0 = prof ? SDL_GetTicksNS() : 0;
     const size_t n = cars_hidden_ ? 0 : std::min(cars.size(), car_visuals_.size());
     bool skip_headlamp_pool = false;
-    bool skip_cast_shadow = false;
+    bool skip_cast_shadow = split_perf;
     bool cinema_aux_active = false;
     // A night course: more than 20 lamps, or the night flag with the sun off or the light dim. A course with the night
     // flag that is lit by day (the cars' headlamps on, no lamps) is not one.
@@ -2614,6 +2615,7 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
             cinema_aux_active = full || vol;
         }
     }
+    if (split_perf) skip_cast_shadow = true;
     m.lights.resize(n);
     const size_t shadow_first = m.items.size();
     for (size_t i = 0; i < n; ++i) {
@@ -2658,6 +2660,7 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
     lod_view.forward = RVec{-pose.view.at(2, 0), -pose.view.at(2, 1), -pose.view.at(2, 2)};
     lod_view.k = (224.0f / 0.75f) * (10.0f / 7.0f) / std::max(std::tan(pose.fov * 0.5f), 1e-3f);
     if (split) lod_view.k *= lines / float(Ui::kHeight); // (its lines of the picture)
+    if (split_perf) lod_view.k *= 0.65f; // (step down rival car LODs earlier in 2P split-screen for 60 FPS)
     // Prologue's factor (0x4122C8) is one unit's width on a picture 640 across: 320 / tan(A / 2), 0.75 of the above.
     if (app_.db()->prologue()) lod_view.across = 0.75f;
     // The limit is the course's, half of it for the car the camera follows (0x340950; Prologue's 0x37F730).
@@ -2811,12 +2814,17 @@ RaceWorld::Scene RaceWorld::collect(std::span<const race::CarState> cars, const 
     // 32 bits a pixel (its frame's format 0, PSMCT32), not GT3's 16: no 5-bit steps.
     if (lens_ && lens_->keep_env && v.env_ready) {
         o.env_cube = v.view->env_cube(), o.env_gt3_lookup = true;
+    } else if (split_perf && !first_view && m.views[0].view && m.views[0].view->env_cube()) {
+        // Split-screen 60 FPS boost: share view 0's environment cubemap with view 1 (zero duplicate offscreen env pass).
+        o.env_cube = m.views[0].view->env_cube(), o.env_gt3_lookup = true;
     } else {
         m.env_items.clear();
         const RVec at{me.position.x, me.position.y + 0.8f, me.position.z};
         const render::Mat4 sky_rot = render::rotate_x(env.sky_pitch * kPi / 180) * render::rotate_y(env.sky_yaw * kPi / 180);
         const auto& vs = app_.video();
-        if (vs.car_env_map && course_->add_env_items(m.env_items, at, sky_rot, &v.env_fade, photo ? gt3r::race::SceneryFade::kSeconds : setup_.rate.length())) {
+        if (split_perf && v.env_ready && (v.frame & 3) != 0 && v.view->env_cube()) {
+            o.env_cube = v.view->env_cube(), o.env_gt3_lookup = true;
+        } else if (vs.car_env_map && course_->add_env_items(m.env_items, at, sky_rot, &v.env_fade, photo ? gt3r::race::SceneryFade::kSeconds : setup_.rate.length())) {
             if (focus < m.lights.size()) course_->add_env_highlights(m.env_items, at, m.lights[focus]);
             race::light_at_picture_scale(m.env_items, 0, scale);
             render::DrawOptions eo = draw_options(*course_, far, !app_.db()->prologue());
@@ -3086,7 +3094,8 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
     // Each view's own history: its grid shifted each frame, each light's occlusion the mean over the cycle.
     gt3r::race::OcclusionHistory& hist = m.occlusion[&view3d];
     hist.begin(pose.eye, pose.view);
-    {
+    const bool split_perf = split && setup_.split_performance;
+    if (!split_perf) {
         // Reject sun behind camera or outside view rect before running 16-32 BVH occlusion rays.
         const gt3r::race::SunParams& sp = m.sun.params();
         bool sun_on_screen = false;
@@ -3103,8 +3112,8 @@ void RaceWorld::draw_view(Ui& ui, render::View3D& view3d, const SDL_FRect& rect,
             }
         }
         if (sun_on_screen) m.sun.add(m.overlay, rect, pose.view, frustum, sp.visibility(pose.eye, pose.fovy(), hits, &hist));
+        m.lamps.add(m.overlay, rect, pose.view, pose.eye, frustum, blocked, &proj, &hist, hdr_forward);
     }
-    m.lamps.add(m.overlay, rect, pose.view, pose.eye, frustum, blocked, &proj, &hist, hdr_forward);
     if (!hdr_forward) {
         if (gt3r::race::CarLampGlows& glows = m.car_lamps.active() ? m.car_lamps : m.car_lamps_lit; glows.active()) {
             // The cars' lamps (RaceCarModel::vf36: none at lamp level 0): at night every car's, by day the lit cars' (the pace

@@ -130,6 +130,7 @@ Video Video::load(const gt3r::IniDocument& c) {
         v.menu_aspect = (t == "classic" || t == "4:3") ? MenuAspect::Classic : MenuAspect::Wide;
     }
     v.split_side_by_side = gt3r::to_lower(gt3r::trim(c.get(kSection, "split_screen").value_or("stacked"))) == "side_by_side";
+    v.split_performance = flag(c, "split_performance", v.split_performance);
     const std::string gpu = gt3r::to_lower(c.get(kSection, "gpu").value_or("auto"));
     v.gpu = gpu == "gles" ? Gpu::Gles : gpu == "gles_driver" ? Gpu::GlesDriver : gpu == "off" || gpu == "0" ? Gpu::Off : Gpu::Automatic;
     return v;
@@ -178,6 +179,7 @@ void Video::save(gt3r::IniDocument& c) const {
     if (aspect != was.aspect) c.set(kSection, "aspect", gt3r::platform::aspect_value(aspect));
     if (menu_aspect != was.menu_aspect) c.set(kSection, "menu_aspect", word(menu_aspect));
     if (split_side_by_side != was.split_side_by_side) c.set(kSection, "split_screen", split_side_by_side ? "side_by_side" : "stacked");
+    on_off("split_performance", split_performance, was.split_performance);
     if (gpu != was.gpu) c.set(kSection, "gpu", gpu_value(gpu));
 }
 
@@ -187,11 +189,11 @@ std::string describe(const Video& v) {
     char b[896];
     std::snprintf(b, sizeof b,
                   "fullscreen %s, vsync %s, frame_rate_target %s, thermal %s, msaa %d, anisotropy %d, texture_compression %s, render_scale %s, smoke_picture %s, car_reflection_method %s, scenery_sort %s, menu_car_stage %s, weather_effects %s, dynamic_resolution %s, menu_models %s, "
-                  "texture_packs %s, car_detail %s, generate_mod_lods %s, draw_distance %s, showroom_wheels %s, aspect %s, menu_aspect %s, stretch_images_to_16_9 %s, split_screen %s, gamma %s, gpu %s, splash %s",
+                  "texture_packs %s, car_detail %s, generate_mod_lods %s, draw_distance %s, showroom_wheels %s, aspect %s, menu_aspect %s, stretch_images_to_16_9 %s, split_screen %s, split_performance %s, gamma %s, gpu %s, splash %s",
                   on(v.fullscreen), on(v.vsync), gt3r::render::frame_rate_word(v.frame_rate_target), v.thermal ? "auto" : "off", v.msaa.value_or(gt3r::platform::default_msaa(gt3r::platform::is_mobile())), v.anisotropy, on(v.texture_compression), v.render_scale ? two_digits(*v.render_scale).c_str() : "auto", word(v.smoke_picture), word(v.car_reflections), gt3r::render::scenery_sort_word(v.scenery_sort), word(v.menu_car_stage),
                   gt3r::render::weather_effects_word(v.weather_effects),
                   on(v.dynamic_resolution), v.sharp_menu_models ? "screen" : "console", on(v.texture_packs), word(v.car_detail.value_or(CarDetail::Original)), on(v.generate_mod_lods), word(v.draw_distance), on(v.showroom_wheels),
-                  gt3r::platform::aspect_value(v.aspect), word(v.menu_aspect), stretch, v.split_side_by_side ? "side_by_side" : "stacked", two_digits(v.gamma).c_str(), gpu_value(v.gpu), on(v.splash));
+                  gt3r::platform::aspect_value(v.aspect), word(v.menu_aspect), stretch, v.split_side_by_side ? "side_by_side" : "stacked", on(v.split_performance), two_digits(v.gamma).c_str(), gpu_value(v.gpu), on(v.splash));
     return b;
 }
 

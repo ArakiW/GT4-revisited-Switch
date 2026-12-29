@@ -108,4 +108,16 @@ void apply_platform_defaults(gt3r::IniDocument& ini);
 // The controllers that are there, and what their buttons mean on this console (the game's log).
 void log_controllers();
 
+// Live Switch controller status for a player slot (0 = 1P, 1 = 2P). On non-Switch builds reports SDL device state.
+struct SwitchPadStatus {
+    bool connected = false;
+    bool single_joycon = false;
+    bool handheld = false;
+    std::string kind; // "handheld", "pro", "joy_dual", "joy_left", "joy_right", "gc", "other", or ""
+};
+SwitchPadStatus switch_pad_status(int player);
+// Opens Nintendo Switch's native Controller Pairing Applet for 2 players (supports 2x Pro/PS5/Dual Joy-Con or 2x Single Joy-Con).
+// Returns true if the applet ran on Switch (false on other platforms).
+bool switch_open_2p_controller_applet(const char* p1_label = nullptr, const char* p2_label = nullptr);
+
 } // namespace gt4r::input

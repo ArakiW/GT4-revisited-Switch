@@ -238,6 +238,12 @@ void App::set_unpaced(bool on) {
     }
 }
 
+void App::set_split_performance_active(bool on) {
+    if (split_perf_active_ == on) return;
+    split_perf_active_ = on;
+    reset_dynamic_scale();
+}
+
 // The 3D views' size: the setting's, or the dynamic one under it. Pictures (--shot) keep the setting's.
 void App::reset_dynamic_scale() {
     dynamic_on_ = false;
@@ -249,15 +255,27 @@ void App::reset_dynamic_scale() {
     SDL_GetWindowSizeInPixels(window_, &pw, &ph);
     // With 3D resolution on Automatic, how low dynamic resolution may go: lower on a device whose test missed 60 frames a second
     // with every setting lowered (app/device_test.cpp).
+#ifdef __SWITCH__
+    const bool split_perf = split_performance_active();
+    const bool docked = ph >= 1000;
+    const float lowest = split_perf ? 0.55f : 0.75f;
+    const float auto_start = split_perf ? (docked ? 0.85f : 0.70f) : gt3r::platform::auto_render_scale(pw, ph, gt3r::platform::is_mobile());
+    const float scale = video_.render_scale ? *video_.render_scale : auto_start;
+#else
     const float lowest = !video_.render_scale && gt3r::render::device_test::result_low_floor(device_result_, device_text_) ? gt3r::platform::kMinRenderScale
                                                                                                                            : gt3r::render::DynamicScale::kMin;
     const float scale = video_.render_scale ? *video_.render_scale : gt3r::platform::auto_render_scale(pw, ph, gt3r::platform::is_mobile());
+#endif
     gpu_->set_render_scale(scale);
     gpu_->set_render_ceiling(0);
     // (A scripted run keeps the setting's size for its pictures; GT4R_DYNAMIC=1 lets one use dynamic resolution, to measure it.)
     if (!video_.dynamic_resolution || (scripted_ && !SDL_getenv("GT4R_DYNAMIC"))) return;
     dynamic_on_ = true;
+#ifdef __SWITCH__
+    const float top = video_.render_scale ? scale : (split_perf ? (docked ? 1.0f : 0.85f) : std::max(scale, gt3r::platform::dynamic_ceiling(pw, ph)));
+#else
     const float top = video_.render_scale ? scale : std::max(scale, gt3r::platform::dynamic_ceiling(pw, ph));
+#endif
     const float hz = float(refresh_rate());
     dynamic_.reset(top, hz, scale, lowest);
     if (rates_.draw > 0) dynamic_.set_refresh(hz, float(rates_.draw));

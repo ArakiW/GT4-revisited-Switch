@@ -29,7 +29,22 @@ std::shared_ptr<audio::RacePlaylist> new_game_playlist(App& app);
 // A new game's list from where the last race left it ([music] list_position).
 void resume_playlist(App& app, menu::GameState::PlayList& list);
 
-// The two-player battle (screen_split.cpp): from the menus, or scripted (GT4R_RACE with players=2).
+// Local 2-player split-screen configuration (launched from screen_split_setup.cpp across all discs & mods).
+struct SplitRaceConfig {
+    std::string course;
+    int laps = 3;
+    int ai_level = 0; // -10 .. +10
+    bool side_by_side = false;
+    bool split_performance = false;
+    std::array<std::string, 2> cars;
+    std::array<u32, 2> paints{};
+    std::array<bool, 2> manual{};
+    std::array<bool, 2> auto_drive{};
+    std::vector<std::pair<std::string, u32>> ai_cars; // optional 0..4 AI opponents (label, paint)
+};
+
+// The two-player battle (screen_split.cpp): from the menus, custom setup, or scripted (GT4R_RACE with players=2).
 std::unique_ptr<Screen> make_split_screen(App& app, const RaceStart* chosen);
+std::unique_ptr<Screen> make_split_screen(App& app, const SplitRaceConfig& config);
 
 } // namespace gt4r

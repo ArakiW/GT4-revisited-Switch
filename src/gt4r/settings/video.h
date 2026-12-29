@@ -181,6 +181,13 @@ struct Video {
     MenuAspect menu_aspect = MenuAspect::Wide;
     // A two-player race's halves: one above the other, or side by side (a picture narrower than 16:9: above each other all the same).
     bool split_side_by_side = false;
+    // Split-screen 60 FPS performance profile: trades secondary effects (rear-view mirrors, distant billboards, wet-road reflection,
+    // cast shadows, per-half env cube, lower dynamic resolution floor) to hold 60 FPS in 2P split-screen. On by default on Switch.
+#ifdef __SWITCH__
+    bool split_performance = true;
+#else
+    bool split_performance = false;
+#endif
     Gpu gpu = Gpu::Automatic;
 
     bool operator==(const Video&) const = default;

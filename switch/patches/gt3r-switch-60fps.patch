@@ -4493,10 +4493,22 @@ index cc73b56..6dfe5c8 100644
      FrameQuads quads_[2];                       // the frame's alpha clear and composite, per view frustum
      u64 quad_uses_ = 0;
 diff --git a/src/render/dynamic_scale.cpp b/src/render/dynamic_scale.cpp
-index 8e19326..7681155 100644
+index 8e19326..3d5fd70 100644
 --- a/src/render/dynamic_scale.cpp
 +++ b/src/render/dynamic_scale.cpp
-@@ -31,17 +31,119 @@ float DynamicScale::frame(double frame_ms, double present_ms) {
+@@ -10,7 +10,11 @@ namespace gt3r::render {
+ 
+ void DynamicScale::reset(float max_scale, float refresh_hz, float start_scale, float min_scale) {
+     *this = DynamicScale{};
++#ifdef __SWITCH__
++    min_ = std::clamp(min_scale, platform::kMinRenderScale, 0.90f);
++#else
+     min_ = std::clamp(min_scale, platform::kMinRenderScale, kMin);
++#endif
+     max_ = std::clamp(max_scale, min_, platform::kMaxRenderScale);
+     scale_ = start_scale > 0 ? std::clamp(start_scale, min_, max_) : max_;
+     set_refresh(refresh_hz);
+@@ -31,17 +35,119 @@ float DynamicScale::frame(double frame_ms, double present_ms) {
      if (frame_ms <= 0) return scale_;
      if (frame_ms > 250) { // a load or a pause: the next ~5 s settle (first draws, pipelines warming)
          window_ms_ = present_ms_ = late_ms_ = 0, frames_ = missed_ = 0;
@@ -4557,7 +4569,7 @@ index 8e19326..7681155 100644
 +    if (ceiling_windows_ > 0 && --ceiling_windows_ == 0) ceiling_ = kNoCeiling;
 +    if (cpu_windows_ > 0) --cpu_windows_;
 +    if (gpu_windows_ > 0) --gpu_windows_;
-+    constexpr float kSwitchMin = 0.75f;
++    const float kSwitchMin = std::max(min_, 0.50f);
 +    constexpr int kSwitchCpuCooldown = 20; // 10 s (20 x 500 ms windows)
 +    constexpr int kSwitchGpuHold = 60;     // 30 s (60 x 500 ms windows)
 +    if (std::exchange(trial_, false)) {
@@ -4616,7 +4628,7 @@ index 8e19326..7681155 100644
      if (window_ms_ < 1000) return scale_;
      const double avg = window_ms_ / frames_;
      bool gpu_bound = present_ms_ >= 0.25 * window_ms_;
-@@ -115,6 +217,7 @@ float DynamicScale::frame(double frame_ms, double present_ms) {
+@@ -115,6 +221,7 @@ float DynamicScale::frame(double frame_ms, double present_ms) {
          probed_ = true;
      }
      return scale_;

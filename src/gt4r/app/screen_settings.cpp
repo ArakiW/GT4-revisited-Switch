@@ -359,6 +359,10 @@ private:
                                       {tr("Top and bottom", "上下分屏", "上下分割", "上下分割"), tr("Side by side", "左右分屏", "左右分割", "左右分割")}, v.split_side_by_side,
                                       [set](size_t i) { set([&](auto& n) { n.split_side_by_side = i == 1; }); });
             if (v.split_side_by_side && v.aspect == Aspect::Classic) r.tag = tr("top and bottom at 4:3", "4:3 时强制上下", "4:3 時強制上下", "4:3時は上下分割");
+            PageRow& sp = rows_.choice(tr("Split-screen 60 FPS boost", "双人分屏 60 帧优化", "雙人分屏 60 幀最佳化", "2P分割 60FPS優先"),
+                                       {tr("Off", "关闭", "關閉", "オフ"), tr("On", "开启", "開啟", "オン")}, v.split_performance ? 1 : 0,
+                                       [set](size_t i) { set([&](auto& n) { n.split_performance = i == 1; }); });
+            if (v.split_performance) sp.tag = tr("reduced 2P effects for 60 FPS", "分屏适度降画质稳60帧", "分屏適度降畫質穩60幀", "2P時の描画を軽量化");
         }
         // (for mods drawn for a TV that stretches the console's 4:3 picture to 16:9: their pictures drawn narrow, each drawn wider)
         {

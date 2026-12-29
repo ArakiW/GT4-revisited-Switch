@@ -66,11 +66,14 @@ struct Setup {
     std::array<RaceWorld::PlayerChoice, kPlayers> choice;
     std::array<int, kPlayers> view{race::DriveCamera::kInCar, race::DriveCamera::kInCar};
     std::array<bool, kPlayers> auto_drive{};
+    std::vector<std::pair<std::string, u32>> ai_cars; // optional 0..4 AI opponents (label, paint)
+    int ai_level = 0;                                 // -10 .. +10
     race::SplitRules rules;
     race::MonitorLens monitor;
     std::optional<race::SpecIISwitches> spec_ii; // (as the race screen's)
-    bool side_by_side = false, replay_split = true, hud = true, scripted = false;
-    int skip = 0, replay = 0;
+    bool side_by_side = false, split_performance = false, replay_split = true, hud = true, scripted = false, custom = false;
+    int skip = 0, replay = 0, scripted_ai_count = 0;
+    std::optional<bool> scripted_split_perf;
     std::map<std::string, menu::OptionValue> options;
     std::shared_ptr<audio::RacePlaylist> playlist;
 };
@@ -94,6 +97,8 @@ Setup setup_from_env() {
         else if (k == "boost") s.rules.boost = std::atoi(v.c_str());
         else if (k == "tires") s.rules.tire_damage = std::atoi(v.c_str());
         else if (k == "wide") s.side_by_side = v != "0";
+        else if (k == "split_perf") s.scripted_split_perf = (v != "0");
+        else if (k == "ai_cars") s.scripted_ai_count = std::clamp(std::atoi(v.c_str()), 0, 4);
         else if (k == "view") s.view[0] = view();
         else if (k == "view2") s.view[1] = view();
         else if (k == "drive") s.auto_drive[0] = v == "auto";
@@ -130,6 +135,7 @@ public:
         ws.course = setup.course;
         ws.players = int(kPlayers);
         ws.split_screen = true;
+        ws.split_performance = setup.split_performance;
         // (a car the computer drives: its driver, the computer drivers' own, takes it for the whole run)
         for (size_t i = 0; i < kPlayers; ++i)
             if (setup.auto_drive[i]) ws.computer_cars = u8(ws.computer_cars | 1u << i);
@@ -180,6 +186,21 @@ public:
                 e.start_kind = s->kind, e.start_distance = float(s->distance);
             ws.entries.push_back(e);
         }
+        // Optional AI opponents (0..4) placed on grid slots 2..5 behind P1 & P2.
+        for (size_t k = 0; k < setup.ai_cars.size() && k < 4; ++k) {
+            WorldEntry e;
+            e.label = setup.ai_cars[k].first;
+            e.paint = setup.ai_cars[k].second;
+            e.grid_place = int(kPlayers + k);
+            e.automatic = true;
+            e.asm_on = true;
+            e.tcs_on = true;
+            if (setup.ai_level != 0) {
+                const u8 pct = u8(std::clamp(100 + setup.ai_level * 2, 70, 120));
+                e.driver_pace = sim::ai::Pace::Own{{pct, pct, pct, pct}, {pct, pct, pct, pct}, {pct, pct, pct, pct}};
+            }
+            ws.entries.push_back(e);
+        }
         world_ = std::make_unique<RaceWorld>(app, ws);
         for (size_t i = 0; i < kPlayers; ++i) world_->set_player(setup.choice[i], i);
         const auto script = [this](int slot, race::ReplayScript& out) {
@@ -197,7 +218,7 @@ public:
                     LOG_WARN("Split: the start's shots: %s", e.what());
                 }
         splits_ = race::road_list(world_->course().section(course::kSlotRunway), 0);
-        inputs_.resize(kPlayers);
+        inputs_.resize(world_->cars().size());
         for (size_t i = 0; i < kPlayers; ++i) half_[i].mount = setup.view[i];
         begin_run();
         for (int i = 0; i < setup.skip; ++i) step({}, true);
@@ -218,17 +239,18 @@ public:
         fs.counted = true;
         fs.goal = world_->start_race().goal;
         fs.no_lap = world_->start_race().way == 1;
+        const size_t total = world_->cars().size();
         if (world_->simulated()) {
             fs.sectors = world_->start_race().sectors;
-            for (size_t i = 0; i < kPlayers; ++i) fs.crossings.push_back(world_->start_crossings(i));
+            for (size_t i = 0; i < total; ++i) fs.crossings.push_back(world_->start_crossings(i));
         } else fs.sectors = splits_;
         flow_.begin(fs, world_->cars());
         world_->begin_animations(float(flow_.hold_total()) / 60);
-        for (size_t i = 0; i < kPlayers; ++i) world_->set_crossings(i, flow_.car(i).counter), world_->set_back_crossings(i, flow_.car(i).back), world_->set_rank(i, flow_.place(i));
-        board_.begin(kPlayers, 0, result_words_);
+        for (size_t i = 0; i < total; ++i) world_->set_crossings(i, flow_.car(i).counter), world_->set_back_crossings(i, flow_.car(i).back), world_->set_rank(i, flow_.place(i));
+        board_.begin(total, 0, result_words_);
         arrivals_.reset(splits_.size() + 1);
         history_.clear(), prev_cars_.clear();
-        replaying_ = false, replay_done_ = false, steps_ = 0, start_recorded_ = false;
+        replaying_ = false, replay_done_ = false, steps_ = 0, first_finish_steps_ = -1, start_recorded_ = false;
         for (input::HShifter& h : shifter_) h.reset(); // (a gate held from the last run is taken afresh)
         if (audio::RaceSound* sound = world_->sound()) {
             sound->forget_recording();
@@ -264,7 +286,10 @@ public:
             return;
         }
         const std::span<const race::CarState> cars = world_->cars();
+        const size_t total = cars.size();
+        if (inputs_.size() != total) inputs_.resize(total);
         const bool hold = flow_.holding();
+        for (size_t i = kPlayers; i < total; ++i) inputs_[i] = {};
         for (size_t i = 0; i < kPlayers; ++i) {
             inputs_[i] = {};
             if (flow_.car(i).finished) continue; // (his car's driver cruises on: finish_car)
@@ -288,18 +313,21 @@ public:
         world_->step(inputs_, hold, false, u32(std::max(0, flow_.hold_left() - 1)));
         ++steps_;
         const race::RaceFlow::Events ev = flow_.step(world_->cars());
-        for (size_t i = 0; i < kPlayers; ++i) world_->set_crossings(i, flow_.car(i).counter), world_->set_back_crossings(i, flow_.car(i).back), world_->set_rank(i, flow_.place(i));
-        const bool first_finish = !ev.finished.empty() && !flow_.everyone_finished() ? true : ev.finished.size() == kPlayers;
+        for (size_t i = 0; i < total; ++i) world_->set_crossings(i, flow_.car(i).counter), world_->set_back_crossings(i, flow_.car(i).back), world_->set_rank(i, flow_.place(i));
+        const bool first_finish = !ev.finished.empty() && !flow_.everyone_finished() ? true : ev.finished.size() == total;
         // The run's start and each player's finish: recent events.
         if (!hold && !start_recorded_) {
             start_recorded_ = true;
-            gt3r::flight_recorder::record("race", "start %s / %s, %s (split screen)", setup_.course.c_str(), world_->car_label(0).c_str(), world_->car_label(1).c_str());
+            gt3r::flight_recorder::record("race", "start %s / %s, %s (split screen, %zu cars)", setup_.course.c_str(), world_->car_label(0).c_str(), world_->car_label(1).c_str(), total);
         }
         for (const size_t i : ev.finished) {
             world_->finish_car(i, false); // (the battle's conductor 0x347230: 0x343D78 with 3)
-            half_[i].finish_steps = 0;
-            LOG_INFO("Split: player %zu finishes, place %d, %.3f s", i + 1, flow_.place(i), double(flow_.run_ms(i)) / 1000);
-            gt3r::flight_recorder::record("race", "end, player %zu place %d", i + 1, int(flow_.place(i)));
+            if (i < kPlayers) {
+                half_[i].finish_steps = 0;
+                if (first_finish_steps_ < 0) first_finish_steps_ = steps_;
+                LOG_INFO("Split: player %zu finishes, place %d, %.3f s", i + 1, flow_.place(i), double(flow_.run_ms(i)) / 1000);
+                gt3r::flight_recorder::record("race", "end, player %zu place %d", i + 1, int(flow_.place(i)));
+            }
         }
         if (!ev.finished.empty()) board_.finished(flow_, ev.finished);
         step_arrivals();
@@ -355,7 +383,13 @@ public:
         return setup_.skip > 0 ? 0 : race::start_cover(float(steps_) / 60, 1.0f); // 2 Player Battle's own dissolve
     }
     bool any_finished() const { return flow_.car(0).finished || flow_.car(1).finished; }
+    // Show full-screen results once both human players finish, or 15 s after the first human crosses (so 2P isn't cut off mid-finish).
+    bool results_ready() const {
+        if (flow_.car(0).finished && flow_.car(1).finished) return true;
+        return first_finish_steps_ >= 0 && (steps_ - first_finish_steps_) >= 15 * 60;
+    }
     bool finished(size_t i) const { return flow_.car(i).finished; }
+    size_t total_cars() const { return world_->cars().size(); }
     // The screen shows both halves (a replay only with the options' replay_2p_split).
     bool halves() const { return !replaying_ || setup_.replay_split; }
 
@@ -409,7 +443,7 @@ public:
             // (one of the player's own cameras with its mirror on: the in-car view's, looking back, at the same place)
             const gt3r::race::CustomCamera* own = custom(i);
             const bool mirror = half_[i].mount == race::DriveCamera::kInCar ? pose.body_hidden : own && own->mirror;
-            if (!replaying_ && mirror && !half_[i].look_back && !half_[i].start_camera.active()) {
+            if (!setup_.split_performance && !replaying_ && mirror && !half_[i].look_back && !half_[i].start_camera.active()) {
                 const float kx = side_by_side() ? rect.w / view.picture[0] : std::min(whole.h * 4 / 3, whole.w) / view.picture[0], ky = rect.h / view.picture[1];
                 const float x = side_by_side() ? rect.x + view.mirror[0] * kx : rect.x + rect.w / 2 + (view.mirror[0] - view.picture[0] / 2) * kx;
                 const race::ViewPose from = own ? half_[i].camera.pose(cars[i], world_->visual(i).body_matrix(cars[i]), world_->visual(i).mounts(), race::DriveCamera::kInCar, false) : pose;
@@ -654,7 +688,7 @@ private:
     std::vector<float> splits_;
     race::ResultBoard::Words result_words_;
     race::StartType start_type_ = race::StartType::Ten;
-    int start_seconds_ = 0, steps_ = 0;
+    int start_seconds_ = 0, steps_ = 0, first_finish_steps_ = -1;
     float blend_ = 1;
     bool ran_ = false, replaying_ = false, replay_done_ = false, start_recorded_ = false;
     size_t replay_at_ = 0;
@@ -662,7 +696,31 @@ private:
 
 class SplitScreen : public Screen {
 public:
-    SplitScreen(App& app, const RaceStart* chosen) : app_(app), setup_(chosen ? Setup{} : setup_from_env()) {
+    static Setup setup_from_config(const SplitRaceConfig& cfg) {
+        Setup s;
+        s.custom = true;
+        s.course = cfg.course;
+        s.race = cfg.ai_cars.empty() ? "sample_entry_1" : "sample_entry_6";
+        s.rules.laps = std::clamp(cfg.laps, 1, 99);
+        s.ai_level = std::clamp(cfg.ai_level, -10, 10);
+        s.side_by_side = cfg.side_by_side;
+        s.split_performance = cfg.split_performance;
+        s.car = cfg.cars;
+        s.paint = cfg.paints;
+        s.auto_drive = cfg.auto_drive;
+        s.ai_cars = cfg.ai_cars;
+        for (size_t i = 0; i < kPlayers; ++i) {
+            s.choice[i].automatic = !cfg.manual[i];
+            s.choice[i].asm_on = true;
+            s.choice[i].tcs_on = true;
+        }
+        return s;
+    }
+
+    SplitScreen(App& app, const SplitRaceConfig& custom) : app_(app), setup_(setup_from_config(custom)) { init_screen(app, nullptr); }
+    SplitScreen(App& app, const RaceStart* chosen) : app_(app), setup_(chosen ? Setup{} : setup_from_env()) { init_screen(app, chosen); }
+
+    void init_screen(App& app, const RaceStart* chosen) {
         wheel_ = input::WheelSettings::load(app.config());
         // Without a controller of his own the second player drives with his keys of the keyboard, for the battle's time.
         if (app.input().device_filter(1) == "auto" && app.input().device_name(1) == "No device") app.input().set_keyboard(1, keys_lent_ = true);
@@ -692,9 +750,30 @@ public:
             };
             setup_.replay_split = flag("replay_2p_split", true);
             if (const char* e = SDL_getenv("GT4R_AUTODRIVE"); e && *e == '1') setup_.auto_drive = {true, true};
-        } else {
-            if (setup_.car[0].empty()) setup_.car[0] = "ka_01";
-            if (setup_.car[1].empty()) setup_.car[1] = "focus_st170_jp_03";
+            setup_.split_performance = app.video().split_performance;
+        } else if (!setup_.custom) {
+            const auto first_car = [&](const char* preferred, const std::string& exclude) -> std::string {
+                if (app.db() && app.vfs()) {
+                    const auto cars = app.db()->cars();
+                    for (const db::CarEntry& c : cars)
+                        if (c.label == preferred && !c.model.empty() && app.vfs()->exists("car/lod/" + c.model)) return c.label;
+                    for (const db::CarEntry& c : cars)
+                        if (c.label != exclude && !c.model.empty() && app.vfs()->exists("car/lod/" + c.model)) return c.label;
+                }
+                return preferred;
+            };
+            if (setup_.car[0].empty()) setup_.car[0] = first_car("ka_01", "");
+            if (setup_.car[1].empty()) setup_.car[1] = first_car("focus_st170_jp_03", setup_.car[0]);
+            setup_.split_performance = setup_.scripted_split_perf.value_or(app.video().split_performance);
+            if (setup_.scripted_ai_count > 0 && app.db() && app.vfs()) {
+                setup_.race = "sample_entry_6";
+                for (const db::CarEntry& c : app.db()->cars()) {
+                    if (int(setup_.ai_cars.size()) >= setup_.scripted_ai_count) break;
+                    if (c.label == setup_.car[0] || c.label == setup_.car[1]) continue;
+                    if (c.model.empty() || !app.vfs()->exists("car/lod/" + c.model)) continue;
+                    setup_.ai_cars.emplace_back(c.label, 0u);
+                }
+            }
         }
         settings_ = menu::settings_from(setup_.options);
         if (menus_) {
@@ -712,11 +791,13 @@ public:
             setup_.rules.laps = setup_.spec_ii->race_laps(setup_.rules.laps);
             for (int& v : setup_.view) v = setup_.spec_ii->start_view(v);
         }
+        // Enable split-screen dynamic resolution bounds BEFORE creating RaceWorld / View3D targets.
+        if (setup_.split_performance) app_.set_split_performance_active(true);
         if (!app.gpu() || !app.db()) error_ = tr("3D drawing is not available on this system.", "当前系统不支持 3D 渲染。", "目前系統不支援 3D 渲染。", "この環境では3D描画を利用できません。");
         else try {
                 race_ = std::make_unique<SplitRace>(app, setup_);
-                gt3r::flight_recorder::record("race", "load Split screen battle: %s / %s, %s", setup_.course.c_str(), race_->world().car_label(0).c_str(),
-                                              race_->world().car_label(1).c_str());
+                gt3r::flight_recorder::record("race", "load Split screen battle: %s / %s, %s (ai=%zu, perf=%d)", setup_.course.c_str(), race_->world().car_label(0).c_str(),
+                                              race_->world().car_label(1).c_str(), setup_.ai_cars.size(), int(setup_.split_performance));
                 hud_ = std::make_unique<RaceHud>(app, race_->world().course().section(course::kSlotMiniMap));
                 race_->set_result_words({hud_->word("WordOfLap"), hud_->word("WordOfLaps"), hud_->word("Running")});
                 if (!setup_.options.empty()) hud_->set_mph(std::string(settings_.velocity.name).find("mph") != std::string::npos);
@@ -726,15 +807,22 @@ public:
                 race_.reset();
             }
         if (!race_ && menus_) leave(app);
+        // Ignore any Start/View button still held from the menu that launched this race (e.g. Start on SplitSetupScreen).
+        if (race_) {
+            read_controls(app);
+            for (u32& m : last_menu_) m |= input::RaceInput::kPause;
+        }
     }
     ~SplitScreen() override {
         stop_feedback();
+        if (setup_.split_performance) app_.set_split_performance_active(false);
         if (keys_lent_) app_.input().set_keyboard(1, false);
     }
 
     bool follows_aspect() const override { return race_ != nullptr; }
     bool view_fills_narrow() const override { return race_ != nullptr; }
-    bool active_race() const override { return race_ && !paused_ && (race_->replaying() || !race_->any_finished()); }
+    bool active_race() const override { return race_ && !paused_ && (race_->replaying() || !race_->results_ready()); }
+    bool split_performance_active() const override { return setup_.split_performance; }
 
     void update(App& app, double dt) override {
         const MenuInput& m = app.menu();
@@ -755,8 +843,8 @@ public:
         if (race_->replaying()) {
             if (race_->replay_done() || replay_exit_.advance(dt)) return leave(app);
             if (!replay_exit_.active() && m.pressed(PadButton::Start)) return open_pause(app);
-        } else if (race_->any_finished()) {
-            // The results page goes up at the first finish of either (ResultArcade's +0x64 is 1), and may be left at once.
+        } else if (race_->results_ready()) {
+            // Wait until both human players finish (or 15 s after first) before showing full-screen results.
             if (!result_ && !result_tried_) open_results(app);
             bool done = false;
             if (result_) {
@@ -765,7 +853,12 @@ public:
                 if (m.pressed(PadButton::Cross)) result_->key(0x20);
                 result_->advance(float(dt));
                 done = result_exit_;
-            } else done = m.pressed(PadButton::Cross);
+            } else {
+                race_->board().follow(race_->flow());
+                if (m.pressed(PadButton::Square)) return again();
+                if (m.pressed(PadButton::Triangle)) return leave(app);
+                done = m.pressed(PadButton::Cross);
+            }
             if (done) return run_over(app);
         }
         const std::array<std::pair<u32, u32>, kPlayers> down = read_controls(app);
@@ -773,8 +866,8 @@ public:
             if (down[i].first & input::RaceInput::kPlayView) race_->next_view(i);
             race_->set_look_back(i, (inputs_[i].views & (input::RaceInput::kBackView | input::RaceInput::kRearView)) != 0);
         }
-        if (!race_->replaying() && !race_->any_finished()) {
-            if (down[0].second & input::RaceInput::kPause) return open_pause(app);
+        if (!race_->replaying() && !race_->results_ready()) {
+            if ((down[0].second | down[1].second) & input::RaceInput::kPause) return open_pause(app);
             if (lost_device(app)) {
                 LOG_INFO("Split: a player's controller is gone: paused");
                 return open_pause(app);
@@ -813,7 +906,55 @@ public:
         open_pause(app);
     }
 
-    void render(App&, Ui& ui) override {
+    void draw_split_minimal_hud(Ui& ui, const SDL_FRect& half, size_t player, const HudState& h) {
+        if (h.replay && !h.replay_display) return;
+        const bool mph = hud_ && hud_->mph();
+        const int spd = int(std::lround(std::fabs(h.speed) * (mph ? 2.2369363f : 3.6f)));
+        const char* unit = mph ? "MPH" : "km/h";
+        const std::string gear = h.gear < 0 ? "R" : h.gear == 0 ? "N" : std::to_string(h.gear);
+        const float pad = 6.0f;
+        const Color tag_col = player == 0 ? Color{70, 175, 255, 255} : Color{255, 110, 90, 255};
+        // Top strip: P1/P2 badge + Place + Lap + Current Lap Time
+        ui.fill(half.x + pad, half.y + pad, 108.0f, 18.0f, Color{10, 14, 22, 165});
+        ui.fill(half.x + pad, half.y + pad, 3.0f, 18.0f, tag_col);
+        char top_buf[96];
+        std::snprintf(top_buf, sizeof top_buf, "%zuP  %d/%zu  L%d/%d", player + 1, h.place, race_->total_cars(),
+                      std::max(1, h.lap), std::max(1, h.laps));
+        ui.text(half.x + pad + 7.0f, half.y + pad + 5.0f, top_buf, colors::kText);
+        if (h.lap_ms >= 0) {
+            const std::string lt = race::format_lap_time(h.lap_ms);
+            ui.fill(half.x + half.w - 78.0f - pad, half.y + pad, 78.0f, 18.0f, Color{10, 14, 22, 165});
+            ui.text(half.x + half.w - 72.0f - pad, half.y + pad + 5.0f, lt, colors::kText);
+        }
+        // Bottom compact bar: Speed + Gear + RPM meter
+        const float bar_h = 20.0f;
+        const float bar_y = half.y + half.h - bar_h - pad;
+        const float bar_w = std::min(half.w - 2 * pad, 180.0f);
+        const float bar_x = half.x + half.w - bar_w - pad;
+        ui.fill(bar_x, bar_y, bar_w, bar_h, Color{10, 14, 22, 175});
+        char spd_buf[64];
+        std::snprintf(spd_buf, sizeof spd_buf, "%3d %s", spd, unit);
+        ui.text(bar_x + 7.0f, bar_y + 4.0f, spd_buf, colors::kText);
+        ui.label({bar_x + bar_w - 46.0f, bar_y + 1.0f, 39.0f, 13.0f}, "G:" + gear, 10.5f, tag_col, 1.0f);
+        const float rpm_max = std::max(h.rev_dial, std::max(h.red_line * 1.15f, 6000.0f));
+        const float frac = std::clamp(h.rpm / rpm_max, 0.0f, 1.0f);
+        const float red_frac = std::clamp(h.red_line / rpm_max, 0.5f, 0.95f);
+        const float gx = bar_x + 7.0f, gy = bar_y + bar_h - 5.0f, gw = bar_w - 14.0f;
+        ui.fill(gx, gy, gw, 3.0f, Color{45, 50, 62, 220});
+        const Color rpm_col = frac >= red_frac ? colors::kBad : tag_col;
+        ui.fill(gx, gy, gw * frac, 3.0f, rpm_col);
+        // Center countdown / START / FINISH / WRONG WAY banner
+        if (h.wrong_way) {
+            ui.fill(half.x + half.w * 0.5f - 54.0f, half.y + half.h * 0.32f, 108.0f, 20.0f, Color{160, 20, 20, 210});
+            ui.text(half.x + half.w * 0.5f - 36.0f, half.y + half.h * 0.32f + 6.0f, tr("WRONG WAY", "逆行警告", "逆行警告", "逆走"), colors::kText);
+        } else if (h.message_opacity > 0.05f && !h.message.empty()) {
+            const float bw = 110.0f, bh = 24.0f;
+            ui.fill(half.x + (half.w - bw) * 0.5f, half.y + (half.h - bh) * 0.5f, bw, bh, Color{10, 14, 22, u8(std::lround(190 * h.message_opacity))});
+            ui.label({half.x + (half.w - bw) * 0.5f, half.y + (half.h - bh) * 0.5f, bw, bh}, h.message, 14.0f, colors::kAccent, 0.5f, gt3r::FontFace::Title);
+        }
+    }
+
+    void render(App& app, Ui& ui) override {
         const SDL_FRect whole{0, 0, ui.width(), float(Ui::kHeight)};
         if (!race_) {
             ui.fill(0, 0, whole.w, whole.h, Color{0, 0, 0, 255});
@@ -821,21 +962,25 @@ public:
             return;
         }
         race_->render(ui, whole);
-        const bool results = result_ && race_->any_finished() && !race_->replaying();
-        if (setup_.hud && hud_ && race_->halves()) {
+        const bool results = race_->results_ready() && !race_->replaying();
+        const bool minimal_hud = gt3r::to_lower(app.config().get("video", "race_hud").value_or("classic")) == "minimal";
+        if (setup_.hud && race_->halves()) {
             for (size_t i = 0; i < kPlayers; ++i) {
                 const menu::GameSettings::Display& d = settings_.display;
                 race_->set_called_up(d.config);
-                race_->fill(hud_state_[i], *hud_, i);
+                if (hud_) race_->fill(hud_state_[i], *hud_, i);
                 HudState& h = hud_state_[i];
                 h.show_map = d.map, h.show_time = d.time, h.show_lap = d.lap, h.show_position = d.position, h.show_meter = d.meter;
                 h.show_suggested_gear = d.suggested_gear, h.show_g_meter = d.g_meter;
                 h.replay_display = settings_.replay_display;
-                // (Under the results page the two displays are out but for their messages.)
-                hud_->draw(ui, h);
+                if (hud_ && hud_->split_ready() && !minimal_hud) {
+                    hud_->draw(ui, h);
+                } else {
+                    draw_split_minimal_hud(ui, race_->half_rect(whole, i), i, h);
+                }
             }
         }
-        if (results && hud_) {
+        if (results && result_ && hud_) {
             const auto& rows = race_->board().rows();
             hud_->draw_movie(*result_movie_, *result_, nullptr, [&](std::span<const RaceHud::MovieExternal> ext) {
                 std::vector<RaceWorld::Icon> icons;
@@ -845,16 +990,37 @@ public:
                             icons.push_back({size_t(rows[size_t(row)].car), e.x, e.y, e.opacity, false, false, e.h});
                 race_->world().draw_icons(ui, RaceHud::canvas(), icons);
             });
+        } else if (results && !result_) {
+            // Native 4-language results card (for Prologue or discs without result.strb).
+            const float cw = std::min(whole.w - 40.0f, 360.0f), ch = std::min(whole.h - 40.0f, 190.0f);
+            const float cx = (whole.w - cw) * 0.5f, cy = (whole.h - ch) * 0.5f;
+            ui.fill(0, 0, whole.w, whole.h, Color{0, 0, 0, 145});
+            ui.fill(cx, cy, cw, ch, Color{18, 22, 32, 235});
+            ui.label({cx + 12, cy + 10, cw - 24, 22}, tr("2P RACE RESULTS", "双人分屏赛果", "雙人分屏賽果", "2Pレース結果"), 15.0f, colors::kAccent, 0.5f, gt3r::FontFace::Title);
+            const auto& rows = race_->board().rows();
+            float ry = cy + 40.0f;
+            for (size_t i = 0; i < rows.size() && ry + 20.0f < cy + ch - 28.0f; ++i) {
+                const auto& row = rows[i];
+                const std::string tag = row.car == 0 ? "[1P] " : row.car == 1 ? "[2P] " : "[AI] ";
+                const std::string name = row.car >= 0 ? tag + race_->car_short_name(size_t(row.car)) : "---";
+                const Color col = row.car == 0 ? Color{90, 190, 255, 255} : row.car == 1 ? Color{255, 130, 110, 255} : colors::kText;
+                ui.label({cx + 14, ry, cw - 110, 18}, std::to_string(i + 1) + ". " + name, 11.0f, col, 0.0f);
+                ui.label({cx + cw - 96, ry, 82, 18}, row.time, 11.0f, colors::kDim, 1.0f);
+                ry += 20.0f;
+            }
+            ui.label({cx + 12, cy + ch - 24, cw - 24, 18},
+                     Ui::expand_prompts(tr("{Cross}: Replay   {Square}: Rematch   {Triangle}: Back", "{Cross}: 看回放   {Square}: 再来一局   {Triangle}: 返回", "{Cross}: 看重播   {Square}: 再來一局   {Triangle}: 返回", "{Cross}: リプレイ   {Square}: 再戦   {Triangle}: 戻る")),
+                     10.0f, colors::kDim, 0.5f);
         }
         const float cover = std::max(race_->picture_cover(), replay_exit_.replay_cover());
         if (cover > 0) ui.fill(0, 0, whole.w, whole.h, Color{0, 0, 0, u8(std::lround(255 * cover))});
         if (paused_) {
             if (pause_ && hud_) hud_->draw_movie(*pause_movie_, *pause_);
             else {
-                ui.fill(0, 0, whole.w, whole.h, Color{0, 0, 0, 120});
-                ui.text_center(Ui::kHeight / 2 - 10, tr("PAUSED", "已暂停", "已暫停", "一時停止"), colors::kText);
+                ui.fill(0, 0, whole.w, whole.h, Color{0, 0, 0, 140});
+                ui.text_center(Ui::kHeight / 2 - 14, tr("PAUSED", "已暂停", "已暫停", "一時停止"), colors::kText);
                 ui.text_center(Ui::kHeight / 2 + 6,
-                               Ui::expand_prompts(tr("{Start}: go on   {Triangle}: leave the race", "{Start}: 继续比赛   {Triangle}: 退出比赛", "{Start}: 繼續比賽   {Triangle}: 退出比賽", "{Start}: 再開   {Triangle}: レース終了")),
+                               Ui::expand_prompts(tr("{Start}: Resume   {Square}: Retry   {Triangle}: Exit", "{Start}: 继续比赛   {Square}: 重新开始   {Triangle}: 退出比赛", "{Start}: 繼續比賽   {Square}: 重新開始   {Triangle}: 退出比賽", "{Start}: 再開   {Square}: リトライ   {Triangle}: 終了")),
                                colors::kDim);
             }
         }
@@ -943,7 +1109,8 @@ private:
 
     void update_pause(App& app, const MenuInput& m, double dt) {
         if (!pause_) {
-            if (m.pressed(PadButton::Start)) pause_result_ = "continue";
+            if (m.pressed(PadButton::Start) || m.pressed(PadButton::Cross)) pause_result_ = "continue";
+            else if (m.pressed(PadButton::Square)) pause_result_ = "retry";
             else if (m.pressed(PadButton::Triangle)) pause_result_ = "exit";
         } else if (m.pressed(PadButton::Triangle)) {
             pause_result_ = "continue";
@@ -1004,6 +1171,7 @@ private:
 
     void open_results(App& app) {
         result_tried_ = true, result_exit_ = false;
+        if (setup_.custom && (!hud_ || !hud_->split_ready())) return;
         if (!result_movie_) result_movie_ = load_movie(app, {"menu/common/result.strb"});
         if (!result_movie_) return;
         auto host = [this, &app](const std::string& name, const std::vector<race::StrobePlayer::Value>& args) {
@@ -1069,5 +1237,6 @@ private:
 } // namespace
 
 std::unique_ptr<Screen> make_split_screen(App& app, const RaceStart* chosen) { return std::make_unique<SplitScreen>(app, chosen); }
+std::unique_ptr<Screen> make_split_screen(App& app, const SplitRaceConfig& config) { return std::make_unique<SplitScreen>(app, config); }
 
 } // namespace gt4r

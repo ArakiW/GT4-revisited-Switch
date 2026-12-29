@@ -6,6 +6,9 @@
 
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_joystick.h>
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -139,24 +142,86 @@ void apply_platform_defaults(gt3r::IniDocument& ini) {
     const bool want = v && *v == '1'; // (the tests ask for the Switch's controls on any platform)
 #endif
     if (!want) return;
-    // A player who bound the race controls keeps them; migrate away from the legacy Switch default
-    // that bound RY to pad.lefty (which drifted the camera right whenever steering pulled slightly
-    // downward) and RX to pad.rightx alongside right-stick Y throttle/brake.
-    if (ini.find("player1.race")) {
-        const auto norm = [](std::optional<std::string> s) { return s ? gt3r::to_lower(gt3r::trim(*s)) : std::string(); };
-        if (norm(ini.get("player1.race", "RY")) == "pad.lefty deadzone=0.08") {
-            ini.remove("player1.race", "RY");
-            if (norm(ini.get("player1.race", "RX")) == "pad.rightx deadzone=0.08" &&
-                norm(ini.get("player1.race", "Cross")).find("pad.righty-") != std::string::npos) {
-                ini.remove("player1.race", "RX");
+    // Apply Switch defaults & legacy camera-drift migration to both Player 1 and Player 2.
+    const auto norm = [](std::optional<std::string> s) { return s ? gt3r::to_lower(gt3r::trim(*s)) : std::string(); };
+    for (int p = 1; p <= 2; ++p) {
+        const std::string psec = "player" + std::to_string(p);
+        const std::string rsec = psec + ".race";
+        if (ini.find(rsec)) {
+            if (norm(ini.get(rsec, "RY")) == "pad.lefty deadzone=0.08") {
+                ini.remove(rsec, "RY");
+                if (norm(ini.get(rsec, "RX")) == "pad.rightx deadzone=0.08" &&
+                    norm(ini.get(rsec, "Cross")).find("pad.righty-") != std::string::npos) {
+                    ini.remove(rsec, "RX");
+                }
+                LOG_INFO("Controls: migrated legacy Switch race bindings for %s (removed RY=pad.lefty camera drift)", psec.c_str());
             }
-            LOG_INFO("Controls: migrated legacy Switch race bindings (removed RY=pad.lefty camera drift)");
+            continue;
         }
-        return;
+        for (const auto& [target, sources] : switch_race_bindings()) ini.set(rsec, target, sources);
+        ini.set(psec, "race", "modern");
     }
-    for (const auto& [target, sources] : switch_race_bindings()) ini.set("player1.race", target, sources);
-    ini.set("player1", "race", "modern");
     LOG_INFO("Controls: the right stick up accelerates, down brakes (ZR and ZL do too, at full)");
+}
+
+SwitchPadStatus switch_pad_status(int player) {
+    SwitchPadStatus out;
+#ifdef __SWITCH__
+    if (player < 0 || player > 7) return out;
+    u32 style = 0;
+    if (player == 0) {
+        const u32 s_no1 = hidGetNpadStyleSet(HidNpadIdType_No1);
+        const u32 s_hh = hidGetNpadStyleSet(HidNpadIdType_Handheld);
+        style = s_no1 ? s_no1 : s_hh;
+        out.handheld = (s_no1 == 0 && s_hh != 0);
+    } else {
+        style = hidGetNpadStyleSet(static_cast<HidNpadIdType>(HidNpadIdType_No1 + player));
+    }
+    if (style == 0) return out;
+    out.connected = true;
+    const bool is_full = (style & (HidNpadStyleTag_NpadHandheld | HidNpadStyleTag_NpadFullKey |
+                                   HidNpadStyleTag_NpadJoyDual | HidNpadStyleTag_NpadGc |
+                                   HidNpadStyleTag_NpadSystemExt)) != 0;
+    if (style & HidNpadStyleTag_NpadHandheld) out.kind = "handheld", out.handheld = true;
+    else if (style & HidNpadStyleTag_NpadFullKey) out.kind = "pro";
+    else if (style & HidNpadStyleTag_NpadJoyDual) out.kind = "joy_dual";
+    else if (style & HidNpadStyleTag_NpadGc) out.kind = "gc";
+    else if (!is_full && (style & HidNpadStyleTag_NpadJoyLeft)) out.kind = "joy_left", out.single_joycon = true;
+    else if (!is_full && (style & HidNpadStyleTag_NpadJoyRight)) out.kind = "joy_right", out.single_joycon = true;
+    else out.kind = "other";
+#else
+    (void)player;
+#endif
+    return out;
+}
+
+bool switch_open_2p_controller_applet(const char* p1_label, const char* p2_label) {
+#ifdef __SWITCH__
+    HidLaControllerSupportArg arg;
+    hidLaCreateControllerSupportArg(&arg);
+    arg.hdr.player_count_min = 2;
+    arg.hdr.player_count_max = 2;
+    arg.hdr.enable_take_over_connection = 1;
+    arg.hdr.enable_left_justify = 1;
+    arg.hdr.enable_permit_joy_dual = 1;
+    arg.hdr.enable_single_mode = 1;
+    arg.hdr.enable_identification_color = 1;
+    arg.identification_color[0] = {45, 160, 255, 255};
+    arg.identification_color[1] = {255, 95, 75, 255};
+    if (p1_label || p2_label) {
+        arg.enable_explain_text = 1;
+        if (p1_label) hidLaSetExplainText(&arg, p1_label, HidNpadIdType_No1);
+        if (p2_label) hidLaSetExplainText(&arg, p2_label, HidNpadIdType_No2);
+    }
+    HidLaControllerSupportResultInfo info{};
+    const Result rc = hidLaShowControllerSupportForSystem(&info, &arg, false);
+    LOG_INFO("Switch 2P controller applet finished: rc=0x%x players=%d", unsigned(rc), int(info.player_count));
+    return R_SUCCEEDED(rc);
+#else
+    (void)p1_label;
+    (void)p2_label;
+    return false;
+#endif
 }
 
 void log_controllers() {
@@ -449,6 +514,46 @@ RaceInput read_player(const gt3r::InputManager& input, int player, const WheelSe
         return finish(read_port(port, config, mode, trigger_sensitivity));
     }
     if (mode == Mode::Watch) return finish({});
+#ifdef __SWITCH__
+    // Automatic ergonomic horizontal single Joy-Con racing controls (e.g. two detached Joy-Cons in 2P split-screen):
+    // Analog sideways stick steers smoothly; A/bottom accelerates, B/right brakes, X/left handbrake, Y/top changes view,
+    // SL reverses/shifts down, SR shifts up, +/- pauses.
+    if (const SwitchPadStatus sw = switch_pad_status(player); sw.connected && sw.single_joycon) {
+        RaceInput in;
+        const HidNpadIdType npad_id = static_cast<HidNpadIdType>(HidNpadIdType_No1 + player);
+        float steer_x = 0.0f;
+        if (sw.kind == "joy_left") {
+            HidNpadJoyLeftState st{};
+            if (hidGetNpadStatesJoyLeft(npad_id, &st, 1) > 0) steer_x = float(st.analog_stick_l.x) / 32767.0f;
+        } else if (sw.kind == "joy_right") {
+            HidNpadJoyRightState st{};
+            if (hidGetNpadStatesJoyRight(npad_id, &st, 1) > 0) steer_x = float(st.analog_stick_r.x) / 32767.0f;
+        }
+        if (std::fabs(steer_x) >= 0.08f) {
+            const float mag = (std::fabs(steer_x) - 0.08f) / 0.92f;
+            const float norm_x = std::clamp(steer_x < 0 ? -mag : mag, -1.0f, 1.0f);
+            move(in, 2, AxisAction::Steer, s32(std::lround(norm_x * 32767.0f)));
+            in.stick[0] = norm_x;
+        } else {
+            if (menu.down(PadButton::Left)) press(in, ButtonAction::SteerLeft);
+            if (menu.down(PadButton::Right)) press(in, ButtonAction::SteerRight);
+        }
+        // In SDL3 Switch single-Joy-Con mapping, south/east/west/north match the 4 sideways face buttons,
+        // and L1/R1 match SL/SR on top of the sideways Joy-Con.
+        if (menu.down(PadButton::Cross)) move(in, 2, AxisAction::Accel, 32767);
+        if (menu.down(PadButton::Circle)) move(in, 2, AxisAction::Brake, 32767);
+        if (menu.down(PadButton::Square)) press(in, ButtonAction::SideBrake);
+        if (menu.down(PadButton::Triangle)) press(in, ButtonAction::PlayView);
+        if (menu.down(PadButton::L1)) {
+            press(in, ButtonAction::ShiftDown);
+            press(in, ButtonAction::ReverseGear);
+        }
+        if (menu.down(PadButton::R1)) press(in, ButtonAction::ShiftUp);
+        if (menu.down(PadButton::Start)) press(in, ButtonAction::Pause);
+        if (mode == Mode::DriveNoDirections && (in.frame.flags & 1) == 0) in.frame.steer = 0;
+        return finish(in);
+    }
+#endif
     RaceInput in = modern_input(menu, race);
     if (trigger_sensitivity) {
         auto scale_linear = [](u16 v) { return u16(std::min<s32>(s32(v) * 100 / 90, 0x1000)); };
