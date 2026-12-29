@@ -197,6 +197,8 @@ SwitchPadStatus switch_pad_status(int player) {
 
 bool switch_open_2p_controller_applet(const char* p1_label, const char* p2_label) {
 #ifdef __SWITCH__
+    // Ensure horizontal hold mode is enabled so detached single Joy-Cons can pair via SL+SR.
+    hidSetNpadJoyHoldType(HidNpadJoyHoldType_Horizontal);
     HidLaControllerSupportArg arg;
     hidLaCreateControllerSupportArg(&arg);
     arg.hdr.player_count_min = 2;
@@ -204,7 +206,9 @@ bool switch_open_2p_controller_applet(const char* p1_label, const char* p2_label
     arg.hdr.enable_take_over_connection = 1;
     arg.hdr.enable_left_justify = 1;
     arg.hdr.enable_permit_joy_dual = 1;
-    arg.hdr.enable_single_mode = 1;
+    // CRITICAL: enable_single_mode MUST be 0 for multiplayer! In Horizon OS / libnx,
+    // enable_single_mode = 1 forces 1-PLAYER ONLY mode and overrides player_count_min/max.
+    arg.hdr.enable_single_mode = 0;
     arg.hdr.enable_identification_color = 1;
     arg.identification_color[0] = {45, 160, 255, 255};
     arg.identification_color[1] = {255, 95, 75, 255};
@@ -516,40 +520,65 @@ RaceInput read_player(const gt3r::InputManager& input, int player, const WheelSe
     if (mode == Mode::Watch) return finish({});
 #ifdef __SWITCH__
     // Automatic ergonomic horizontal single Joy-Con racing controls (e.g. two detached Joy-Cons in 2P split-screen):
-    // Analog sideways stick steers smoothly; A/bottom accelerates, B/right brakes, X/left handbrake, Y/top changes view,
-    // SL reverses/shifts down, SR shifts up, +/- pauses.
+    // Read libnx JoyLeft / JoyRight state directly so horizontal stick rotation & SL/SR shoulder triggers work accurately.
+    // Physical horizontal layout (rail + SL/SR on top, stick on left, 4 face buttons on right):
+    //   Stick X (rotated from vertical Y): smooth analog steering
+    //   Right face button (Down on L / X on R): Gas
+    //   Bottom face button (Left on L / A on R): Brake
+    //   Left face button (Up on L / B on R): Handbrake
+    //   Top face button (Right on L / Y on R): Change View
+    //   SL: Reverse / Shift Down, SR: Shift Up, Minus/Plus/Stick press: Pause
     if (const SwitchPadStatus sw = switch_pad_status(player); sw.connected && sw.single_joycon) {
         RaceInput in;
         const HidNpadIdType npad_id = static_cast<HidNpadIdType>(HidNpadIdType_No1 + player);
         float steer_x = 0.0f;
+        u64 btns = 0;
+        bool gas = false, brake = false, handbrake = false, view = false, sl = false, sr = false, pause = false;
         if (sw.kind == "joy_left") {
             HidNpadJoyLeftState st{};
-            if (hidGetNpadStatesJoyLeft(npad_id, &st, 1) > 0) steer_x = float(st.analog_stick_l.x) / 32767.0f;
+            if (hidGetNpadStatesJoyLeft(npad_id, &st, 1) > 0) {
+                // Left Joy-Con rotated 90 deg CCW (rail up): vertical +Y = left, vertical -Y = right.
+                steer_x = -float(st.analog_stick_l.y) / 32767.0f;
+                btns = st.buttons;
+                gas       = (btns & HidNpadButton_Down) != 0;
+                brake     = (btns & HidNpadButton_Left) != 0;
+                handbrake = (btns & HidNpadButton_Up) != 0;
+                view      = (btns & HidNpadButton_Right) != 0;
+                sl        = (btns & HidNpadButton_LeftSL) != 0;
+                sr        = (btns & HidNpadButton_LeftSR) != 0;
+                pause     = (btns & (HidNpadButton_Minus | HidNpadButton_StickL)) != 0;
+            }
         } else if (sw.kind == "joy_right") {
             HidNpadJoyRightState st{};
-            if (hidGetNpadStatesJoyRight(npad_id, &st, 1) > 0) steer_x = float(st.analog_stick_r.x) / 32767.0f;
+            if (hidGetNpadStatesJoyRight(npad_id, &st, 1) > 0) {
+                // Right Joy-Con rotated 90 deg CW (rail up): vertical -Y = left, vertical +Y = right.
+                steer_x = float(st.analog_stick_r.y) / 32767.0f;
+                btns = st.buttons;
+                gas       = (btns & HidNpadButton_X) != 0;
+                brake     = (btns & HidNpadButton_A) != 0;
+                handbrake = (btns & HidNpadButton_B) != 0;
+                view      = (btns & HidNpadButton_Y) != 0;
+                sl        = (btns & HidNpadButton_RightSL) != 0;
+                sr        = (btns & HidNpadButton_RightSR) != 0;
+                pause     = (btns & (HidNpadButton_Plus | HidNpadButton_StickR)) != 0;
+            }
         }
         if (std::fabs(steer_x) >= 0.08f) {
             const float mag = (std::fabs(steer_x) - 0.08f) / 0.92f;
             const float norm_x = std::clamp(steer_x < 0 ? -mag : mag, -1.0f, 1.0f);
             move(in, 2, AxisAction::Steer, s32(std::lround(norm_x * 32767.0f)));
             in.stick[0] = norm_x;
-        } else {
-            if (menu.down(PadButton::Left)) press(in, ButtonAction::SteerLeft);
-            if (menu.down(PadButton::Right)) press(in, ButtonAction::SteerRight);
         }
-        // In SDL3 Switch single-Joy-Con mapping, south/east/west/north match the 4 sideways face buttons,
-        // and L1/R1 match SL/SR on top of the sideways Joy-Con.
-        if (menu.down(PadButton::Cross)) move(in, 2, AxisAction::Accel, 32767);
-        if (menu.down(PadButton::Circle)) move(in, 2, AxisAction::Brake, 32767);
-        if (menu.down(PadButton::Square)) press(in, ButtonAction::SideBrake);
-        if (menu.down(PadButton::Triangle)) press(in, ButtonAction::PlayView);
-        if (menu.down(PadButton::L1)) {
+        if (gas) move(in, 2, AxisAction::Accel, 32767);
+        if (brake) move(in, 2, AxisAction::Brake, 32767);
+        if (handbrake) press(in, ButtonAction::SideBrake);
+        if (view) press(in, ButtonAction::PlayView);
+        if (sl) {
             press(in, ButtonAction::ShiftDown);
             press(in, ButtonAction::ReverseGear);
         }
-        if (menu.down(PadButton::R1)) press(in, ButtonAction::ShiftUp);
-        if (menu.down(PadButton::Start)) press(in, ButtonAction::Pause);
+        if (sr) press(in, ButtonAction::ShiftUp);
+        if (pause) press(in, ButtonAction::Pause);
         if (mode == Mode::DriveNoDirections && (in.frame.flags & 1) == 0) in.frame.steer = 0;
         return finish(in);
     }

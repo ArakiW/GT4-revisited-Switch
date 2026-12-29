@@ -392,11 +392,23 @@ private:
                          };
                      });
 #endif
-        rows_.action(tr("1P Controls", "1P 按键设置", "1P 按鍵設定", "1P 操作設定"), app.input().device_name(0),
+        const std::string p1_dev =
+#ifdef __SWITCH__
+            format_switch_pad(input::switch_pad_status(0));
+#else
+            app.input().device_name(0);
+#endif
+        const std::string p2_dev =
+#ifdef __SWITCH__
+            format_switch_pad(input::switch_pad_status(1));
+#else
+            app.input().device_name(1);
+#endif
+        rows_.action(tr("1P Controls", "1P 按键设置", "1P 按鍵設定", "1P 操作設定"), p1_dev,
                      tr("Configure", "调整按键", "調整按鍵", "設定する"), [this] {
                          go_ = [this] { app_.push(make_controls_screen(app_, 0)); };
                      });
-        rows_.action(tr("2P Controls", "2P 按键设置", "2P 按鍵設定", "2P 操作設定"), app.input().device_name(1),
+        rows_.action(tr("2P Controls", "2P 按键设置", "2P 按鍵設定", "2P 操作設定"), p2_dev,
                      tr("Configure", "调整按键", "調整按鍵", "設定する"), [this] {
                          go_ = [this] { app_.push(make_controls_screen(app_, 1)); };
                      });

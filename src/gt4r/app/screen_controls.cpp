@@ -24,6 +24,20 @@ using gt3r::PadTarget;
 
 std::string percent(float v) { return std::to_string(int(std::lround(v * 100))) + "%"; }
 
+#ifdef __SWITCH__
+std::string switch_pad_label(int player) {
+    const auto st = input::switch_pad_status(player);
+    if (!st.connected) return tr("Not connected", "未连接", "未連線", "未接続");
+    if (st.kind == "handheld") return tr("Handheld Joy-Con", "掌机双侧手柄", "掌機雙側手把", "携帯モード");
+    if (st.kind == "pro") return tr("Pro / Wireless Pad", "Pro / 无线手柄", "Pro / 無線手把", "Pro / 無線コントローラー");
+    if (st.kind == "joy_dual") return tr("Dual Joy-Con", "双 Joy-Con", "雙 Joy-Con", "Joy-Con 2本持ち");
+    if (st.kind == "joy_left") return tr("Single Joy-Con (L)", "单边横握 Joy-Con (左)", "單邊橫握 Joy-Con (左)", "Joy-Con 横持ち (L)");
+    if (st.kind == "joy_right") return tr("Single Joy-Con (R)", "单边横握 Joy-Con (右)", "單邊橫握 Joy-Con (右)", "Joy-Con 横持ち (R)");
+    if (st.kind == "gc") return tr("GameCube Pad", "GameCube 手柄", "GameCube 手把", "GCコントローラー");
+    return tr("Connected", "已连接", "已連線", "接続済み");
+}
+#endif
+
 class ControlsScreen : public Screen {
 public:
     ControlsScreen(App& app, int player, bool to_game, ControlsSection section, std::shared_ptr<GameOptions> options)
@@ -98,7 +112,13 @@ public:
           : ui_lang() == UiLang::ZhTw ? "玩家 " + std::to_string(player_ + 1) + " 按鍵控制"
           : ui_lang() == UiLang::Ja   ? "プレイヤー" + std::to_string(player_ + 1) + " コントローラー"
                                       : "Player " + std::to_string(player_ + 1) + " controls";
-        page_header(app, ui, title, in.device_name(player_),
+        const std::string sub =
+#ifdef __SWITCH__
+            switch_pad_label(player_);
+#else
+            in.device_name(player_);
+#endif
+        page_header(app, ui, title, sub,
                     to_game_ ? tr("Back to game", "返回游戏", "返回遊戲", "ゲームへ戻る")
                              : tr("Back", "返回", "返回", "戻る"));
         const auto& p = ui.palette();
@@ -304,6 +324,30 @@ private:
         const int p = player_;
         rows_.rows.clear();
         bound_.clear();
+        if (!to_game_) {
+            rows_.pick(tr("Player", "配置玩家", "設定玩家", "プレイヤー"),
+                       {{"0", tr("Player 1 (1P)", "玩家 1（1P）", "玩家 1（1P）", "プレイヤー1 (1P)")},
+                        {"1", tr("Player 2 (2P)", "玩家 2（2P）", "玩家 2（2P）", "プレイヤー2 (2P)")}},
+                       std::to_string(p), [this, &app](const std::string& v) {
+                           const int next = v == "1" ? 1 : 0;
+                           if (next == player_) return;
+                           if (changed_) {
+                               save(app);
+                               changed_ = false;
+                           }
+                           app.input().set_rumble(player_, {});
+                           test_left_ = 0;
+                           player_ = next;
+                       });
+#ifdef __SWITCH__
+            rows_.action(tr("Pair 2P controllers", "双人手柄配对", "雙人手把配對", "2Pコントローラー接続"),
+                         tr("Pro / Dual / Single Joy-Con", "含单边双 Joy-Con", "含單邊雙 Joy-Con", "Pro/横持ちJoy-Con"),
+                         tr("Open Switch pairing", "打开系统配对", "開啟系統配對", "接続画面を開く"), [] {
+                             input::switch_open_2p_controller_applet("1P", "2P");
+                             SDL_UpdateJoysticks();
+                         });
+#endif
+        }
         std::vector<std::pair<std::string, std::string>> devices{{"auto", tr("Automatic", "自动识别", "自動辨識", "自動")}};
         for (const std::string& n : in.device_names())
             if (std::none_of(devices.begin(), devices.end(), [&](const auto& d) { return d.first == n; })) devices.emplace_back(n, n);
