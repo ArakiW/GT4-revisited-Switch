@@ -233,12 +233,25 @@ ViewPose DriveCamera::pose(const CarState& car, const Mat4& body, std::span<cons
         // place in it, looking straight along it. Looking back turns the frame half round.
         // (The stick's look goes round the car.)
         const float heading = look_back ? heading_ + kPi : heading_ - look_, pitch = look_back ? -pitch_ : pitch_ * std::cos(look_);
+        const bool bike_chase = m.pitch != 0.0f && m.pos.z < 4.5f;
+        if (bike_chase) {
+            // Tourist Trophy motorcycle body origin sits at ride_height (~0.38 m above asphalt) rather than
+            // ground level, and mount 1 carries a downward pitch (+8 deg) at z = 3.55 m. Lower the eye slightly
+            // and pull back modestly so the full bike, rear tire contact patch, and rider fit cleanly on 16:9.
+            m.pos.y -= 0.28f;
+            m.pos.z += 0.35f;
+        }
         if (far_chase) m.pos = m.pos * 1.45f;
         const RVec level{std::sin(heading), 0, std::cos(heading)};
         const RVec right = render::cross(level, {0, 1, 0});
-        const RVec ahead = turn(level, right, pitch), up = render::cross(right, ahead);
+        RVec ahead = turn(level, right, pitch), up = render::cross(right, ahead);
         // (The place is in the model's frame: x right, y up, the front at -z.)
         p.eye = origin + right * m.pos.x + up * m.pos.y - ahead * m.pos.z;
+        if (bike_chase) {
+            const float down = -m.pitch * kPi / 180.0f;
+            ahead = turn(ahead, right, down);
+            up = render::cross(right, ahead);
+        }
         p.view = view_of(p.eye, right, up, ahead);
         p.fov = kOnBoardAngle;
         p.body_hidden = false;
@@ -373,8 +386,15 @@ gt3r::race::CustomCamera DriveCamera::preset(int view, std::span<const CameraMou
     } else if (chase(view)) { // the chase place, level along the car's heading (the far one 1.45 times as far)
         CameraMount stand_in;
         stand_in.pos = {0, 1.7f, 6.0f};
+        CameraMount m = place(kChase, stand_in);
+        const bool bike_chase = m.pitch != 0.0f && m.pos.z < 4.5f;
+        if (bike_chase) {
+            m.pos.y -= 0.28f;
+            m.pos.z += 0.35f;
+            c.pitch = -m.pitch;
+        }
         c.mount = CustomCamera::Mount::Follow;
-        c.offset = place(kChase, stand_in).pos * (view == kFarChase ? 1.45f : 1.0f) - eye0;
+        c.offset = m.pos * (view == kFarChase ? 1.45f : 1.0f) - eye0;
     } else { // another of the car's places, fixed to the body with its own turn and lens
         CameraMount stand_in;
         stand_in.pos = {0, 1.0f, 0.2f}, stand_in.zoom = 2.0503f, stand_in.flags = 5;

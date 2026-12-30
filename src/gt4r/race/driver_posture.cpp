@@ -2,6 +2,8 @@
 
 #include "gt4r/formats/model/car_model.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace gt4r::race::posture {
@@ -57,15 +59,146 @@ void special_cockpit(Cockpit& c) {
     c.handlebars = true;
 }
 
+// Detect Tourist Trophy motorcycle CAR4 files regardless of cockpit kind byte (TT uses 0x00, 0x40, 0x46, 0x50).
+bool has_tt_bike_info(ByteSpan file, const car::CarFile& car) {
+    if (!car.info || car.info + 0x54 > file.size()) return false;
+    const u32 bi = rd32(file, car.info + 0x4C);
+    if (!bi || bi + 0xE4 > file.size()) return false;
+    auto rd_f32 = [&](u32 off) {
+        float val = 0.0f;
+        std::memcpy(&val, file.data() + bi + off, 4);
+        return val;
+    };
+    const float f_rim = rd_f32(0x48), f_tr = rd_f32(0x4C);
+    const float r_rim = rd_f32(0x54), r_tr = rd_f32(0x58);
+    return f_rim > 0.10f && f_rim < 0.40f && f_tr > f_rim && f_tr < 0.55f &&
+           r_rim > 0.10f && r_rim < 0.40f && r_tr > r_rim && r_tr < 0.55f;
+}
+
+// Transform a point or direction from TT's CB_SW 20 steering-head local frame into bike body space:
+// M_20(steer) = Translate(steer_top) * RotateX(+rake) * RotateY(-steer).
+V3 tt_m20_point(const Cockpit& c, V3 local, float steer) {
+    const float cs = std::cos(steer), ss = std::sin(steer);
+    const float x = local.x.host(), y = local.y.host(), z = local.z.host();
+    const float x1 = x * cs - z * ss;
+    const float y1 = y;
+    const float z1 = x * ss + z * cs;
+    const float cr = std::cos(c.rake_rad.host()), sr = std::sin(c.rake_rad.host());
+    return {f(c.steer_top.x.host() + x1),
+            f(c.steer_top.y.host() + y1 * cr - z1 * sr),
+            f(c.steer_top.z.host() + y1 * sr + z1 * cr)};
+}
+
+V3 tt_m20_dir(const Cockpit& c, V3 local, float steer) {
+    const float cs = std::cos(steer), ss = std::sin(steer);
+    const float x = local.x.host(), y = local.y.host(), z = local.z.host();
+    const float x1 = x * cs - z * ss;
+    const float y1 = y;
+    const float z1 = x * ss + z * cs;
+    const float cr = std::cos(c.rake_rad.host()), sr = std::sin(c.rake_rad.host());
+    const float ox = x1, oy = y1 * cr - z1 * sr, oz = y1 * sr + z1 * cr;
+    const float len = std::sqrt(ox * ox + oy * oy + oz * oz);
+    if (len < 1e-6f) return {f(0), f(-1), f(0)};
+    return {f(ox / len), f(oy / len), f(oz / len)};
+}
+
+// Compute live rubber-grip centerlines and inward handlebar tube axes (pointing toward steering stem = thumb +Z)
+// in bike body space for a given steering angle.
+void tt_grips_for_steer(const Cockpit& c, float steer, V3 (&grip)[2], V3 (&bar_in)[2]) {
+    for (int k = 0; k < 2; ++k) {
+        V3 bar = tt_m20_dir(c, c.grip_axis_local[k], steer);
+        // grip_axis_local points outward toward bar ends (-X left, +X right); invert so bar_in ALWAYS points inward
+        // toward the steering stem (+X for left k=0, -X for right k=1 in bike space).
+        float ix = -bar.x.host(), iy = -bar.y.host(), iz = -bar.z.host();
+        if ((k == 0 && ix < 0.0f) || (k == 1 && ix > 0.0f)) ix = -ix, iy = -iy, iz = -iz;
+        bar_in[k] = {f(ix), f(iy), f(iz)};
+        grip[k] = tt_m20_point(c, c.grip_local[k], steer);
+    }
+}
+
+// Tourist Trophy motorcycle cockpit (kinds 0x00, 0x40, 0x46, 0x50): read exact steering head, rake,
+// saddle profile, CB_SW 20 clip-on grips & bar axes, and footpegs from bike_info (info +0x4C).
+void tt_motorcycle_cockpit(Cockpit& c, ByteSpan file, const car::CarFile& car) {
+    const auto v = [](float x, float y, float z) { return V3{f(x), f(y), f(z)}; };
+    const u32 bi = (car.info && car.info + 0x50 <= file.size()) ? rd32(file, car.info + 0x4C) : 0;
+    c.handlebars = true;
+    c.no_heave = true;
+    c.is_tt_bike = true;
+    c.style = 2;
+    c.wheel_radius = f(0.24f);
+    c.column = v(0.0f, 0.40f, 0.916f);
+    c.lever_scale = c.scale_78 = f(0.1213f);
+    if (bi && bi + 0xE4 <= file.size()) {
+        c.steer_top = read_v(file, bi + 0x04);
+        const V3 steer_bot = read_v(file, bi + 0x10);
+        c.rake_rad = f(std::atan2(-(steer_bot.z.host() - c.steer_top.z.host()),
+                                  -(steer_bot.y.host() - c.steer_top.y.host())));
+        c.seat_front = read_v(file, bi + 0x78);
+        c.seat_center = read_v(file, bi + 0x84);
+        c.seat_rear = read_v(file, bi + 0x90);
+        c.grip_local[1] = read_v(file, bi + 0x9C);
+        c.grip_axis_local[1] = read_v(file, bi + 0xA8);
+        c.grip_local[0] = read_v(file, bi + 0xB4);
+        c.grip_axis_local[0] = read_v(file, bi + 0xC0);
+        c.peg[1] = read_v(file, bi + 0xCC);
+        c.peg[0] = read_v(file, bi + 0xD8);
+    } else {
+        c.steer_top = v(0.0f, 0.5232f, -0.4920f);
+        c.rake_rad = f(0.4416f);
+        c.seat_front = v(0.0f, 0.4046f, 0.0934f);
+        c.seat_center = v(0.0f, 0.4304f, 0.2672f);
+        c.seat_rear = v(0.0f, 0.4857f, 0.4150f);
+        c.grip_local[0] = v(-0.2433f, -0.0607f, -0.0007f);
+        c.grip_local[1] = v(0.2433f, -0.0607f, -0.0007f);
+        c.grip_axis_local[0] = v(-0.7984f, -0.2302f, 0.5564f);
+        c.grip_axis_local[1] = v(0.7984f, -0.2302f, 0.5564f);
+        c.peg[0] = v(-0.2159f, -0.0241f, 0.1947f);
+        c.peg[1] = v(0.2159f, -0.0241f, 0.1947f);
+    }
+    // Rest-pose grips in body space (M_20(0) * grip_local) and inward bar axes (thumb +Z).
+    tt_grips_for_steer(c, 0.0f, c.grip, c.grip_axis);
+    // Forward-control scooters (kind 0x46) and cruisers have pegs well ahead of seat_center.
+    c.tt_forward_pegs = (c.kind == 0x46) || (c.peg[0].z.host() < c.seat_center.z.host() - 0.22f);
+    // e3rider00/rmrider00 LOWER_SPINE bottom sits 7.0 cm below PELVIS origin; placing PELVIS 5.5 cm above
+    // the saddle crown (6.2 cm on wide scooter seats) seats the rider's glutes flush on the pad with zero air gap
+    // and clear of seat_rear / tail cowl.
+    const float t_seat = c.tt_forward_pegs ? 0.52f : 0.36f;
+    const float seat_lift = c.tt_forward_pegs ? 0.062f : 0.055f;
+    const float sx = c.seat_front.x.host() + (c.seat_center.x.host() - c.seat_front.x.host()) * t_seat;
+    const float sy = c.seat_front.y.host() + (c.seat_center.y.host() - c.seat_front.y.host()) * t_seat + seat_lift;
+    const float sz = c.seat_front.z.host() + (c.seat_center.z.host() - c.seat_front.z.host()) * t_seat - 0.030f;
+    c.seat = v(sx, sy, sz);
+    // Ankle targets offset above and behind footpegs so boot arch/ball (Z_local ~ +0.09 m, Y_local ~ -0.025 m)
+    // rests squarely ON TOP of the footpegs/floorboards.
+    const float ankle_up = c.tt_forward_pegs ? 0.052f : 0.044f;
+    const float ankle_back = c.tt_forward_pegs ? 0.065f : 0.085f;
+    for (int k = 0; k < 2; ++k)
+        c.pedal[k] = v(c.peg[k].x.host(), c.peg[k].y.host() + ankle_up, c.peg[k].z.host() + ankle_back);
+    c.wheel = {f(0.0f), c.grip[0].y, c.grip[0].z};
+    c.lever = c.place_6c = c.grip[0];
+    // Unified forward-lean angle derived from pelvis-to-grip geometry so elbows hold an athletic bend (~30-45 deg):
+    // cruisers/scooters sit upright (~0.24-0.36 rad), streetbikes ~0.50-0.75, sport/GP bikes crouch ~0.92-1.12 rad.
+    const float dy = c.grip[0].y.host() - c.seat.y.host();
+    const float dz = c.seat.z.host() - c.grip[0].z.host();
+    float base = std::clamp(0.48f + (dz - 0.40f) * 1.45f - dy * 1.45f, 0.22f, 1.06f);
+    if (c.kind == 0x50) base = std::clamp(base + 0.08f, 0.88f, 1.12f); // GP racers crouch deeper
+    c.recline = f(base);
+    c.sport_tuck = f(c.tt_forward_pegs ? 0.10f : (base > 0.65f ? 0.22f : 0.18f));
+}
+
 } // namespace
 
 Cockpit read_posture_cockpit(ByteSpan file, bool co_driver) {
     const car::CarFile car = car::CarFile::parse(file);
     if (!car.info || car.info + 0x58 > file.size()) throw FormatError("car file without an info block");
-    const u32 parts = rd32(file, car.info + 0x50);
-    if (!parts || parts + 0x100 > file.size()) throw FormatError("car file without a parts block");
     Cockpit c;
     c.kind = file[car.info + 2];
+    if (c.kind == 0x40 || c.kind == 0x46 || c.kind == 0x50 || has_tt_bike_info(file, car)) {
+        tt_motorcycle_cockpit(c, file, car);
+        return c;
+    }
+    const u32 parts = rd32(file, car.info + 0x50);
+    if (!parts || parts + 0x100 > file.size()) throw FormatError("car file without a parts block");
     c.wheel = read_v(file, parts);
     c.column = read_v(file, parts + 0x0C);
     c.wheel_radius = read_f(file, parts + 0x18);
@@ -183,6 +316,22 @@ PostureInput still_posture(const Cockpit& c) {
     const int hand = set_places(p, c, V3{});
     p.pos = V3{};
     k.wheel_angle = f(0);
+    if (c.is_tt_bike) {
+        k.tt_bike_rig = 1;
+        k.fixed_recline = 1;
+        k.recline_max = f(1.28f);
+        k.recline = c.recline;
+        k.spine_length = f(-0.025f);
+        k.elbow[0] = k.elbow[1] = f(0.32f);
+        k.knee[0] = k.knee[1] = f(0.18f);
+        k.heel_tilt[0] = k.heel_tilt[1] = f(c.tt_forward_pegs ? -0.18f : 0.12f);
+        k.head_yaw_range = f(0.85f);
+        k.head_pitch = f(-0.06f);
+        in.gaze.kind = 1;
+        in.gaze.at = {c.seat.x, f(c.seat.y.host() + 0.55f), f(c.seat.z.host() - 12.0f)};
+        return in;
+    }
+    if (c.handlebars && c.style == 2) k.recline_max = f(1.05f);
     const F a = p.steer_low + f(0);
     k.recline = k.fixed_recline ? a : clamp(a, k.recline_min, k.recline_max);
     k.phase_steer[0] = f(0);
@@ -300,6 +449,53 @@ PostureInput driving_posture(const Cockpit& c, const DriverRecord& r, V3 pos, V3
         move_feet = false;
     }
     if (co_driver) k.free_hands = 1;
+    if (c.is_tt_bike) {
+        // Dedicated Tourist Trophy motorcycle posture: live handlebar-tracking grips (M_20(steer)),
+        // fixed forward crouch + speed aero tuck, cornering hang-off (hip slide, torso lean, inside knee out),
+        // flat boots on footpegs, and horizon-leveled apex gaze.
+        const float steer = r.at(0x34).host();
+        const float tuck = std::clamp(r.at(0x9C).host(), 0.0f, 1.0f);
+        const float hip_x = r.at(0x14).host(); // + = right in bike space
+        const float hip_back = r.at(0x18).host(); // + = back toward seat_rear during tuck
+        const Quat car_turn = from_euler(angles.x, angles.y, angles.z);
+        p.pos = pos;
+        p.turn = mul(car_turn, half_turn());
+        // Place seat with subtle cornering lateral shift and tuck slide (in bike space before turned_about).
+        set_places(p, c, V3{f(hip_x), f(-0.012f * tuck), f(hip_back)});
+        // Update live handlebar grips & orthogonal palm normals for the exact current steering angle!
+        V3 live_grip[2], live_palm[2];
+        tt_grips_for_steer(c, steer, live_grip, live_palm);
+        for (int n = 0; n < 2; ++n) {
+            p.grip[n] = turned_about(live_grip[n]);
+            p.grip_axis[n] = turned_about(live_palm[n]);
+        }
+        p.wheel = turned_about({f(0.0f), live_grip[0].y, live_grip[0].z});
+        k.tt_bike_rig = 1;
+        k.fixed_recline = 1;
+        k.recline_max = f(1.28f);
+        k.recline = f(std::clamp(c.recline.host() + tuck * c.sport_tuck.host(), 0.20f, 1.26f));
+        k.spine_length = f(-0.025f - 0.020f * tuck);
+        k.raw_lean = 1;
+        k.lean = clamp(r.at(0x08), f(-0.52f), f(0.52f));
+        k.twist = clamp(r.at(0x88), f(-0.40f), f(0.40f));
+        k.pelvis_roll = clamp(r.at(0xA8), f(-0.28f), f(0.28f));
+        k.wheel_angle = r.at(0x34);
+        k.elbow[0] = k.elbow[1] = f(0.32f - 0.06f * tuck);
+        k.knee[0] = clamp(r.at(0xE4), f(0.10f), f(0.68f));
+        k.knee[1] = clamp(r.at(0xE8), f(0.10f), f(0.68f));
+        k.heel_tilt[0] = k.heel_tilt[1] = f(c.tt_forward_pegs ? -0.18f : 0.12f);
+        k.head_yaw_range = f(0.85f);
+        k.head_up_part = clamp(r.at(0x64), zero, one);
+        k.head_pitch = f(-0.07f - 0.05f * tuck);
+        k.head_roll = r.at(0x00);
+        F s, cs;
+        ee::sincos(-r.at(0x68), s, cs);
+        k.head_up = rotate(car_turn, {zero, cs, s});
+        in.has_gaze = true;
+        in.gaze.kind = 1;
+        in.gaze.at = {r.at(0x58), r.at(0x5C), r.at(0x60)};
+        return in;
+    }
     const int style = c.style;
     F seat_up = zero, seat_back = zero, lean_more = zero;
     if (style == 1) {
@@ -310,6 +506,7 @@ PostureInput driving_posture(const Cockpit& c, const DriverRecord& r, V3 pos, V3
         const F slope = inv * f(-0.199999988f), at = inv * ((most * f(0.099999994f)) - (least * f(-0.099999994f)));
         seat_back = ((r.at(0x14) * f(-0.049999997f)) + zero) + clamp((slope * r.at(0x0C)) + at, f(-0.099999994f), f(0.099999994f));
     }
+    if (c.handlebars && c.style == 2) k.recline_max = f(1.05f);
     if (style == 3) {
         k.grip_kind = 1;
         lean_more = r.at(0x9C) + zero;
@@ -391,7 +588,8 @@ PostureInput driving_posture(const Cockpit& c, const DriverRecord& r, V3 pos, V3
         other = hand != 0 ? r.at(0x38) : r.at(0x3C);
         if (move_lever) {
             k.gesture_offset[0] = style == 5 ? column_lever_offset(c, motion) : lever_offset(c, motion);
-            if (style == 3) {
+            if (c.handlebars && c.style == 2) k.recline_max = f(1.05f);
+    if (style == 3) {
                 k.gesture_offset[1] = second_lever_offset(c, r.at(0xC4));
                 k.gesture_offset[2] = third_lever_offset(r.at(0xD4));
             }

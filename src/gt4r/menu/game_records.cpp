@@ -79,11 +79,18 @@ std::string date_text(const Bytes& b, size_t o, bool day_first) {
     return t;
 }
 
-// The license tests' units (0x4323D0): "us" dropped; l + category + number: 0b, 0a, ib, ia,
-// 0s by 16, then the coffee breaks (0c) and the missions (0m).
+// The license tests' units (0x4323D0): "us"/"tw" dropped; l + category + number: GT4 0b, 0a, ib, ia,
+// 0s by 16, then coffee breaks (0c) and missions (0m); Tourist Trophy t1..t4 by 10.
 int license_unit(std::string label) {
     if (label.size() >= 8) label = label.substr(2);
     if (label.size() < 4 || label[0] != 'l') return -1;
+    static const char* const tt_cats[4] = {"t1", "t2", "t3", "t4"};
+    for (int i = 0; i < 4; ++i)
+        if (label.compare(1, 2, tt_cats[i]) == 0) {
+            const int n = std::atoi(label.c_str() + 3);
+            const int unit = i * 10 + n - 1;
+            return unit >= 0 && unit < int(kLicenseUnits) ? unit : -1;
+        }
     static const char* const cats[7] = {"0b", "0a", "ib", "ia", "0s", "0c", "0m"};
     int cat = -1;
     for (int i = 0; i < 7; ++i)
@@ -92,6 +99,11 @@ int license_unit(std::string label) {
     const int n = std::atoi(label.c_str() + 3);
     const int unit = cat < 5 ? cat * 16 + n - 1 : cat == 5 ? 79 + n : 84 + n;
     return unit >= 0 && unit < int(kLicenseUnits) ? unit : -1;
+}
+
+int license_test_count(const std::string& cat) {
+    if (cat == "lt1" || cat == "lt2" || cat == "lt3" || cat == "lt4") return 10;
+    return 16;
 }
 
 // Every test 1 .. `last` of a license's category ("l0b", ...) by a rule on its unit's type and result (0x430B58 on).
@@ -117,16 +129,18 @@ int machine_test_unit(const std::string& name) {
 }
 
 bool license_all_bronze(Database& d, const GameState& s, const std::string& cat) {
-    return all_tests(d, s, cat, 16, [](u32, u32 r) { return r != 15 && r <= 11; });
+    return all_tests(d, s, cat, license_test_count(cat), [](u32, u32 r) { return r != 15 && r <= 11; });
 }
 
 bool license_passed(Database& d, const GameState& s, const std::string& cat) {
-    return all_tests(d, s, cat, 16, [](u32 t, u32 r) { return t == 1 ? r < 13 : (t == 2 || t == 3) && r == 0; });
+    return all_tests(d, s, cat, license_test_count(cat), [](u32 t, u32 r) { return t == 1 ? r < 13 : (t == 2 || t == 3) && r == 0; });
 }
 
 bool event_aspec_allowed(Database& d, const GameState& s, u8 license) {
     static const char* const kCategories[5] = {"l0b", "l0a", "lib", "lia", "l0s"};
+    static const char* const kTTCategories[4] = {"lt1", "lt2", "lt3", "lt4"};
     if (license == 0) return true;
+    if (license <= 4 && d.race_unit("lt10001") >= 0) return license_passed(d, s, kTTCategories[license - 1]);
     return license <= 5 && license_passed(d, s, kCategories[license - 1]);
 }
 
@@ -135,8 +149,9 @@ void hold_every_license(Runtime& rt) {
     if (!n) return;
     Database& d = n->db();
     GameState& s = rt.game();
-    for (const char* cat : {"l0b", "l0a", "lib", "lia", "l0s"})
-        for (int i = 1; i <= 16; ++i) {
+    for (const char* cat : {"l0b", "l0a", "lib", "lia", "l0s", "lt1", "lt2", "lt3", "lt4"}) {
+        const int last = license_test_count(cat);
+        for (int i = 1; i <= last; ++i) {
             char label[16];
             std::snprintf(label, sizeof label, "%s%04d", cat, i);
             const int unit = d.race_unit(label);
@@ -144,6 +159,7 @@ void hold_every_license(Runtime& rt) {
             u32& w = s.race_units[size_t(unit)];
             w = (w & ~0xFFFu) | 1u | 9u << 4 | 9u << 8; // run, gold (as the save editor's gold)
         }
+    }
 }
 
 // The unit of a course (0x433C10; GameState::course_unit): the units kept in order of the course's code, one made there
@@ -358,17 +374,22 @@ void install_records(GameNatives& n, Object& g, script::Module& menu) {
         if (!db().row("RACE", label).empty()) return race_unit(&s->mod_race_units.emplace(label, 0xFFF0u).first->second);
         return Value{};
     });
-    // The license predicates: tests 1 .. 16 (or 15) of a category ("l0b", ...), each by a rule.
+    // The license predicates: tests 1 .. 16 (10 for TT lt1..lt4) of a category, each by a rule.
     auto all = [s, db](const std::string& cat, int last, auto rule) { return all_tests(db(), *s, cat, last, rule); };
     race_record->method("isLicensePerfect", [all](Vm&, const Value&, Args a) {
-        return number(all(arg_text(a, 0), 16, [](u32 t, u32 r) { return t == 1 ? r == 9 : (t == 2 || t == 3) && r == 0; }));
+        const std::string cat = arg_text(a, 0);
+        return number(all(cat, license_test_count(cat), [](u32 t, u32 r) { return t == 1 ? r == 9 : (t == 2 || t == 3) && r == 0; }));
     });
     race_record->method("isLicenseAllSilver", [all](Vm&, const Value&, Args a) {
-        return number(all(arg_text(a, 0), 16, [](u32 t, u32 r) { return r != 15 && (t == 1 ? r < 11 : (t == 2 || t == 3) && r < 2); }));
+        const std::string cat = arg_text(a, 0);
+        return number(all(cat, license_test_count(cat), [](u32 t, u32 r) { return r != 15 && (t == 1 ? r < 11 : (t == 2 || t == 3) && r < 2); }));
     });
     race_record->method("isLicensePassed", [s, db](Vm&, const Value&, Args a) { return number(license_passed(db(), *s, arg_text(a, 0))); });
     race_record->method("isLicenseAllBronze", [s, db](Vm&, const Value&, Args a) { return number(license_all_bronze(db(), *s, arg_text(a, 0))); });
-    race_record->method("canTryLastLicense", [all](Vm&, const Value&, Args a) { return number(all(arg_text(a, 0), 15, [](u32, u32 r) { return r != 15 && r <= 11; })); });
+    race_record->method("canTryLastLicense", [all](Vm&, const Value&, Args a) {
+        const std::string cat = arg_text(a, 0);
+        return number(all(cat, license_test_count(cat) - 1, [](u32, u32 r) { return r != 15 && r <= 11; }));
+    });
     // isMissionClear("from,to", result): every mission of the range at least that result.
     race_record->method("isMissionClear", [s, db](Vm&, const Value&, Args a) {
         const std::string range = arg_text(a, 0);

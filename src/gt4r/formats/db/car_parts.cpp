@@ -1,5 +1,7 @@
 #include "gt4r/formats/db/car_parts.h"
 
+#include <cstring>
+
 namespace gt4r::db {
 
 namespace {
@@ -47,11 +49,21 @@ std::optional<CarParts> car_parts(SpecDb& db, const std::string& car_label) {
 
 std::optional<Chassis> Chassis::read(ByteSpan r) {
     if (r.size() < 0x25) return std::nullopt;
+    const bool tt = r.size() >= 0x75 && rd16(r, 0x00) == 0 && rd16(r, 0x50) >= 800 && rd16(r, 0x50) <= 3000;
+    const size_t b = tt ? 0x50u : 0u;
+    if (r.size() < b + 0x1F) return std::nullopt;
     Chassis c;
-    c.length_mm = rd16(r, 0x00), c.height_mm = rd16(r, 0x02), c.wheelbase_mm = rd16(r, 0x04), c.weight_kg = rd16(r, 0x06);
-    c.grip_front = rd16(r, 0x0E), c.grip_rear = rd16(r, 0x10);
-    for (size_t a = 0; a < 2; ++a) c.outer_width_mm[a] = rd16(r, 0x12 + 2 * a), c.wheel_top_mm[a] = rd16(r, 0x16 + 2 * a);
-    c.front_weight_pct = r[0x1C], c.yaw_inertia = r[0x1D], c.cog_height_mm = r[0x1E];
+    c.length_mm = rd16(r, b + 0x00), c.height_mm = rd16(r, b + 0x02), c.wheelbase_mm = rd16(r, b + 0x04), c.weight_kg = rd16(r, b + 0x06);
+    if (tt && c.wheelbase_mm == 0) {
+        float rz = 0.0f, fz = 0.0f;
+        std::memcpy(&rz, r.data() + 0x0C, 4);
+        std::memcpy(&fz, r.data() + 0x14, 4);
+        const float dz = fz - rz;
+        c.wheelbase_mm = (dz > 0.8f && dz < 2.5f) ? u16(dz * 1000.0f + 0.5f) : u16(1400);
+    }
+    c.grip_front = rd16(r, b + 0x0E), c.grip_rear = rd16(r, b + 0x10);
+    for (size_t a = 0; a < 2; ++a) c.outer_width_mm[a] = rd16(r, b + 0x12 + 2 * a), c.wheel_top_mm[a] = rd16(r, b + 0x16 + 2 * a);
+    c.front_weight_pct = r[b + 0x1C], c.yaw_inertia = r[b + 0x1D], c.cog_height_mm = r[b + 0x1E];
     return c;
 }
 

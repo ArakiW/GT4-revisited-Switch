@@ -48,6 +48,8 @@ public:
 
     // The disc is Gran Turismo 4 Spec II, whose module changes the program as it starts (docs/formats/spec_ii.md).
     bool spec_ii() const { return spec_ii_; }
+    // The disc is Tourist Trophy (PS2 motorcycle physics tables & 2-wheel SpecDB layout).
+    bool tourist_trophy() const { return tourist_trophy_; }
     // The program as its file has it, before the module's changes (tools/gt4diff runs that).
     Program without_module() const {
         Program p = *this;
@@ -89,6 +91,7 @@ private:
     bool known_ = false, ours_ = false, release_known_ = false, prologue_ = false;
     bool scaj20066_ = false; // Prologue's Traditional Chinese build: a read outside our tables is at its own place
     bool spec_ii_ = false;
+    bool tourist_trophy_ = false;
     Release release_ = Release::Us;
     std::string issue_ = "no program";
 };

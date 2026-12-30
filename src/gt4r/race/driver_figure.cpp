@@ -94,7 +94,18 @@ DriverModels::DriverModels(render::GpuContext& ctx, ByteSpan set, const std::str
     bound_.resize(parts_.size());
     if (!bones_.empty()) skin_ = mdls::SkinTable::of(set);
     if (parts_.empty()) return;
-    mdls::Converted converted(set, mdls::Scene{});
+    mdls::Scene sc;
+    for (const DriverPart& p : parts_) {
+        if (p.node == posture::kLHand || p.node == posture::kRHand) {
+            // Tourist Trophy riders (e3rider00/rmrider00) store straight open fingers in key0 and curled
+            // handlebar-gripping fingers in key1 (morph weight registers 0 & 2).
+            sc.morph_weight = 0.92f;
+            sc.morph_weights[0] = 0.92f;
+            sc.morph_weights[2] = 0.92f;
+            break;
+        }
+    }
+    mdls::Converted converted(set, sc);
     for (size_t i = 0; i < parts_.size(); ++i) {
         gt3r::gtm1::Options o;
         o.node = int(parts_[i].model);

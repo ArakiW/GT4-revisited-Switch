@@ -316,7 +316,8 @@ void install_logger_natives(Runtime& rt, script::Module& menu) {
                     if (std::shared_ptr<GameNatives> n = natives_of(*r)) {
                         const std::optional<sim::ShowroomFigures> f = n->db().stock_showroom(i->car);
                         const ByteSpan row = n->db().car_row(i->car);
-                        if (f && !(row.size() > 0x12 && (row[0x12] & 8))) ps = float(gt3r::ee::to_int(f->power));
+                        const size_t flag_off = row.size() >= 0x1B ? 0x14 : 0x12;
+                        if (f && !(row.size() > flag_off && (row[flag_off] & 8))) ps = float(gt3r::ee::to_int(f->power));
                     }
                 } catch (const std::exception&) {
                 }

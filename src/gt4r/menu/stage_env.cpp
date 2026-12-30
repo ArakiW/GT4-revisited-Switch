@@ -14,6 +14,7 @@ float dot(const V& a, const V& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[
 
 // A texture's colour at (u, v), bilinear, kept at its edges; 0..255 with the alpha.
 std::array<float, 4> texel(const gt3r::scene::Texture& t, float u, float v) {
+    if (!t.width || !t.height || t.rgba.size() < size_t(t.width) * t.height) return {0, 0, 0, 255};
     const float x = u * float(t.width) - 0.5f, y = v * float(t.height) - 0.5f;
     const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
     const float fx = x - float(x0), fy = y - float(y0);

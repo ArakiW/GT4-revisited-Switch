@@ -893,6 +893,11 @@ Vm::Vm(Loader loader) : loader_(std::move(loader)) {
     auto object = std::make_shared<Module>();
     object->name = "Object", object->parent = root_, object->is_class = true;
     root_->define("Object", Value::of(Kind::Module, object));
+    // Constructible dynamic Module (used by Tourist Trophy ClosetRoot::equipment_lists = Module()).
+    auto mod_cls = std::make_shared<Module>();
+    mod_cls->name = "Module", mod_cls->parent = root_, mod_cls->is_class = true;
+    mod_cls->construct = [](Vm&, Args) { return Value::of(Kind::Module, std::make_shared<Module>()); };
+    root_->define("Module", Value::of(Kind::Module, mod_cls));
 }
 
 Vm::~Vm() {

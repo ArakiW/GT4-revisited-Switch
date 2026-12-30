@@ -77,8 +77,9 @@ void add_to(GameNatives& n, const std::shared_ptr<Module>& fresh, const std::sha
         const db::ModCarDef* def = mods.def(label);
         const ByteSpan row = d.car_row(label);
         if (!def || row.size() < 0x18) continue;
-        const auto m = d.names.makers.find(row[0x0F]);
-        const auto t = d.names.tuners.find(row[0x10]);
+        const size_t shift = row.size() >= 0x1B ? 2 : 0;
+        const auto m = d.names.makers.find(row[0x0F + shift]);
+        const auto t = d.names.tuners.find(row[0x10 + shift]);
         const std::string maker = m != d.names.makers.end() ? m->second : std::string();
         const std::string brand = t != d.names.tuners.end() ? t->second : std::string();
         if (arcade) {

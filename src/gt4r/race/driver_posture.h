@@ -39,6 +39,16 @@ struct Cockpit {
     bool handlebars = false;
     V3 grip[2]{}, grip_axis[2]{};
     bool no_heave = false;       // vtable slot 47
+    // Exact Tourist Trophy motorcycle cockpit geometry from CAR4 info +0x4C (bike_info).
+    bool is_tt_bike = false;
+    bool tt_forward_pegs = false; // scooters / cruisers with floorboards or forward footpegs
+    V3 steer_top{};               // bi +0x04: steering head pivot in body space
+    F rake_rad{};                 // steering rake angle (radians)
+    V3 seat_front{}, seat_center{}, seat_rear{}; // bi +0x78, +0x84, +0x90 (saddle surface)
+    V3 grip_local[2]{};           // bi +0xB4 (left), +0x9C (right) in CB_SW 20 steering-head space
+    V3 grip_axis_local[2]{};      // bi +0xC0 (left), +0xA8 (right) handlebar tube axis in CB_SW 20 space
+    V3 peg[2]{};                  // bi +0xD8 (left), +0xCC (right) footpeg positions in body space
+    F sport_tuck{};               // max extra forward tuck at high speed (radians)
 };
 // Throws FormatError on a car file without an info or a parts block. `co_driver`: the other seat's.
 Cockpit read_posture_cockpit(ByteSpan car_file, bool co_driver);

@@ -199,6 +199,17 @@ PadTables pad_tables(const Program& program, u8 course_road) {
     for (u32 k = 0; k < 4; ++k) t.lean_force[k] = w(0x620730 + 4 * k), t.lean_steer[k] = w(0x62078C + 4 * k);
     for (u32 k = 0; k < 5; ++k) t.lean_follow[k] = w(0x620748 + 4 * k);
     t.lean_rate_max = w(0x62079C), t.lean_yaw = w(0x6207A0), t.special_blend = w(0x6207B4);
+    if (program.tourist_trophy()) {
+        // Tourist Trophy 2-wheel lean & handlebar steering dynamics:
+        // Note w0.force_a and camber_force[0] are in Newtons (500..2000 N); scaling lean_force[1..2]
+        // to 0.004 with a critically-damped handlebar spring/damper (420 / 40, zeta ~0.98, 60 Hz roots +0.42/+0.80)
+        // preserves realistic trail self-alignment without overpowering rider steering authority.
+        t.lean_force = {F(0.85f), F(0.004f), F(0.004f), F(0.04f)};
+        t.lean_follow = {F(48.0f), F(14.0f), F(10.0f), kTwoPi, F(2.40f)};
+        t.lean_steer = {F(420.0f), F(360.0f), F(40.0f), F(38.0f)};
+        t.lean_rate_max = kTwoPi;
+        t.lean_yaw = F(0.24f);
+    }
     for (u32 k = 0; k < 5; ++k) { // 0x3F1790
         t.pace_shift[k] = u8((s32(gt3r::s8(program.b(0x622088 + k))) * 128 + 0x3200) / 100);
         t.pace_brake[k] = f_of(program.b(0x622090 + k)) / kHundred, t.pace_corner[k] = f_of(program.b(0x622098 + k)) / kHundred;
@@ -544,10 +555,20 @@ void steer_command(ex::Car& c, sim::Extra& xx, const WheelLayout& l, const PadTa
 void lean_steer(ex::Car& c, sim::Extra& xx, const PadTables& t, const SteerTables& g, const PadFrame& f) {
     InputExtra& x = xx.input;
     const F dt = c.dt;
-    const F s = (-f_of(f.steer)) * kStick;
-    const F a = ex::atan2(behaviour(), s, kOne);
+    // Handle both analog stick (f.flags & 1: f.steer in [-4096, +4096]) and digital D-pad
+    // (!(f.flags & 1): f.steer is +2 for Left, -2 for Right). Positive f.steer = Left -> s < 0.
+    F s;
+    if (!(f.flags & 1)) s = f.steer > 0 ? kMinusOne : f.steer < 0 ? kOne : k0;
+    else s = (-f_of(f.steer)) * kStick;
+    // Scale target lean smoothly from upright at walking speed (< 5 km/h) up to full ~49 deg lean above ~41 km/h.
+    const float spd_f = std::max(c.speed.host(), 0.0f);
+    const float lean_scale = std::clamp((spd_f - 1.5f) / 10.0f, 0.0f, 1.0f);
+    const F a = ex::atan2(behaviour(), s * F(1.15f * lean_scale), kOne);
     const F tilt = c.roll - c.ground_roll;
-    F aim = t.lean_follow[4] * ((-a) - tilt);
+    // Negative-feedback PD lean tracking: when steer > 0 (left), a < 0 (left lean target); (tilt - a) > 0 drives
+    // in_line_x65c > 0 -> -in_line_x65c * in_line[0] < 0 (leans left toward a, and restores upright when a == 0).
+    // Include roll_rate lead damping (+0.40 * roll_rate) so fast transitions settle at target lean without bouncing.
+    F aim = t.lean_follow[4] * (tilt - a) + F(0.45f) * c.roll_rate;
     if (kOne < aim) aim = kOne;
     else if (aim < kMinusOne) aim = kMinusOne;
     // the lean's follower (F + 0x65C, its rate F + 0x660)
@@ -575,10 +596,25 @@ void lean_steer(ex::Car& c, sim::Extra& xx, const PadTables& t, const SteerTable
         const F camber = (xx.tires.camber_force[0] * t.lean_force[2]) * cos_tilt;
         torque = ((torque - roll_lean) - force) - camber;
     }
-    const F yaw = s - (c.speed * c.yaw_rate) / kGravity;
+    // Negative-feedback lateral-G / yaw-rate tracking coupled with current lean angle:
+    // Blending stick demand with tan(tilt) at speed couples cornering G to actual lean so chicane
+    // flicks and corner exits naturally enlist centrifugal force instead of fighting the lean transition,
+    // while keeping direct kinematic steering at walking/U-turn speeds (lean_scale -> 0).
+    // Add the front wheel's velocity direction (w0.slip_dir, NOT slip_angle which cancels steer_cmd) so
+    // w0.steer = target * factor tracks slip_dir + desired_beta (Ackermann + peak cornering slip + slide catch).
+    const float g_stick = s.host() * 1.30f;
+    const float g_lean = std::clamp(std::tan(tilt.host()), -1.35f, 1.35f);
+    const float w_lean = 0.50f * lean_scale;
+    const float g_cmd = (1.0f - w_lean) * g_stick + w_lean * g_lean;
+    const F yaw = F(g_cmd) + (c.speed * c.yaw_rate) / kGravity;
     const F factor = gt3r::ee::cos(g.lean_gain[xx.steer.lean_row < 3 ? xx.steer.lean_row : 0]) * (kThree - (cos_tilt + cos_tilt));
-    F target = (-t.lean_yaw) * yaw + c.t[0].slip_angle / factor;
-    const F full = c.p.max_lock;
+    const float beta_max = std::clamp(0.10f + 1.8f / (spd_f + 4.0f), 0.12f, 0.50f);
+    const float desired_beta = std::clamp(((-t.lean_yaw) * yaw).host(), -beta_max, beta_max);
+    const float slip_ref = (spd_f > 1.0f && w0.slip_fade.host() > 0.0f) ? std::clamp(w0.slip_dir.host(), -0.75f, 0.75f) : 0.0f;
+    F target = F(slip_ref + desired_beta) / factor;
+    // Speed-sensitive fork lock envelope: full 40 deg at walking speed, smooth slide-catching headroom at high speed.
+    const float bike_lock = std::clamp(0.70f / (1.0f + spd_f * 0.025f), 0.16f, c.p.max_lock.host());
+    const F full = F(bike_lock);
     if (full < target) target = full;
     else if (target < -full) target = -full;
     const F cmd = c.steer_cmd, d = target - cmd;
@@ -596,6 +632,7 @@ void lean_steer(ex::Car& c, sim::Extra& xx, const PadTables& t, const SteerTable
     c.steer_cmd = next_cmd;
     if (full < next_cmd) c.steer_cmd = full, rate = k0;
     else if (next_cmd < -full) c.steer_cmd = -full, rate = k0;
+    x.steer_view = steer_unit(c.steer_cmd);
 }
 
 void pad_clutch(ex::Car& c, const PadFrame& f, u8 style, bool pedal) {

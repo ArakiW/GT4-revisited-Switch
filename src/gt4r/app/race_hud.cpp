@@ -128,9 +128,11 @@ struct RaceHud::Impl {
     std::map<std::string, menu::FontSpacing> spacing; // the fonts' GT4 spacing (FT01 +0x14, +0x15) by name
     gt3r::text::FontFile menu_fonts; // the movies' (font/menu.fnt)
     gt3r::text::FontFile race_fonts; // the movies' on Prologue's disc (font/race.fnt: FC_16 .. FC_48, DC_12)
+    gt3r::text::FontFile tt_fonts;   // Tourist Trophy's meter fonts (font/tw_TTsystem.fnt: TTmeter, TToddmeter)
     // Prologue's disc: its movies' fonts and their wide-picture rule. (Every Gran Turismo 4 disc carries font/race.fnt and
     // Prologue's movies too, which its program does not use: the disc decides, not the files.)
     bool prologue = false;
+    bool tt_hud = false;
     std::map<std::pair<const race::StrobeMovie*, size_t>, SDL_Texture*> movie_textures;
     std::map<std::pair<const race::StrobeMovie*, size_t>, SDL_Texture*> gradient_textures; // (a gradient's ramp, 256 x 1)
     Bytes pack_file;
@@ -365,6 +367,7 @@ struct RaceHud::Impl {
         return {};
     }
     void draw_chase_panel(const HudState& s);
+    void draw_tt_panel(const HudState& s);
     void draw_hybrid_panel(const HudState& s);
     void draw_driver_panel(const HudState& s);
     void draw_bars(const HudState& s, float x, float y);
@@ -443,6 +446,17 @@ RaceHud::RaceHud(App& app, ByteSpan gtcm) : impl_(std::make_unique<Impl>()) {
         for (const gt3r::text::LatinFont& f : m.race_fonts.fonts) m.font_by_name.emplace(f.name, &f);
         // The region's pack: the disc's own region first.
         const DiscInfo& info = app.disc()->info();
+        const bool is_tt = info.game == Game::TouristTrophy;
+        if (is_tt) {
+            for (const std::string& p : {"font/" + region + "_TTsystem.fnt", std::string("font/tw_TTsystem.fnt"), std::string("font/TTsystem.fnt")}) {
+                if (const std::optional<Bytes> file = app.vfs()->read(p)) {
+                    m.tt_fonts = menu::read_fonts(*file);
+                    for (const auto& [name, sp] : menu::read_font_spacing(*file)) m.spacing.emplace(name, sp);
+                    for (const gt3r::text::LatinFont& f : m.tt_fonts.fonts) m.font_by_name.emplace(f.name, &f);
+                    break;
+                }
+            }
+        }
         m.mph = info.region == "us" || info.region == "uk";
         std::vector<std::string> regions{info.language, "US", "GB", "JP"};
         for (const std::string& region : regions) {
@@ -454,12 +468,19 @@ RaceHud::RaceHud(App& app, ByteSpan gtcm) : impl_(std::make_unique<Impl>()) {
             }
         }
         // The race's words in the game's language, as its menus' (0x3AEA30: "rtext/race%s.rt2" of the language 0x624978 names,
-        // 0x48EDA0): Japan's raceJP.rt2, Korea's raceKR.rt2.
-        for (const std::string& region : regions)
-            if (const std::optional<Bytes> file = app.vfs()->read("rtext/race" + region + ".rt2"); file && menu::TextTable::is_table(*file)) {
+        // 0x48EDA0): Japan's raceJP.rt2, Korea's raceKR.rt2. Tourist Trophy uses rtext/TTrace<lang>.rt2 first.
+        for (const std::string& rgn : regions) {
+            if (is_tt) {
+                if (const std::optional<Bytes> file = app.vfs()->read("rtext/TTrace" + rgn + ".rt2"); file && menu::TextTable::is_table(*file)) {
+                    m.words.emplace(menu::TextTable::parse(*file));
+                    break;
+                }
+            }
+            if (const std::optional<Bytes> file = app.vfs()->read("rtext/race" + rgn + ".rt2"); file && menu::TextTable::is_table(*file)) {
                 m.words.emplace(menu::TextTable::parse(*file));
                 break;
             }
+        }
         // The elements' places and the dials' faces are tables of the game's program.
         const std::shared_ptr<const gt3r::CoreImage> image = app.disc()->program_image();
         const gt3r::CoreImage& core = *image;
@@ -467,6 +488,83 @@ RaceHud::RaceHud(App& app, ByteSpan gtcm) : impl_(std::make_unique<Impl>()) {
         m.mode1 = race::read_mode1_layout(core.program, core.load_address);
         m.total = race::read_total_race_layout(core.program, core.load_address);
         for (int k = 0; k < 2; ++k) m.split[k] = race::read_split_layout(core.program, core.load_address, k == 1);
+        if (is_tt && !m.layout.valid() && m.pack) {
+            // Tourist Trophy uses the same 640x480 PS2 top-HUD layout tables with dedicated motorcycle meter panels.
+            m.tt_hud = true;
+            m.layout.places = {
+                {element::kPositionWord, 56, 21, 0, 0, 6, 0},
+                {element::kPosition, 56, 86, 42, 45, 6, 1},
+                {element::kLapWord, 135, 21, 0, 0, 6, 0},
+                {element::kLapCount, 135, 74, 100, 0, 6, 1},
+                {element::kMap, 24, 96, 0, 0, 4, 0},
+                {element::kLapTime, 335, 107, 0, 0, 2, 1},
+                {element::kBestWord, 550, 21, 0, 0, 14, 0},
+                {element::kBestTime, 550, 58, 82, 15, 14, 0},
+                {element::kLastWord, 550, 74, 0, 0, 14, 0},
+                {element::kLastTime, 550, 110, 82, 15, 14, 0},
+                {element::kEventLine, 320, 139, 580, 0, 2, 2},
+                {element::kMessage, 320, 224, 0, 0, 2, 2},
+                {element::kPointsTitle, 320, 264, 0, 0, 2, 2},
+                {element::kPointsLine, 320, 304, 0, 0, 2, 2},
+                {element::kReplaySign, 32, 34, 400, 107, 4, 0},
+                {element::kReplayMode, 20, 22, 132, 20, 4, 0},
+            };
+            m.total.places = {
+                {element::kPositionWord, 56, 21, 0, 0, 6, 0},
+                {element::kPosition, 56, 86, 42, 45, 6, 1},
+                {element::kLapWord, 135, 21, 0, 0, 6, 0},
+                {element::kLapCount, 135, 74, 100, 0, 6, 1},
+                {element::kMap, 24, 96, 0, 0, 4, 0},
+                {element::kLapTime, 335, 107, 0, 0, 2, 1},
+                {element::kBestWord, 550, 21, 0, 0, 14, 0},
+                {element::kTotalTime, 550, 58, 82, 15, 14, 0},
+                {element::kLastWord, 550, 74, 0, 0, 14, 0},
+                {element::kBestTime, 550, 110, 82, 15, 14, 0},
+                {element::kEventLine, 320, 139, 580, 0, 2, 2},
+                {element::kMessage, 320, 224, 0, 0, 2, 2},
+                {element::kReplaySign, 32, 34, 400, 107, 4, 0},
+                {element::kReplayMode, 20, 22, 132, 20, 4, 0},
+            };
+            m.mode1.places = {
+                {element::kPositionWord, 56, 21, 0, 0, 6, 0},
+                {element::kPosition, 56, 86, 42, 45, 6, 1},
+                {element::kLapWord, 135, 21, 0, 0, 6, 0},
+                {element::kLapCount, 135, 74, 100, 0, 6, 1},
+                {element::kMap, 24, 96, 0, 0, 4, 0},
+                {element::kLapTime, 335, 107, 0, 0, 2, 1},
+                {element::kBestWord, 550, 21, 0, 0, 14, 0},
+                {element::kTotalTime, 550, 58, 82, 15, 14, 0},
+                {element::kEventLine, 320, 139, 580, 0, 2, 2},
+                {element::kMessage, 320, 240, 0, 0, 2, 2},
+            };
+            m.split[0].places = {
+                {element::kPosition, 45, 8, 42, 45, 6, 0},
+                {element::kMap, 24, 52, 0, 0, 4, 0},
+                {element::kLapTime, 612, 170, 0, 0, 1, 1},
+                {element::kBestWord, 550, 8, 0, 0, 14, 0},
+                {element::kBestTime, 550, 42, 82, 15, 14, 0},
+                {element::kLastWord, 550, 55, 0, 0, 14, 0},
+                {element::kLastTime, 550, 90, 82, 15, 14, 0},
+                {element::kEventLine, 320, 68, 500, 0, 2, 1},
+                {element::kMessage, 320, 120, 0, 0, 2, 2},
+                {element::kReplaySign, 32, 16, 400, 107, 4, 0},
+                {element::kReplayMode, 20, 16, 132, 20, 4, 0},
+            };
+            m.split[1].places = {
+                {element::kPositionWord, 46, 21, 0, 0, 6, 0},
+                {element::kPosition, 46, 86, 42, 45, 6, 1},
+                {element::kMap, 0, 110, 0, 0, 4, 0},
+                {element::kLapTime, 218, 130, 0, 0, 6, 1},
+                {element::kBestWord, 360, 21, 0, 0, 6, 0},
+                {element::kBestTime, 360, 58, 82, 15, 6, 0},
+                {element::kLastWord, 360, 74, 0, 0, 6, 0},
+                {element::kLastTime, 360, 110, 82, 15, 6, 0},
+                {element::kEventLine, 203, 160, 390, 0, 6, 2},
+                {element::kMessage, 203, 220, 0, 0, 6, 2},
+                {element::kReplaySign, 15, 34, 400, 107, 4, 0},
+                {element::kReplayMode, 15, 22, 132, 20, 4, 0},
+            };
+        }
         if (const auto colors = menu::find_button_colors(core.program)) m.button_colors = *colors;
         {
             static constexpr char kBest[] = "\0JP/best"; // (with its ending zero: the name alone, not "JP/best_time")
@@ -500,7 +598,14 @@ void RaceHud::set_language(App& app, const std::string& language) {
     m.pack_file = std::move(*file);
     m.pack.emplace(menu::ImagePack::parse(m.pack_file));
     m.language = language;
-    if (const std::optional<Bytes> t = app.vfs()->read("rtext/race" + language + ".rt2"); t && menu::TextTable::is_table(*t)) m.words.emplace(menu::TextTable::parse(*t));
+    if (m.tt_hud) {
+        if (const std::optional<Bytes> t = app.vfs()->read("rtext/TTrace" + language + ".rt2"); t && menu::TextTable::is_table(*t))
+            m.words.emplace(menu::TextTable::parse(*t));
+        else if (const std::optional<Bytes> t2 = app.vfs()->read("rtext/race" + language + ".rt2"); t2 && menu::TextTable::is_table(*t2))
+            m.words.emplace(menu::TextTable::parse(*t2));
+    } else if (const std::optional<Bytes> t = app.vfs()->read("rtext/race" + language + ".rt2"); t && menu::TextTable::is_table(*t)) {
+        m.words.emplace(menu::TextTable::parse(*t));
+    }
     // Load primary + per-glyph fallback fonts for the active race HUD language so neither Simplified nor Traditional glyphs drop out.
     const std::string region = app.disc() ? app.disc()->info().region : std::string{};
     if (language == "FR" || language == "US" || language == "CN" || language == "TW" || language == "JP" || language == "KR") {
@@ -862,6 +967,9 @@ void RaceHud::set_mph(bool on) {
 
 std::string RaceHud::word(const std::string& key) const {
     if (impl_->words) {
+        if (impl_->tt_hud) {
+            if (const std::string* s = impl_->words->find("RaceDisplayTT", key)) return *s;
+        }
         if (const std::string* s = impl_->words->find("RaceDisplay", key)) return *s;
         for (const std::string& page : impl_->words->pages())
             if (const std::string* s = impl_->words->find(page, key)) return *s;
@@ -1198,6 +1306,203 @@ void RaceHud::Impl::draw_chase_panel(const HudState& s) {
     draw_small_parts(s, false);
 }
 
+// Tourist Trophy native motorcycle meter cluster using real display.gpb sprites:
+// - Chase views: TT_meterC_base (210x172) + TT_meterC_12/16/20 + swept RPM needle + TTmeter digital speed + gear + throttle/brake
+// - Onboard views: tt_meter_bg_12/16/20 (165x165) + swept RPM arc & needle + tt_meter_shift + TTmeter speed + gear
+// - Split screen: TT_meterM_base + TT_meterM_line + TT_meterM_tng + digital speed/gear
+void RaceHud::Impl::draw_tt_panel(const HudState& s) {
+    const PanelForm form = panel_form(s);
+    const int R = form.R, B = form.B;
+    const u8 right = form.right();
+    const float o = s.opacity;
+    if (o <= 0) return;
+
+    std::optional<TextFrameScope> shifted;
+    if (s.split == 1 && text_frame) {
+        race::DisplayFrame f = *text_frame;
+        f.shift_y = 240;
+        shifted.emplace(f);
+    }
+
+    const float max_rpm = s.rev_dial <= 12500.0f ? 12000.0f : s.rev_dial <= 16500.0f ? 16000.0f : 20000.0f;
+    const char* suf = max_rpm <= 12500.0f ? "12" : max_rpm <= 16500.0f ? "16" : "20";
+    const int speed_val = int(std::lround(std::fabs(s.speed) * (mph ? 2.2369363f : 3.6f)));
+    const std::string spd_str = std::to_string(std::clamp(speed_val, 0, 999));
+    const std::string gear_str = s.gear < 0 ? "R" : s.gear == 0 ? "N" : s.stepless ? "C" : std::to_string(std::clamp(s.gear, 1, 9));
+
+    const int h = s.half & 1;
+    race::Blinker& blink = lamp_blinkers[h];
+    blink.step(since(s.time, lamp_time[h]));
+    blink.set(s.shift_lamp ? -1 : 0, false);
+    const float shift_lv = std::clamp(blink.level, 0.0f, 1.0f);
+
+    const FontSpec spd_font = font_by_name.count("TTmeter") ? font("TTmeter", 62, 1) : font("GT4meter", 100, 1);
+    const FontSpec gear_font = font("FC_26", 72, 1);
+
+    auto draw_arc_wedge = [&](float cx, float cy, float r0, float r1, float from_deg, float to_deg, u8 cr, u8 cg, u8 cb, float alpha) {
+        if (to_deg <= from_deg + 0.1f || alpha <= 0) return;
+        const int steps = std::max(2, int(std::ceil((to_deg - from_deg) / 6.0f)));
+        std::vector<SDL_Vertex>& v = dial_verts;
+        v.clear();
+        for (int k = 0; k < steps; ++k) {
+            const float a0_rad = (from_deg + (to_deg - from_deg) * float(k) / float(steps)) * kPi / 180.0f;
+            const float a1_rad = (from_deg + (to_deg - from_deg) * float(k + 1) / float(steps)) * kPi / 180.0f;
+            const float c0 = std::cos(a0_rad), s0 = std::sin(a0_rad), c1 = std::cos(a1_rad), s1 = std::sin(a1_rad);
+            const SDL_Vertex q[4] = {
+                vertex(cx + c0 * r0, cy + s0 * r0, cr, cg, cb, alpha),
+                vertex(cx + c0 * r1, cy + s0 * r1, cr, cg, cb, alpha),
+                vertex(cx + c1 * r1, cy + s1 * r1, cr, cg, cb, alpha),
+                vertex(cx + c1 * r0, cy + s1 * r0, cr, cg, cb, alpha),
+            };
+            v.insert(v.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
+        }
+        triangles(v);
+    };
+
+    auto draw_needle = [&](float cx, float cy, float radius, float a0, float a1) {
+        const float angle = race::needle_angle(s.rpm, 0.0f, max_rpm, a0, a1);
+        if (!needle_set) needle_from[1] = angle;
+        const int copies = 5;
+        std::vector<SDL_Vertex>& v = dial_verts;
+        v.clear();
+        for (int k = 0; k < copies; ++k) {
+            const float a = (needle_from[1] + (angle - needle_from[1]) * float(k + 1) / float(copies)) * kPi / 180.0f;
+            const float dx = std::cos(a), dy = std::sin(a), nx = -dy, ny = dx;
+            const float n0 = -0.22f * radius, n1 = 0.96f * radius, w0 = 0.032f * radius, w1 = 0.014f * radius;
+            const float alpha = o / 4.5f;
+            const SDL_Vertex bl = vertex(cx + dx * n0 + nx * w0, cy + dy * n0 + ny * w0, 0x90, 0x10, 0x08, alpha);
+            const SDL_Vertex bm = vertex(cx + dx * n0, cy + dy * n0, 0xFF, 0x38, 0x18, alpha);
+            const SDL_Vertex br = vertex(cx + dx * n0 - nx * w0, cy + dy * n0 - ny * w0, 0x90, 0x10, 0x08, alpha);
+            const SDL_Vertex tl = vertex(cx + dx * n1 + nx * w1, cy + dy * n1 + ny * w1, 0x90, 0x10, 0x08, alpha);
+            const SDL_Vertex tm = vertex(cx + dx * n1, cy + dy * n1, 0xFF, 0x48, 0x20, alpha);
+            const SDL_Vertex tr = vertex(cx + dx * n1 - nx * w1, cy + dy * n1 - ny * w1, 0x90, 0x10, 0x08, alpha);
+            v.insert(v.end(), {bl, bm, tm, bl, tm, tl, bm, br, tr, bm, tr, tm});
+        }
+        triangles(v);
+        needle_from[1] = angle;
+        needle_set = true;
+    };
+
+    if (s.split) {
+        // Compact mini-meter bar (TT_meterM_*) for split screen
+        std::optional<GroupScale> group(std::in_place, lower_shrink[1]);
+        const DisplayRect bar = draw_at("TT_meterM_base", {0, R - 20, B - 8, 176, 18, right, 1}, kNeutral, o);
+        const float frac = std::clamp(s.rpm / std::max(max_rpm, 1.0f), 0.0f, 1.0f);
+        draw_picture(picture("TT_meterM_line"), bar, s.rpm >= s.red_line ? 0x802020FFu : kMeterBlue, o, frac, true);
+        draw_picture(picture("TT_meterM_kizaki"), bar, kNeutral, o);
+        if (shift_lv > 0.02f) draw_picture(picture("TT_meterM_tng"), {bar.x, bar.y, 18, 18}, 0x80FFFFFFu, o * shift_lv);
+        draw_text(spd_font, bar.x + bar.w - 30, bar.y - 6, kEndsAtPen, 0x80F2F6FFu, o, spd_str);
+        draw_text(gear_font, bar.x + 28, bar.y - 4, kCentered, kMeterBlue, o, gear_str);
+        return;
+    }
+
+    if (s.driver_view) {
+        // Onboard view: Modern TT round LCD tachometer (tt_meter_bg_12/16/20, 165x165).
+        // In bumper view (view 0) place bottom-center; in windscreen/roof cockpit view (view 6) tuck bottom-right
+        // so the motorcycle's real 3D triple clamp, fork caps, and cockpit gauges stay completely unobstructed.
+        const float sc = s.roof_view ? 0.80f : 0.86f;
+        const float W = 165.0f * sc, H = 165.0f * sc;
+        const DisplayPlace dp = s.roof_view ? DisplayPlace{0, R - 16, B - 4, int(std::lround(W)), int(std::lround(H)), right, 1}
+                                            : DisplayPlace{0, 320, B - 4, int(std::lround(W)), int(std::lround(H)), 2, 1};
+        const DisplayRect at = race::place_rect(dp, W, H, true);
+        const float cx = at.x + 81.5f * sc, cy = at.y + 81.5f * sc;
+        const float a0 = 48.5f, a1 = 221.5f;
+        // Soft dark backdrop disk behind the round gauge
+        draw_arc_wedge(cx, cy, 0.0f, 65.0f * sc, 0.0f, 360.0f, 8, 12, 18, o * 0.55f);
+        // Live RPM sweep + redline zone (matches tt_meter_mask geometry: center=(81.5,81.5), r=[49..58], a=[48.5..221.5])
+        const float rpm_deg = race::needle_angle(s.rpm, 0.0f, max_rpm, a0, a1);
+        const float red_deg = race::needle_angle(std::min(s.red_line, max_rpm), 0.0f, max_rpm, a0, a1);
+        draw_arc_wedge(cx, cy, 49.0f * sc, 58.0f * sc, a0 + 90.0f, std::min(rpm_deg, red_deg), 0x70, 0xB8, 0xF0, o * 0.85f);
+        if (rpm_deg > red_deg) draw_arc_wedge(cx, cy, 49.0f * sc, 58.0f * sc, red_deg, rpm_deg, 0xE8, 0x20, 0x20, o * 0.92f);
+        draw_arc_wedge(cx, cy, 55.0f * sc, 58.0f * sc, red_deg, a1 + 90.0f, 0xC8, 0x18, 0x18, o * 0.78f);
+        draw_picture(picture(std::string("tt_meter_bg_") + suf), at, 0x80909090u, o);
+        draw_needle(cx, cy, 57.0f * sc, a0, a1);
+        if (shift_lv > 0.02f) {
+            draw_picture(picture("tt_meter_shift"), {at.x, at.y + 4.0f * sc, 164.0f * sc, 64.0f * sc}, 0x80FFFFFFu, o * shift_lv);
+        }
+        // Digital speed & unit
+        FontSpec sf = spd_font;
+        sf.sx *= sc;
+        sf.sy *= sc;
+        draw_text(sf, at.x + 114.0f * sc, at.y + 116.0f * sc, kEndsAtPen, 0x80F2F6FFu, o, spd_str);
+        draw_picture(picture(mph ? "tt_meter_mph" : "tt_meter_kmph"), {at.x + 116.0f * sc, at.y + 104.0f * sc, 68.0f * sc * 0.72f, 54.0f * sc * 0.72f}, kNeutral, o);
+        // Gear badge
+        FontSpec gf = gear_font;
+        gf.sx *= sc;
+        gf.sy *= sc;
+        draw_text(gf, at.x + 126.0f * sc, at.y + 84.0f * sc, kCentered, kMeterBlue, o * (s.clutch_closed ? 1.0f : 0.55f), gear_str);
+        // Throttle & brake bars in bottom slot
+        const float sx = at.x + 62.0f * sc, sy = at.y + 135.0f * sc, sw = 62.0f * sc;
+        fill({sx, sy, sw, 5.0f * sc}, 20, 26, 34, o * 0.75f);
+        fill({sx, sy, sw * std::clamp(s.throttle, 0.0f, 1.0f), 5.0f * sc}, 0x60, 0xB8, 0xF5, o * 0.95f);
+        fill({sx, sy + 6.5f * sc, sw, 3.5f * sc}, 24, 18, 20, o * 0.75f);
+        fill({sx, sy + 6.5f * sc, sw * std::clamp(s.brake, 0.0f, 1.0f), 3.5f * sc}, 0xF0, 0x24, 0x24, o * 0.95f);
+        if (s.fuel_on && s.fuel < 0.25f) {
+            draw_picture(picture("tt_meter_gas"), {at.x, at.y + 92.0f * sc, 164.0f * sc, 64.0f * sc}, 0x8020A0FFu, o * (0.4f + 0.6f * std::fabs(std::sin(float(s.time) * 6.0f))));
+        }
+        draw_tires(s, {0, 26, B - 8, 24, 92, 4, 1});
+        return;
+    }
+
+    // Chase view: Classic Tourist Trophy Sportbike Cluster (TT_meterC_*, 210x172) at bottom-right
+    std::optional<GroupScale> group(std::in_place, lower_shrink[1]);
+    constexpr float sc = 0.80f;
+    const float W = 210.0f * sc, H = 172.0f * sc;
+    const DisplayRect at = race::place_rect({0, R - 16, B - 4, int(std::lround(W)), int(std::lround(H)), right, 1}, W, H, true);
+    draw_picture(picture("TT_meterC_base"), at, kNeutral, o);
+
+    const float cx = at.x + 85.5f * sc, cy = at.y + 80.5f * sc;
+    const float a0 = 0.0f, a1 = 240.0f;
+    // Redline arc inside the tachometer ring (exact TT_meterC_mask geometry: center=(85.5,80.5), r=[53.0..56.5], a=[0..240])
+    const float red_from_deg = race::needle_angle(std::min(s.red_line, max_rpm), 0.0f, max_rpm, a0, a1);
+    draw_arc_wedge(cx, cy, 53.0f * sc, 56.5f * sc, red_from_deg, a1 + 90.0f, 0xE0, 0x18, 0x18, o * 0.85f);
+    // Subtle glowing blue sweep behind needle
+    const float rpm_deg = race::needle_angle(s.rpm, 0.0f, max_rpm, a0, a1);
+    draw_arc_wedge(cx, cy, 53.0f * sc, 56.0f * sc, a0 + 90.0f, std::min(rpm_deg, red_from_deg), 0x58, 0xA8, 0xE8, o * 0.42f);
+    // Tachometer face numbers & ticks
+    draw_picture(picture(std::string("TT_meterC_") + suf), {at.x, at.y, 166.0f * sc, 172.0f * sc}, 0x80949494u, o);
+    // Swept red needle + hub cap
+    draw_needle(cx, cy, 59.0f * sc, a0, a1);
+    draw_arc_wedge(cx, cy, 0.0f, 5.5f * sc, 0.0f, 360.0f, 24, 28, 34, o * 0.95f);
+
+    // Shift timing light (TT_meterC_tng, red LED at bottom-right of 92x44)
+    if (shift_lv > 0.02f) {
+        draw_picture(picture("TT_meterC_tng"), {at.x + 114.0f * sc, at.y + 6.0f * sc, 92.0f * sc, 44.0f * sc}, 0x80FFFFFFu, o * shift_lv);
+    }
+
+    // Gear indicator (right upper readout) + suggested gear
+    FontSpec gf = gear_font;
+    gf.sx *= sc;
+    gf.sy *= sc;
+    u32 gcolor = kMeterBlue;
+    if (s.gear_flash > 0.05f) gcolor = 0x80FFFFFFu;
+    draw_text(gf, at.x + 174.0f * sc, at.y + 72.0f * sc, kCentered, gcolor, o * (s.clutch_closed ? 1.0f : 0.55f), gear_str);
+    draw_suggested_gear({at.x + 118.0f * sc, at.y + 48.0f * sc, 36.0f * sc, 28.0f * sc}, s);
+
+    // Big crisp digital speed (TTmeter) + km/h or mph unit
+    FontSpec sf = spd_font;
+    sf.sx *= sc;
+    sf.sy *= sc;
+    draw_text(sf, at.x + 198.0f * sc, at.y + 114.0f * sc, kEndsAtPen, 0x80F4F8FFu, o, spd_str);
+    draw_picture(picture(mph ? "TT_meterC_mph" : "TT_meterC_km"), {at.x + 152.0f * sc, at.y + 116.0f * sc, 52.0f * sc, 56.0f * sc}, kNeutral, o);
+
+    // Throttle & Brake bars cleanly placed inside TT_meterC_base's dark horizontal slot (x=114..192, y=136..148)
+    const float bx = at.x + 115.0f * sc, by = at.y + 136.0f * sc, bw = 76.0f * sc;
+    fill({bx, by, bw, 6.0f * sc}, 18, 24, 32, o * 0.78f);
+    fill({bx, by, bw * std::clamp(s.throttle, 0.0f, 1.0f), 6.0f * sc}, 0x5C, 0xB8, 0xF5, o * 0.95f);
+    fill({bx, by + 7.5f * sc, bw, 4.0f * sc}, 26, 16, 18, o * 0.78f);
+    fill({bx, by + 7.5f * sc, bw * std::clamp(s.brake, 0.0f, 1.0f), 4.0f * sc}, 0xF0, 0x24, 0x24, o * 0.95f);
+
+    if (s.fuel_on && s.fuel < 0.25f) {
+        draw_picture(picture("TT_meterC_gas"), {at.x + 122.0f * sc, at.y + 84.0f * sc, 72.0f * sc, 72.0f * sc}, 0x8020A0FFu, o * (0.4f + 0.6f * std::fabs(std::sin(float(s.time) * 6.0f))));
+    }
+    group.reset();
+
+    // Bottom-left motorcycle front/rear tire wear & fairing icon (when tire wear is enabled)
+    const GroupScale left_group(lower_shrink[0]);
+    draw_tires(s, {0, 26, B - 8, 24, 92, 4, 1});
+}
+
 // A hybrid's panel (RacePriusPanel: placed 0x3A9F00, drawn 0x3AA0A8) in place of the others, its rectangle 617, 459, 406 x 42 tied to
 // its right and bottom edges (0x3A1970) and its parts placed from them (L 211, R 617, B 459): the base picture at the top left; the
 // speed, the mileage and the fuel (hc_20 at 108 %) ending at R - 300, R - 145 and R - 36 on the line B - 12; the stability lamp at
@@ -1250,6 +1555,20 @@ void RaceHud::Impl::draw_hybrid_panel(const HudState& s) {
 void RaceHud::Impl::draw_tires(const HudState& s, const DisplayPlace& place) {
     if (!s.tires_on) return;
     const float o = s.opacity;
+    if (tt_hud) {
+        const Picture& body = picture("air_reg");
+        const Picture& tf = picture("tire_wear_F");
+        const Picture& tr_pic = picture("tire_wear_R");
+        const float w = body.w > 0 ? body.w : 24.0f, h = body.h > 0 ? body.h : 92.0f;
+        const DisplayRect at = race::place_rect(place, w, h, true);
+        if (at.w <= 0 || at.h <= 0) return;
+        draw_picture(body, at, 0x80B0C4D8u, o * 0.85f, 1, true);
+        const u32 cf = s.tire_rgb[0] ? s.tire_rgb[0] : 0x0040E060u;
+        const u32 cr = s.tire_rgb[2] ? s.tire_rgb[2] : cf;
+        draw_picture(tf, at, 0x80000000u | (cf & 0x00FFFFFFu), o, 1, true);
+        draw_picture(tr_pic, at, 0x80000000u | (cr & 0x00FFFFFFu), o, 1, true);
+        return;
+    }
     const Picture& car = picture("tire_wear");
     const DisplayRect at = race::place_rect(place, car.w, car.h, true);
     if (at.w <= 0 || at.h <= 0) return;
@@ -1548,7 +1867,10 @@ void RaceHud::draw(Ui& ui, const HudState& s) {
         edge.reset();
         half_scope.reset();
         if (s.split == 1 && s.half == 1) edge.emplace(1);
-        if (s.show_meter) impl_->draw_chase_panel(s);
+        if (s.show_meter) {
+            if (impl_->tt_hud) impl_->draw_tt_panel(s);
+            else impl_->draw_chase_panel(s);
+        }
         return;
     }
     const auto draw_logo = [&] {
@@ -1648,10 +1970,11 @@ void RaceHud::draw(Ui& ui, const HudState& s) {
     }
     if (!s.tooltip.empty() && !s.replay) impl_->draw_tooltip(s.tooltip, s.opacity);
     if (!s.show_meter) return;
-    if (s.hybrid) impl_->draw_hybrid_panel(s);
+    if (impl_->tt_hud) impl_->draw_tt_panel(s);
+    else if (s.hybrid) impl_->draw_hybrid_panel(s);
     else if (s.driver_view) impl_->draw_driver_panel(s);
     else impl_->draw_chase_panel(s);
-    if (s.steering_shown && !s.hybrid) impl_->draw_steering(s);
+    if (s.steering_shown && !s.hybrid && !impl_->tt_hud) impl_->draw_steering(s);
 }
 
 // RaceSteeringDisplay: the wheel's picture about (320, 450), turned a quarter turn at full lock; four copies from the last

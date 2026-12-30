@@ -215,7 +215,7 @@ void solve_arms(Controls& c, Skeleton& s, const Target& t) { // 0x41D140
     for (int k = 0; k < 2; ++k) {
         Bone& clav = s[kClavicle[k]];
         clav.q = mul(scap.q, turn[k]);
-        if (!c.hand_raised[k]) {
+        if (!c.hand_raised[k] && !c.tt_bike_rig) {
             const V3 v = rotate(conjugate(scap.q), t.palm[k]);
             clav.q = post_z(clav.q, clamp(v.y, f(0), f(1)) * f(k ? -0.314159214f : 0.314159214f));
         }
@@ -223,7 +223,8 @@ void solve_arms(Controls& c, Skeleton& s, const Target& t) { // 0x41D140
     }
     const V3 up = rotate(t.turn, axis_y());
     for (int k = 0; k < 2; ++k)
-        side[k] = arm_side(s[kClavicle[k]], axis[k], shoulder[k], t.hand[k], c.elbow[k], f(kHalfPi) - angle_between(up, t.palm[k]));
+        side[k] = arm_side(s[kClavicle[k]], axis[k], shoulder[k], t.hand[k], c.elbow[k],
+                           c.tt_bike_rig ? f(0) : (f(kHalfPi) - angle_between(up, t.palm[k])));
     const F least = radians(f(kElbowLeast));
     const V3 down = -axis_y();
     for (int k = 0; k < 2; ++k)
@@ -246,6 +247,34 @@ void solve_arms(Controls& c, Skeleton& s, const Target& t) { // 0x41D140
         two_bones(s[kUpper[k]], s[kFore[k]], side[k], shoulder[k], target, axis[k], down, s[kUpper[k]].len, s[kFore[k]].len, f(0.0199999996f), least);
         s[kHand[k]].pos = bone_end(s[kFore[k]]);
     };
+    if (c.tt_bike_rig) {
+        // Tourist Trophy e3rider00/rmrider00 hand convention (verified from bone-local mesh & key1 fist):
+        //   +Z = thumb inward along handlebar toward stem (t.palm[k])
+        //   +Y = back of hand up & slightly forward (t.finger[k]), -Y = palm pocket gripping top of rubber bar
+        //   +X (left) / -X (right) = wrist -> knuckles -> curled fingers forward over levers
+        for (int k = 0; k < 2; ++k) {
+            Bone& hand = s[kHand[k]];
+            const V3 z_ax = normalized(t.palm[k]);
+            const V3 y_raw = without(t.finger[k], z_ax);
+            const F y_len = ee::sqrt(dot(y_raw, y_raw));
+            const V3 y_ax = f(1e-4f) < y_len ? (y_raw * (f(1) / y_len)) : up;
+            const V3 x_ax = normalized(cross(y_ax, z_ax));
+            hand.q = align(axis_x(), axis_y(), x_ax, y_ax);
+            // Center the clenched glove hollow (|x|≈0.082m, y≈-0.026m in hand-local space) directly on the rubber grip t.hand[k].
+            const V3 palm_center = rotate(hand.q, {f(k ? -0.082f : 0.082f), f(-0.026f), f(0.0f)});
+            reach_hand(k, t.hand[k] - palm_center);
+            hand.pos = bone_end(s[kFore[k]]);
+        }
+        // Share wrist pronation smoothly along forearm and upper arm (LFOREARM/RFOREARM share +Y back-of-hand axis).
+        for (int k = 0; k < 2; ++k) {
+            Bone &hand = s[kHand[k]], &fore = s[kFore[k]], &upper = s[kUpper[k]];
+            const V3 along_fore = bone_direction(fore), along_upper = bone_direction(upper);
+            const F angle = signed_angle_about(y_axis(fore.q), y_axis(hand.q), along_fore);
+            fore.q = turned(fore.q, along_fore, angle * f(0.70f));
+            upper.q = turned(upper.q, along_upper, angle * f(0.25f));
+        }
+        return;
+    }
     for (int k = 0; k < 2; ++k) {
         if (!(f(0) < c.hand_turn[k])) continue;
         turn_hand(s[kHand[k]], s[kFore[k]], t.palm[k], t.finger[k], -roll[k], c.hand_turn[k]);
@@ -319,6 +348,17 @@ void solve_legs(const Controls& c, Skeleton& s, const Target& t) { // 0x41E678
         shank.q = mul(turn, shank.q);
         foot.pos = bone_end(shank);
         foot.q = mul(turn, shank.q);
+    }
+    if (c.tt_bike_rig) {
+        // Keep motorcycle boots flat and planted on top of the footpegs/floorboards in the bike's own frame
+        // rather than inheriting the steep backward shin pitch of rearset sportbikes.
+        for (int k = 0; k < 2; ++k) {
+            Bone& foot = s[kFoot[k]];
+            Quat fq = turned(t.turn, y_axis(t.turn), f(k ? -0.10f : 0.10f)); // subtle ~5.7 deg outward toe-out
+            fq = turned(fq, x_axis(fq), c.heel_tilt[k]);                    // + = slight toe-down, - = toe-up
+            foot.q = fq;
+        }
+        return;
     }
     for (int k = 0; k < 2; ++k) {
         Bone& foot = s[kFoot[k]];
@@ -558,26 +598,38 @@ void make_target(Controls& c, const Skeleton& s, const Places& p, Target& t) {
     c.clavicle_forward[0] = c.clavicle_forward_base[0] + ahead;
     c.clavicle_forward[1] = c.clavicle_forward_base[1] + ahead;
     if (c.arms) {
-        const V3 wheel = p.wheel;
-        const auto length_of = [](V3 v) { return ee::sqrt(dot(v, v)); };
-        const V3 to_chest = chest - wheel;
-        const F across = length_of(to_chest);
-        F off[2];
-        for (int k = 0; k < 2; ++k) {
-            const F a = length_of(hand[k] - chest), b = length_of(wheel - hand[k]);
-            off[k] = triangle_angle(a, b, across);
-        }
-        for (F& a : off) a = clamp(f(kHalfPi) - a, f(-1.25663686f), f(1.25663686f));
-        finger[0] = rotate(axis_angle(h[0].palm, -off[0]), finger[0]);
-        finger[1] = rotate(axis_angle(h[1].palm, off[1]), finger[1]);
-        t.palm[0] = h[0].palm;
-        t.palm[1] = h[1].palm;
-        t.finger[0] = finger[0];
-        t.finger[1] = finger[1];
-        for (int k = 0; k < 2; ++k) {
-            c.grip_side[k] = clamp(h[k].grip_side, zero, one);
-            c.hand_turn[k] = clamp(h[k].hand_turn, zero, one);
-            c.wrist[k] = h[k].wrist + c.wrist_base[k];
+        if (c.tt_bike_rig) {
+            // Pass inward handlebar axis (thumb +Z) in t.palm and desired back-of-hand normal (+Y) in t.finger.
+            const V3 back_of_hand = rotate(t.turn, {f(0.0f), f(0.95f), f(0.31f)});
+            for (int k = 0; k < 2; ++k) {
+                t.palm[k] = h[k].palm;
+                t.finger[k] = back_of_hand;
+                c.grip_side[k] = f(0.5f);
+                c.hand_turn[k] = f(1.0f);
+                c.wrist[k] = f(0.0f);
+            }
+        } else {
+            const V3 wheel = p.wheel;
+            const auto length_of = [](V3 v) { return ee::sqrt(dot(v, v)); };
+            const V3 to_chest = chest - wheel;
+            const F across = length_of(to_chest);
+            F off[2];
+            for (int k = 0; k < 2; ++k) {
+                const F a = length_of(hand[k] - chest), b = length_of(wheel - hand[k]);
+                off[k] = triangle_angle(a, b, across);
+            }
+            for (F& a : off) a = clamp(f(kHalfPi) - a, f(-1.25663686f), f(1.25663686f));
+            finger[0] = rotate(axis_angle(h[0].palm, -off[0]), finger[0]);
+            finger[1] = rotate(axis_angle(h[1].palm, off[1]), finger[1]);
+            t.palm[0] = h[0].palm;
+            t.palm[1] = h[1].palm;
+            t.finger[0] = finger[0];
+            t.finger[1] = finger[1];
+            for (int k = 0; k < 2; ++k) {
+                c.grip_side[k] = clamp(h[k].grip_side, zero, one);
+                c.hand_turn[k] = clamp(h[k].hand_turn, zero, one);
+                c.wrist[k] = h[k].wrist + c.wrist_base[k];
+            }
         }
     }
     // Into the frame.

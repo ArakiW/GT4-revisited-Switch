@@ -79,7 +79,7 @@ private:
 
     bool face_alpha_ = false;
     FileReader read_;
-    std::string name_, language_;
+    std::string name_, folder_, language_;
     Widget layout_;
     TextTable text_;
     std::map<std::string, Pack> packs_;

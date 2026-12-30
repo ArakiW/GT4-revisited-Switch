@@ -46,12 +46,12 @@ include("${DEVKITPRO}/cmake/Platform/NintendoSwitch.cmake")
 set(GT4R_SWITCH_STUBS "${CMAKE_CURRENT_LIST_DIR}/stubs")
 set(GT4R_SWITCH_COMPAT "${CMAKE_CURRENT_LIST_DIR}/switch_compat.h")
 set(_gt4r_switch_flags
-    "${NX_ARCH_SETTINGS} ${NX_COMMON_FLAGS} -I${GT4R_SWITCH_STUBS} -include ${GT4R_SWITCH_COMPAT}")
+    "${NX_ARCH_SETTINGS} ${NX_COMMON_FLAGS} -mearly-ra=none -mno-outline-atomics -I${GT4R_SWITCH_STUBS} -include ${GT4R_SWITCH_COMPAT}")
 set(CMAKE_C_FLAGS "${_gt4r_switch_flags}" CACHE STRING "C flags for the Switch build" FORCE)
 set(CMAKE_CXX_FLAGS "${_gt4r_switch_flags}" CACHE STRING "C++ flags for the Switch build" FORCE)
 set(CMAKE_C_FLAGS_RELEASE "-O3 -DNDEBUG -fno-math-errno -fno-trapping-math" CACHE STRING "C Release flags for Switch" FORCE)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG -fno-math-errno -fno-trapping-math" CACHE STRING "C++ Release flags for Switch" FORCE)
-set(CMAKE_EXE_LINKER_FLAGS "${NX_LINKER_FLAGS}" CACHE STRING "Linker flags for the Switch build" FORCE)
+set(CMAKE_EXE_LINKER_FLAGS "${NX_LINKER_FLAGS} -mearly-ra=none -mno-outline-atomics" CACHE STRING "Linker flags for the Switch build" FORCE)
 
 # The engine's own prebuilt SDL3 (installed next to the toolchain) has to be found.
 if(DEFINED ENV{GT4R_SDL3_PREFIX})

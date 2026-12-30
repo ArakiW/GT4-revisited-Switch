@@ -29,10 +29,25 @@ constexpr RegionGroup kGroups[] = {
     {"cn", "gt4-cn", "another game (China)", "the Simplified Chinese release"},
     {"tw", "gt4-tw", "another game (Asia)", "the Traditional Chinese release"},
 };
+constexpr RegionGroup kTtGroups[] = {
+    {"us", "tt-us", "another game (Tourist Trophy US)", "Tourist Trophy (US)"},
+    {"uk", "tt-eu", "another game (Tourist Trophy Europe)", "Tourist Trophy (Europe)"},
+    {"jp", "tt-jp", "another game (Tourist Trophy Japan)", "Tourist Trophy (Japan)"},
+    {"tw", "tt-tw", "another game (Tourist Trophy Asia)", "Tourist Trophy (Asia)"},
+    {"kr", "tt-kr", "another game (Tourist Trophy Korea)", "Tourist Trophy (Korea)"},
+    {"cn", "tt-cn", "another game (Tourist Trophy China)", "Tourist Trophy (China)"},
+};
 constexpr const char* kCopyName = "a copy of another game";
+
+bool is_tt_words(const std::string& words) { return words.rfind("Tourist Trophy", 0) == 0; }
 
 // A release's group; null for a region without one.
 const RegionGroup* group_of(const DiscInfo& info) {
+    if (info.game == Game::TouristTrophy) {
+        for (const RegionGroup& g : kTtGroups)
+            if (info.region == g.region) return &g;
+        return nullptr;
+    }
     if (info.mod == DiscMod::SpecII) return &kSpecIIGroup;
     if (info.serial == kTestSerial) return &kTestGroup;
     for (const RegionGroup& g : kGroups)
@@ -47,20 +62,23 @@ std::string words_of(const std::string& name) {
     if (name == kSpecIIGroup.name) return kSpecIIGroup.words;
     for (const RegionGroup& g : kGroups)
         if (name == g.name) return g.words;
+    for (const RegionGroup& g : kTtGroups)
+        if (name == g.name) return g.words;
     return {};
 }
 
 } // namespace
 
 std::optional<gt3r::net::OnlineDisc> online_disc(const DiscInfo& info) {
-    if (info.game != Game::GT4) return std::nullopt;
+    if (info.game != Game::GT4 && info.game != Game::TouristTrophy) return std::nullopt;
     gt3r::net::OnlineDisc d;
     if (info.verified && !info.modified)
         if (const RegionGroup* g = group_of(info)) {
             d.id = g->id, d.name = g->name;
             return d;
         }
-    d.id = "gt4:" + info.digest, d.name = kCopyName;
+    const char* prefix = info.game == Game::TouristTrophy ? "tt:" : "gt4:";
+    d.id = std::string(prefix) + info.digest, d.name = kCopyName;
     return d;
 }
 
@@ -76,7 +94,8 @@ std::string refusal_text(const std::string& text, bool update_required) {
             const std::string ours = words_of(text.substr(you + kYou.size(), text.size() - kMatch.size() - you - kYou.size()));
             if (!host.empty() && !ours.empty())
                 return "The host's disc is " + host + ", this one " + ours +
-                       (host == kSpecIIGroup.words || ours == kSpecIIGroup.words ? ": Spec II races only Spec II."
+                       (is_tt_words(host) != is_tt_words(ours) ? ": Tourist Trophy races only Tourist Trophy."
+                        : host == kSpecIIGroup.words || ours == kSpecIIGroup.words ? ": Spec II races only Spec II."
                         : host == kTestGroup.words || ours == kTestGroup.words ? ": the online public test races only its own discs."
                                                                                  : ": only discs of one region race each other.");
         }

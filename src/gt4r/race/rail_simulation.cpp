@@ -360,11 +360,20 @@ void RailSimulation::place(Car& c, CarState& st, float long_accel, float lat_acc
     }
     c.has_ground = true;
 
-    // The springs: the nose lifts under power and dips under braking, the body leans out of a bend.
+    // The springs: cars lean out of a bend; motorcycles (half_track == 0) lean INTO corners up to ~52 deg.
     if (dt > 0) {
-        spring(c.pitch, c.pitch_rate, std::clamp(long_accel * 0.0032f, -0.05f, 0.04f), 9.0f, 0.42f, dt);
-        spring(c.roll, c.roll_rate, std::clamp(-lat_accel * 0.0036f, -0.06f, 0.06f), 8.0f, 0.42f, dt);
-        spring(c.heave, c.heave_rate, -0.0012f * std::fabs(long_accel) - 0.001f * std::fabs(lat_accel), 10.0f, 0.4f, dt);
+        const bool bike = spec.half_track[0] <= 0.001f && spec.half_track[1] <= 0.001f;
+        if (bike) {
+            const float target_roll = std::clamp(std::atan2(lat_accel, 9.81f), -0.90f, 0.90f);
+            const float target_pitch = std::clamp(long_accel * 0.012f, -0.10f, 0.14f);
+            spring(c.pitch, c.pitch_rate, target_pitch, 10.0f, 0.55f, dt);
+            spring(c.roll, c.roll_rate, target_roll, 11.0f, 0.60f, dt);
+            spring(c.heave, c.heave_rate, -0.0015f * std::fabs(long_accel) - 0.001f * std::fabs(lat_accel), 10.0f, 0.5f, dt);
+        } else {
+            spring(c.pitch, c.pitch_rate, std::clamp(long_accel * 0.0032f, -0.05f, 0.04f), 9.0f, 0.42f, dt);
+            spring(c.roll, c.roll_rate, std::clamp(-lat_accel * 0.0036f, -0.06f, 0.06f), 8.0f, 0.42f, dt);
+            spring(c.heave, c.heave_rate, -0.0012f * std::fabs(long_accel) - 0.001f * std::fabs(lat_accel), 10.0f, 0.4f, dt);
+        }
     }
     Vec3 forward = unit((smooth[0] + smooth[1]) - (smooth[2] + smooth[3]), ahead);
     Vec3 right = unit((smooth[1] + smooth[3]) - (smooth[0] + smooth[2]), side);

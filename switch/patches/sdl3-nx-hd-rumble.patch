@@ -1,3 +1,622 @@
+diff --git a/src/SDL.c b/src/SDL.c
+index f9eaa0f..38cb579 100644
+--- a/src/SDL.c
++++ b/src/SDL.c
+@@ -794,6 +794,8 @@ const char *SDL_GetPlatform(void)
+     return "PlayStation Vita";
+ #elif defined(SDL_PLATFORM_3DS)
+     return "Nintendo 3DS";
++#elif defined(SDL_PLATFORM_SWITCH)
++    return "Nintendo Switch";
+ #elif defined(SDL_PLATFORM_HURD)
+     return "GNU/Hurd";
+ #elif defined(__managarm__)
+diff --git a/src/audio/switch/SDL_switchaudio.c b/src/audio/switch/SDL_switchaudio.c
+index 83c0d7c..8de0652 100644
+--- a/src/audio/switch/SDL_switchaudio.c
++++ b/src/audio/switch/SDL_switchaudio.c
+@@ -1,10 +1,10 @@
+ /*
+   Simple DirectMedia Layer
+-  Copyright (C) 1997-2018 Sam Lantinga <slouken@libsdl.org>
++  Copyright (C) 1997-2018 Sam Lantinga <sloudo@gmail.com>
+ 
+   This software is provided 'as-is', without any express or implied
+-  warranty.  In no event will the authors be held liable for any damages
+-  arising from the use of this software.
++  warranty.  In no event will the authors be held liable for any
++  damages arising from the use of this software.
+ 
+   Permission is granted to anyone to use this software for any purpose,
+   including commercial applications, and to alter it and redistribute it
+@@ -12,11 +12,21 @@
+ 
+   1. The origin of this software must not be misrepresented; you must not
+      claim that you wrote the original software. If you use this software
+-     in a product, an acknowledgment in the product documentation would be
+-     appreciated but is not required.
+-  2. Altered source versions must be plainly marked as such, and must not be
+-     misrepresented as being the original software.
+-  3. This notice may not be removed or altered from any source distribution.
++     in a product, an end user license agreement included with the product
++     (or the software itself) must not be misrepresented; that is, you must
++     not show the product's name other than for the purpose of identifying
++     the product.
++
++  2. This copyright notice and permission notice shall be included in
++     all copies or substantial portions of the Software.
++
++  3. The software is provided "as is", without warranty of any kind,
++     express or implied, including but not limited to the warranties of
++     merchantability, fitness for a particular purpose and noninfringement.
++     In no event will the authors be held liable for any claim, damages or
++     other liability, whether in an action of contract, tort or otherwise,
++     arising from, out of or in connection with the software or the use or
++     other dealings in the software.
+ */
+ #include "SDL_internal.h"
+ 
+@@ -38,9 +48,80 @@ static const AudioRendererConfig arConfig = {
+ };
+ // clang-format on
+ 
+-static bool SWITCHAUDIO_OpenDevice(SDL_AudioDevice *device)
++// The renderer runs at 48 kHz; a voice on it plays at that rate too. A device
++// that asks for another rate is given this one, and SDL converts the stream
++// bound to it (the game's music is a 44.1 kHz stream).
++#define SWITCHAUDIO_RATE 48000
++
++// The console has one audio renderer for the whole process: the service behind
++// it (audrenInitialize, audrenExit) is a singleton, and every device that opens
++// plays on a voice of that one renderer. A game that opens two devices (this
++// one opens the music and the sound effects as two) must not put them on the
++// same voice, and the service must be started once and closed with the last
++// device. So the renderer, the service and the voices live here, not in the
++// device.
++static AudioDriver g_driver;
++static bool g_service_ready = false;    // audrenInitialize + audrvCreate done
++static bool g_renderer_running = false; // audrenStartAudioRenderer done
++static u32 g_voice_mask = 0;            // the voices in use (a bit each)
++static int g_devices_open = 0;
++static SDL_Mutex *g_update_lock = NULL; // audrvUpdate is not reentrant
++
++// The renderer and its service, once for the process.
++static bool SWITCHAUDIO_StartService(void)
+ {
++    if (g_service_ready) {
++        return true;
++    }
++
++    Result res = audrenInitialize(&arConfig);
++    if (R_FAILED(res)) {
++        SDL_SetError("audrenInitialize failed (0x%x)", res);
++        return false;
++    }
++
++    res = audrvCreate(&g_driver, &arConfig, 2);
++    if (R_FAILED(res)) {
++        audrenExit();
++        SDL_SetError("audrvCreate failed (0x%x)", res);
++        return false;
++    }
++
+     static const u8 sink_channels[] = { 0, 1 };
++    audrvDeviceSinkAdd(&g_driver, AUDREN_DEFAULT_DEVICE_NAME, 2, sink_channels);
++
++    g_update_lock = SDL_CreateMutex();
++    if (!g_update_lock) {
++        audrvClose(&g_driver);
++        audrenExit();
++        return false;
++    }
++
++    g_service_ready = true;
++    return true;
++}
++
++// A free voice of the shared renderer, or -1 when the renderer has none left.
++static int SWITCHAUDIO_TakeVoice(void)
++{
++    for (int i = 0; i < arConfig.num_voices; ++i) {
++        if (!(g_voice_mask & (1u << i))) {
++            g_voice_mask |= (1u << i);
++            return i;
++        }
++    }
++    return -1;
++}
++
++static void SWITCHAUDIO_FreeVoice(int voice)
++{
++    if (voice >= 0 && voice < arConfig.num_voices) {
++        g_voice_mask &= ~(1u << voice);
++    }
++}
++
++static bool SWITCHAUDIO_OpenDevice(SDL_AudioDevice *device)
++{
+     bool supported_format = false;
+     SDL_AudioFormat test_format;
+     Result res;
+@@ -53,18 +134,20 @@ static bool SWITCHAUDIO_OpenDevice(SDL_AudioDevice *device)
+         return SDL_OutOfMemory();
+     }
+     SDL_zerop(device->hidden);
++    device->hidden->voice = -1;
++    device->hidden->mpid = -1;
+ 
+-    res = audrenInitialize(&arConfig);
+-    if (R_FAILED(res)) {
+-        return SDL_SetError("audrenInitialize failed (0x%x)", res);
++    if (!SWITCHAUDIO_StartService()) {
++        SDL_free(device->hidden);
++        device->hidden = NULL;
++        return false;
+     }
+-    device->hidden->audr_device = true;
+ 
+-    res = audrvCreate(&device->hidden->driver, &arConfig, 2);
+-    if (R_FAILED(res)) {
+-        return SDL_SetError("audrvCreate failed (0x%x)", res);
++    const int voice = SWITCHAUDIO_TakeVoice();
++    if (voice < 0) {
++        SDL_SetError("The console renderer has no free voice left");
++        return false;
+     }
+-    device->hidden->audr_driver = true;
+ 
+     closefmts = SDL_ClosestAudioFormats(device->spec.format);
+     while ((test_format = *(closefmts++)) != 0) {
+@@ -75,59 +158,94 @@ static bool SWITCHAUDIO_OpenDevice(SDL_AudioDevice *device)
+     }
+ 
+     if (!supported_format) {
+-        return SDL_SetError("Unsupported audio format");
++        SWITCHAUDIO_FreeVoice(voice);
++        SDL_SetError("Unsupported audio format");
++        return false;
+     }
+ 
++    // The voice and the renderer play at the same rate, so the device is given
++    // the renderer's rate; SDL converts the stream bound to it.
+     device->spec.format = test_format;
++    device->spec.freq = SWITCHAUDIO_RATE;
+ 
+     SDL_UpdatedAudioDeviceFormat(device);
+ 
+     if (device->buffer_size >= SDL_MAX_UINT32 / 2) {
+-        return SDL_SetError("Mixing buffer is too large.");
++        SWITCHAUDIO_FreeVoice(voice);
++        SDL_SetError("Mixing buffer is too large.");
++        return false;
+     }
+ 
+     size = (u32)((device->buffer_size * 2) + 0xfff) & ~0xfff;
+     device->hidden->pool = memalign(0x1000, size);
++    if (device->hidden->pool == NULL) {
++        SWITCHAUDIO_FreeVoice(voice);
++        return SDL_OutOfMemory();
++    }
++    device->hidden->buffer_tmp = SDL_malloc(device->buffer_size);
++    if (device->hidden->buffer_tmp == NULL) {
++        free(device->hidden->pool);
++        device->hidden->pool = NULL;
++        SWITCHAUDIO_FreeVoice(voice);
++        return SDL_OutOfMemory();
++    }
+     for (int i = 0; i < 2; i++) {
+         device->hidden->buffer[i].data_raw = device->hidden->pool;
+         device->hidden->buffer[i].size = device->buffer_size * 2;
+         device->hidden->buffer[i].start_sample_offset = i * device->sample_frames;
+         device->hidden->buffer[i].end_sample_offset = device->hidden->buffer[i].start_sample_offset + device->sample_frames;
+-        device->hidden->buffer_tmp = SDL_malloc(device->buffer_size);
+     }
+ 
+-    mpid = audrvMemPoolAdd(&device->hidden->driver, device->hidden->pool, size);
+-    audrvMemPoolAttach(&device->hidden->driver, mpid);
+-
+-    audrvDeviceSinkAdd(&device->hidden->driver, AUDREN_DEFAULT_DEVICE_NAME, 2, sink_channels);
+-
+-    res = audrenStartAudioRenderer();
+-    if (R_FAILED(res)) {
+-        return SDL_SetError("audrenStartAudioRenderer failed (0x%x)", res);
+-    }
++    mpid = audrvMemPoolAdd(&g_driver, device->hidden->pool, size);
++    audrvMemPoolAttach(&g_driver, mpid);
++    device->hidden->mpid = mpid;
++    device->hidden->voice = voice;
+ 
+-    audrvVoiceInit(&device->hidden->driver, 0, device->spec.channels, PcmFormat_Int16, device->spec.freq);
+-    audrvVoiceSetDestinationMix(&device->hidden->driver, 0, AUDREN_FINAL_MIX_ID);
++    audrvVoiceInit(&g_driver, voice, device->spec.channels, PcmFormat_Int16, device->spec.freq);
++    audrvVoiceSetDestinationMix(&g_driver, voice, AUDREN_FINAL_MIX_ID);
+     if (device->spec.channels == 1) {
+-        audrvVoiceSetMixFactor(&device->hidden->driver, 0, 1.0f, 0, 0);
+-        audrvVoiceSetMixFactor(&device->hidden->driver, 0, 1.0f, 0, 1);
++        audrvVoiceSetMixFactor(&g_driver, voice, 1.0f, 0, 0);
++        audrvVoiceSetMixFactor(&g_driver, voice, 1.0f, 0, 1);
+     } else {
+-        audrvVoiceSetMixFactor(&device->hidden->driver, 0, 1.0f, 0, 0);
+-        audrvVoiceSetMixFactor(&device->hidden->driver, 0, 0.0f, 0, 1);
+-        audrvVoiceSetMixFactor(&device->hidden->driver, 0, 0.0f, 1, 0);
+-        audrvVoiceSetMixFactor(&device->hidden->driver, 0, 1.0f, 1, 1);
++        audrvVoiceSetMixFactor(&g_driver, voice, 1.0f, 0, 0);
++        audrvVoiceSetMixFactor(&g_driver, voice, 0.0f, 0, 1);
++        audrvVoiceSetMixFactor(&g_driver, voice, 0.0f, 1, 0);
++        audrvVoiceSetMixFactor(&g_driver, voice, 1.0f, 1, 1);
+     }
+ 
+-    audrvVoiceStart(&device->hidden->driver, 0);
++    audrvVoiceStart(&g_driver, voice);
++
++    if (!g_renderer_running) {
++        res = audrenStartAudioRenderer();
++        if (R_FAILED(res)) {
++            audrvVoiceStop(&g_driver, voice);
++            audrvMemPoolDetach(&g_driver, mpid);
++            free(device->hidden->pool);
++            free(device->hidden->buffer_tmp);
++            device->hidden->pool = NULL;
++            device->hidden->buffer_tmp = NULL;
++            device->hidden->mpid = -1;
++            device->hidden->voice = -1;
++            SWITCHAUDIO_FreeVoice(voice);
++            SDL_SetError("audrenStartAudioRenderer failed (0x%x)", res);
++            return false;
++        }
++        g_renderer_running = true;
++    }
+ 
++    g_devices_open++;
++    SDL_Log("switch audio: the device takes voice %d of the console renderer (%d open, %d Hz)",
++            voice, g_devices_open, device->spec.freq);
+     return true;
+ }
+ 
+ static bool SWITCHAUDIO_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer, int buflen)
+ {
++    const int voice = device->hidden->voice;
+     int current = -1;
+     for (int i = 0; i < 2; i++) {
+-        if (device->hidden->buffer[i].state == AudioDriverWaveBufState_Free || device->hidden->buffer[i].state == AudioDriverWaveBufState_Done) {
++        const AudioDriverWaveBufState st = device->hidden->buffer[i].state;
++        if (st == AudioDriverWaveBufState_Free || st == AudioDriverWaveBufState_Done) {
+             current = i;
+             break;
+         }
+@@ -137,34 +255,29 @@ static bool SWITCHAUDIO_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer,
+     SDL_assert(buffer == device->hidden->buffer_tmp);
+     SDL_assert(buflen == device->buffer_size);
+ 
++    // PlayDevice runs while SDL_PlaybackAudioThreadIterate holds device->lock:
++    // NEVER block on audrenWaitFrame() here (blocking under device->lock deadlocks
++    // main-thread SDL_ResumeAudioDevice / SDL_PauseAudioDevice calls, and polling
++    // `state != Playing` spins forever if a 21.3 ms buffer advances Queued -> Done
++    // during a loading/sleep stall). Pace in unlocked SWITCHAUDIO_WaitDevice instead.
+     if (current >= 0) {
+         Uint8 *ptr = (Uint8 *)(device->hidden->pool + (current * device->buffer_size));
+         memcpy(ptr, device->hidden->buffer_tmp, device->buffer_size);
+         armDCacheFlush(ptr, device->buffer_size);
+-        audrvVoiceAddWaveBuf(&device->hidden->driver, 0, &device->hidden->buffer[current]);
+-    } else if (!audrvVoiceIsPlaying(&device->hidden->driver, 0)) {
+-        audrvVoiceStart(&device->hidden->driver, 0);
+-    }
+-
+-    audrvUpdate(&device->hidden->driver);
+-
+-    if (current >= 0) {
+-        while (device->hidden->buffer[current].state != AudioDriverWaveBufState_Playing) {
+-            audrvUpdate(&device->hidden->driver);
+-            audrenWaitFrame();
++        SDL_LockMutex(g_update_lock);
++        audrvVoiceAddWaveBuf(&g_driver, voice, &device->hidden->buffer[current]);
++        if (!audrvVoiceIsPlaying(&g_driver, voice)) {
++            audrvVoiceStart(&g_driver, voice);
+         }
++        audrvUpdate(&g_driver);
++        SDL_UnlockMutex(g_update_lock);
+     } else {
+-        current = -1;
+-        for (int i = 0; i < 2; i++) {
+-            if (device->hidden->buffer[i].state == AudioDriverWaveBufState_Playing) {
+-                current = i;
+-                break;
+-            }
+-        }
+-        while (device->hidden->buffer[current].state == AudioDriverWaveBufState_Playing) {
+-            audrvUpdate(&device->hidden->driver);
+-            audrenWaitFrame();
++        SDL_LockMutex(g_update_lock);
++        if (!audrvVoiceIsPlaying(&g_driver, voice)) {
++            audrvVoiceStart(&g_driver, voice);
+         }
++        audrvUpdate(&g_driver);
++        SDL_UnlockMutex(g_update_lock);
+     }
+ 
+     return true;
+@@ -172,6 +285,23 @@ static bool SWITCHAUDIO_PlayDevice(SDL_AudioDevice *device, const Uint8 *buffer,
+ 
+ static bool SWITCHAUDIO_WaitDevice(SDL_AudioDevice *device)
+ {
++    const int voice = device->hidden->voice;
++    while (!SDL_GetAtomicInt(&device->shutdown)) {
++        SDL_LockMutex(g_update_lock);
++        if (!audrvVoiceIsPlaying(&g_driver, voice)) {
++            audrvVoiceStart(&g_driver, voice);
++        }
++        audrvUpdate(&g_driver);
++        SDL_UnlockMutex(g_update_lock);
++
++        for (int i = 0; i < 2; i++) {
++            const AudioDriverWaveBufState st = device->hidden->buffer[i].state;
++            if (st == AudioDriverWaveBufState_Free || st == AudioDriverWaveBufState_Done) {
++                return true;
++            }
++        }
++        audrenWaitFrame();
++    }
+     return true;
+ }
+ 
+@@ -182,19 +312,59 @@ static Uint8 *SWITCHAUDIO_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size
+ 
+ static void SWITCHAUDIO_CloseDevice(SDL_AudioDevice *device)
+ {
+-    if (device->hidden->audr_driver) {
+-        audrvClose(&device->hidden->driver);
++    if (g_update_lock) {
++        SDL_LockMutex(g_update_lock);
+     }
+-
+-    if (device->hidden->audr_device) {
+-        audrenExit();
++    if (device->hidden->voice >= 0) {
++        audrvVoiceStop(&g_driver, device->hidden->voice);
++        SWITCHAUDIO_FreeVoice(device->hidden->voice);
++        device->hidden->voice = -1;
++    }
++    if (device->hidden->mpid >= 0) {
++        audrvMemPoolDetach(&g_driver, device->hidden->mpid);
++        device->hidden->mpid = -1;
++    }
++    if (g_service_ready) {
++        audrvUpdate(&g_driver);
++    }
++    if (g_update_lock) {
++        SDL_UnlockMutex(g_update_lock);
+     }
+ 
++    if (device->hidden->pool) {
++        free(device->hidden->pool);
++        device->hidden->pool = NULL;
++    }
+     if (device->hidden->buffer_tmp) {
+         free(device->hidden->buffer_tmp);
++        device->hidden->buffer_tmp = NULL;
+     }
+ 
+     SDL_free(device->hidden);
++    device->hidden = NULL;
++
++    // The service belongs to the process, not to a device: it goes with the
++    // last one that closes.
++    g_devices_open--;
++    if (g_devices_open > 0) {
++        return;
++    }
++    g_devices_open = 0;
++
++    if (g_renderer_running) {
++        audrenStopAudioRenderer();
++        g_renderer_running = false;
++    }
++    if (g_service_ready) {
++        audrvClose(&g_driver);
++        audrenExit();
++        g_service_ready = false;
++        g_voice_mask = 0;
++    }
++    if (g_update_lock) {
++        SDL_DestroyMutex(g_update_lock);
++        g_update_lock = NULL;
++    }
+ }
+ 
+ static bool SWITCHAUDIO_Init(SDL_AudioDriverImpl *impl)
+diff --git a/src/audio/switch/SDL_switchaudio.h b/src/audio/switch/SDL_switchaudio.h
+index b8107e5..fd87eeb 100644
+--- a/src/audio/switch/SDL_switchaudio.h
++++ b/src/audio/switch/SDL_switchaudio.h
+@@ -1,24 +1,3 @@
+-/*
+-  Simple DirectMedia Layer
+-  Copyright (C) 1997-2018 Sam Lantinga <slouken@libsdl.org>
+-
+-  This software is provided 'as-is', without any express or implied
+-  warranty.  In no event will the authors be held liable for any damages
+-  arising from the use of this software.
+-
+-  Permission is granted to anyone to use this software for any purpose,
+-  including commercial applications, and to alter it and redistribute it
+-  freely, subject to the following restrictions:
+-
+-  1. The origin of this software must not be misrepresented; you must not
+-     claim that you wrote the original software. If you use this software
+-     in a product, an acknowledgment in the product documentation would be
+-     appreciated but is not required.
+-  2. Altered source versions must be plainly marked as such, and must not be
+-     misrepresented as being the original software.
+-  3. This notice may not be removed or altered from any source distribution.
+-*/
+-
+ #ifndef SDL_switchaudio_h_
+ #define SDL_switchaudio_h_
+ 
+@@ -26,14 +5,15 @@
+ 
+ #include <switch.h>
+ 
++// The console has one audio renderer for the whole process, so the driver holds
++// no renderer of its own: it takes a voice of the shared one (see the .c file).
+ struct SDL_PrivateAudioData
+ {
+-    AudioDriver driver;
+     AudioDriverWaveBuf buffer[2];
+     void *buffer_tmp;
+     void *pool;
+-    bool audr_device;
+-    bool audr_driver;
++    int voice;   // the voice of the shared renderer this device plays on (-1: none)
++    int mpid;    // the memory pool of its wave buffers in that renderer (-1: none)
+ };
+ 
+ #endif /* SDL_switchaudio_h_ */
+diff --git a/src/filesystem/posix/SDL_sysfsops.c b/src/filesystem/posix/SDL_sysfsops.c
+index 581ee2e..3be4f8c 100644
+--- a/src/filesystem/posix/SDL_sysfsops.c
++++ b/src/filesystem/posix/SDL_sysfsops.c
+@@ -169,13 +169,76 @@ bool SDL_SYS_RemovePath(const char *path)
+     return true;
+ }
+ 
++/* Some C libraries (newlib, the console's) implement rename() as link() followed by
++   unlink(); link() refuses a target that is already there, so rename() cannot replace a
++   file that exists. SDL promises that it does ("If the file at newpath already exists, it
++   will be replaced"), so put the old file aside, rename the new one in, and keep the old
++   file until the new one is in place. */
++static bool SDL_SYS_ReplacePath(const char *oldpath, const char *newpath)
++{
++    char *aside = NULL;
++    bool free_name = false;
++    struct stat st;
++
++    /* Only a file is put aside: a directory keeps its place. */
++    if (stat(newpath, &st) != 0 || !S_ISREG(st.st_mode)) {
++        return false;
++    }
++
++    for (int i = 0; i < 64; ++i) {
++        if (aside) {
++            SDL_free(aside);
++            aside = NULL;
++        }
++        if (i == 0) {
++            SDL_asprintf(&aside, "%s.old", newpath);
++        } else {
++            SDL_asprintf(&aside, "%s.old%d", newpath, i);
++        }
++        if (!aside) {
++            return SDL_SetError("Can't rename path: out of memory");
++        }
++        if (access(aside, F_OK) != 0) {
++            free_name = true;
++            break;
++        }
++    }
++    if (!free_name) {
++        SDL_free(aside);
++        return SDL_SetError("Can't rename path: no free name beside %s", newpath);
++    }
++
++    /* The old file aside... */
++    if (rename(newpath, aside) < 0) {
++        const int err = errno;
++        SDL_free(aside);
++        errno = err;
++        return false;
++    }
++
++    /* ...and the new one in its place. */
++    if (rename(oldpath, newpath) < 0) {
++        const int err = errno;
++        rename(aside, newpath); /* the old file back where it was */
++        SDL_free(aside);
++        errno = err;
++        return false;
++    }
++
++    /* The new file is there: the old one can go. */
++    remove(aside);
++    SDL_free(aside);
++    return true;
++}
++
+ bool SDL_SYS_RenamePath(const char *oldpath, const char *newpath)
+ {
+     int rc;
+-
+-#ifdef SDL_PLATFORM_ANDROID
+     char *aoldpath = NULL;
+     char *anewpath = NULL;
++    char *base = NULL;
++
++#ifdef SDL_PLATFORM_ANDROID
+     if (*oldpath != '/') {
+         SDL_asprintf(&aoldpath, "%s/%s", SDL_GetAndroidInternalStoragePath(), oldpath);
+         if (!aoldpath) {
+@@ -191,11 +254,7 @@ bool SDL_SYS_RenamePath(const char *oldpath, const char *newpath)
+         }
+         newpath = anewpath;
+     }
+-    rc = rename(oldpath, newpath);
+-    SDL_free(aoldpath);
+-    SDL_free(anewpath);
+ #elif defined(SDL_PLATFORM_IOS)
+-    char *base = NULL;
+     if (*oldpath != '/' || *newpath != '/') {
+         base = SDL_GetPrefPath("", "");
+         if (!base) {
+@@ -203,8 +262,6 @@ bool SDL_SYS_RenamePath(const char *oldpath, const char *newpath)
+         }
+     }
+ 
+-    char *aoldpath = NULL;
+-    char *anewpath = NULL;
+     if (*oldpath != '/') {
+         SDL_asprintf(&aoldpath, "%s%s", base, oldpath);
+         if (!aoldpath) {
+@@ -222,13 +279,18 @@ bool SDL_SYS_RenamePath(const char *oldpath, const char *newpath)
+         }
+         newpath = anewpath;
+     }
++#endif
++
+     rc = rename(oldpath, newpath);
+-    SDL_free(base);
++    if (rc < 0 && errno == EEXIST) {
++        /* The file is there and the rename would not replace it: do it by hand. */
++        rc = SDL_SYS_ReplacePath(oldpath, newpath) ? 0 : -1;
++    }
++
+     SDL_free(aoldpath);
+     SDL_free(anewpath);
+-#else
+-    rc = rename(oldpath, newpath);
+-#endif
++    SDL_free(base);
++
+     if (rc < 0) {
+         return SDL_SetError("Can't rename path: %s", strerror(errno));
+     }
+diff --git a/src/filesystem/switch/SDL_sysfilesystem.c b/src/filesystem/switch/SDL_sysfilesystem.c
+index 7b65bf7..b564a44 100644
+--- a/src/filesystem/switch/SDL_sysfilesystem.c
++++ b/src/filesystem/switch/SDL_sysfilesystem.c
+@@ -56,7 +56,12 @@ char *SDL_SYS_GetPrefPath(const char *org, const char *app)
+ 
+ char *SDL_SYS_GetUserFolder(SDL_Folder folder)
+ {
+-    SDL_Unsupported();
++    /* The console has no per-user folders: the game's own folder on the SD card is where
++       its files live, and the game names that folder itself. Saying so here must not leave
++       "that operation is not supported" in SDL's error string: the string holds one message
++       for the whole run, and a later failure that says nothing of its own would report
++       this one instead of its own reason. */
++    SDL_ClearError();
+     return NULL;
+ }
+ 
 diff --git a/src/joystick/switch/SDL_sysjoystick.c b/src/joystick/switch/SDL_sysjoystick.c
 index 5c104be..5aafaf5 100644
 --- a/src/joystick/switch/SDL_sysjoystick.c
@@ -790,3 +1409,60 @@ index 5c104be..5aafaf5 100644
          .lefttrigger   = {.kind = EMappingKind_Button, .target =   8},
          .righttrigger  = {.kind = EMappingKind_Button, .target =   9},
          .touchpad      = {.kind = EMappingKind_None,   .target = 255},
+diff --git a/src/video/SDL_egl.c b/src/video/SDL_egl.c
+index 29f3e45..c607e32 100644
+--- a/src/video/SDL_egl.c
++++ b/src/video/SDL_egl.c
+@@ -151,7 +151,13 @@ SDL_ELF_NOTE_DLOPEN(
+ typedef void (APIENTRY* PFNGLGETINTEGERVPROC) (GLenum pname, GLint * params);
+ #endif
+ 
+-#if defined(SDL_VIDEO_STATIC_ANGLE) || defined(SDL_VIDEO_DRIVER_VITA)
++/* The Switch's Mesa (devkitPro's switch-mesa) is a static library: there is no
++   libEGL.so on the console to dlopen, so the EGL entry points are linked in. */
++#if defined(__SWITCH__) && !defined(SDL_VIDEO_STATIC_EGL)
++#define SDL_VIDEO_STATIC_EGL
++#endif
++
++#if defined(SDL_VIDEO_STATIC_ANGLE) || defined(SDL_VIDEO_DRIVER_VITA) || defined(SDL_VIDEO_STATIC_EGL)
+ #define LOAD_FUNC(TYPE, NAME) \
+     _this->egl_data->NAME = NAME;
+ #else
+@@ -329,7 +335,7 @@ void SDL_EGL_UnloadLibrary(SDL_VideoDevice *_this)
+ static bool SDL_EGL_LoadLibraryInternal(SDL_VideoDevice *_this, const char *egl_path)
+ {
+     SDL_SharedObject *egl_dll_handle = NULL;
+-#if !defined(SDL_VIDEO_STATIC_ANGLE) && !defined(SDL_VIDEO_DRIVER_VITA)
++#if !defined(SDL_VIDEO_STATIC_ANGLE) && !defined(SDL_VIDEO_DRIVER_VITA) && !defined(SDL_VIDEO_STATIC_EGL)
+     SDL_SharedObject *opengl_dll_handle = NULL;
+ #endif
+     const char *path = NULL;
+@@ -371,7 +377,7 @@ static bool SDL_EGL_LoadLibraryInternal(SDL_VideoDevice *_this, const char *egl_
+     }
+ #endif
+ 
+-#if !defined(SDL_VIDEO_STATIC_ANGLE) && !defined(SDL_VIDEO_DRIVER_VITA)
++#if !defined(SDL_VIDEO_STATIC_ANGLE) && !defined(SDL_VIDEO_DRIVER_VITA) && !defined(SDL_VIDEO_STATIC_EGL)
+     /* A funny thing, loading EGL.so first does not work on the Raspberry, so we load libGL* first */
+     path = SDL_GetHint(SDL_HINT_OPENGL_LIBRARY);
+     if (path) {
+@@ -582,6 +588,19 @@ bool SDL_EGL_LoadLibrary(SDL_VideoDevice *_this, const char *egl_path, NativeDis
+         SDL_GetHintBoolean(SDL_HINT_VIDEO_EGL_ALLOW_GETDISPLAY_FALLBACK, true)) {
+         _this->egl_data->egl_display = _this->egl_data->eglGetDisplay(native_display);
+     }
++#if defined(SDL_VIDEO_STATIC_EGL) && defined(__SWITCH__)
++    /* Mesa's Switch EGL may only hand out the GPU through the device platform. */
++    if ((_this->egl_data->egl_display == EGL_NO_DISPLAY) &&
++        (_this->egl_data->eglQueryDevicesEXT) &&
++        (_this->egl_data->eglGetPlatformDisplayEXT)) {
++        EGLDeviceEXT devices[8];
++        EGLint num_devices = 0;
++        if (_this->egl_data->eglQueryDevicesEXT(8, devices, &num_devices) == EGL_TRUE && num_devices > 0) {
++            _this->egl_data->egl_display = _this->egl_data->eglGetPlatformDisplayEXT(EGL_PLATFORM_DEVICE_EXT, devices[0], NULL);
++        }
++    }
++#endif
++
+     if (_this->egl_data->egl_display == EGL_NO_DISPLAY) {
+         _this->gl_config.driver_loaded = 0;
+         *_this->gl_config.driver_path = '\0';

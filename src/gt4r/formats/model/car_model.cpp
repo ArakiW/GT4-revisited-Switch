@@ -137,10 +137,12 @@ gt3r::scene::Model build_car(ByteSpan stored, ByteSpan pat, const Wheels* wheels
         const float radius = wheels->tire_diameter[axle] * 0.5f, width = wheels->tire_width[axle];
         const float sr = radius / te.radius, sx = width / (te.x1 - te.x0);
         const float z = (axle == 0 ? 0.5f : -0.5f) * wheels->wheelbase; // the front is +z
-        for (int side = 0; side < 2; ++side) {
-            const float x = (side == 0 ? -0.5f : 0.5f) * wheels->outer_width[axle];
+        const bool single_center = wheels->outer_width[axle] <= 0.001f;
+        const int sides = single_center ? 1 : 2;
+        for (int side = 0; side < sides; ++side) {
+            const float x = single_center ? 0.0f : ((side == 0 ? -0.5f : 0.5f) * wheels->outer_width[axle]);
             gt3r::scene::Model t = tire;
-            place(t, sx, sr, side == 1, x, radius, z);
+            place(t, sx, sr, !single_center && side == 1, x, radius, z);
             for (gt3r::scene::Mesh& mesh : t.meshes) mesh.name = "tire";
             gt3r::course::append_model(model, std::move(t));
             mdls::Options wo = mo;
@@ -148,7 +150,7 @@ gt3r::scene::Model build_car(ByteSpan stored, ByteSpan pat, const Wheels* wheels
             wo.scene.outside_sets[mdls::kWheelFaceSlot] = mdls::kWheelFaceSet;
             wo.scene.wheel_face = 0; // each wheel's still face: the set its program asks for
             gt3r::scene::Model w = mdls::build_model(file.subspan(c.wheel), wo, "wheel");
-            place(w, sx, sr, side == 1, x, radius, z);
+            place(w, sx, sr, !single_center && side == 1, x, radius, z);
             for (gt3r::scene::Mesh& mesh : w.meshes) mesh.name = "wheel";
             gt3r::course::append_model(model, std::move(w));
         }

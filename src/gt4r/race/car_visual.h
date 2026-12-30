@@ -185,6 +185,8 @@ public:
         // A race's light: every rim's highlight layers clamped (car_visual.cpp clamp_rim_highlights), the race's wheels, a
         // fitted or mod .glb rim and the showroom wheels alike, not the menus' (whose light the layers were made for).
         bool clamp_rim_highlights = false;
+        // Build the stripped CSM shadow-map body caster mesh (only needed by PC Cinema shadow maps in races, not showroom).
+        bool build_csm_caster = true;
     };
     // `car_file`: car/lod/<model>; `pat`: the paint file next to it when the car file has none
     // inside. Throws FormatError.
@@ -431,6 +433,11 @@ private:
     // The suspension links (open-wheel cars) and their parts: the shapes the body's program draws in each link's frame.
     std::vector<car::SuspensionLink> links_;
     std::vector<std::unique_ptr<render::GpuModel>> link_parts_;
+    // Tourist Trophy motorcycle moving sub-assemblies (CB_SW 20 steering/upper fork/bars, 21 lower fork/fender/calipers, 22 rear swingarm/chain/caliper).
+    std::unique_ptr<render::GpuModel> bike_fork_upper_;
+    std::unique_ptr<render::GpuModel> bike_fork_lower_;
+    std::unique_ptr<render::GpuModel> bike_swingarm_;
+    int bike_fork_upper_lods_ = 1, bike_fork_lower_lods_ = 1, bike_swingarm_lods_ = 1;
     float glow_gain_ = 0;
     std::array<std::array<std::unique_ptr<render::GpuModel>, 2>, 4> wheels_; // [wheel][turning]: tire and wheel
     // The smeared wheels (LodView::focus): per wheel the tire [turning] with the still wheel's other parts, and the still

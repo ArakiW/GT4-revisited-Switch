@@ -618,12 +618,27 @@ bool SpecDb::car_wheels(const std::string& car_label, WheelLayout& out) {
     const Table* ct = table("CHASSIS");
     if (!chassis || !ct) return false;
     const ByteSpan c = ct->row(*chassis);
-    if (c.size() < 0x1A) return false;
-    out.wheelbase = float(rd16(c, 0x04)) * 0.001f;
+    const bool tt_chassis = c.size() >= 0x75 && rd16(c, 0x00) == 0 && rd16(c, 0x50) >= 800 && rd16(c, 0x50) <= 3000;
+    const size_t base = tt_chassis ? 0x50u : 0u;
+    if (c.size() < base + 0x1A) return false;
+    out.wheelbase = float(rd16(c, base + 0x04)) * 0.001f;
+    if (tt_chassis && out.wheelbase <= 0.0f) {
+        float rz = 0.0f, fz = 0.0f;
+        std::memcpy(&rz, c.data() + 0x0C, 4);
+        std::memcpy(&fz, c.data() + 0x14, 4);
+        const float dz = fz - rz;
+        out.wheelbase = (dz > 0.8f && dz < 2.5f) ? dz : 1.40f;
+    }
     const Table* sizes = table("TIRESIZE");
     for (int axle = 0; axle < 2; ++axle) {
-        out.outer_width[axle] = float(rd16(c, 0x12 + 2 * size_t(axle))) * 0.001f;
-        out.tire_diameter[axle] = float(rd16(c, 0x16 + 2 * size_t(axle))) * 0.001f;
+        out.outer_width[axle] = tt_chassis ? 0.0f : float(rd16(c, base + 0x12 + 2 * size_t(axle))) * 0.001f;
+        if (tt_chassis) {
+            float tr = 0.0f;
+            std::memcpy(&tr, c.data() + (axle == 0 ? 0x40 : 0x48), 4);
+            out.tire_diameter[axle] = (tr > 0.15f && tr < 0.55f) ? tr * 2.0f : 0.62f;
+        } else {
+            out.tire_diameter[axle] = float(rd16(c, base + 0x16 + 2 * size_t(axle))) * 0.001f;
+        }
         std::optional<u32> tire = default_part(car_label, axle == 0 ? 25 : 26);
         if (!tire) tire = own(axle == 0 ? "FRONTTIRE" : "REARTIRE", axle == 0 ? "ft_" : "rt_");
         const Table* tt = table(axle == 0 ? "FRONTTIRE" : "REARTIRE");

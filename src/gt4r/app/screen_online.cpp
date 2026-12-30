@@ -186,8 +186,11 @@ class OnlineScript : public Screen {
 public:
     explicit OnlineScript(App& app) {
         std::string spec = std::getenv("GT4R_ONLINE") ? std::getenv("GT4R_ONLINE") : "host";
+        const bool is_tt = app.disc() && app.disc()->info().game == Game::TouristTrophy;
+        if (is_tt) course_ = "tt_tsukuba";
         net::CarChoice c;
         c.label = "nsx_r_02", c.tire = -1;
+        bool car_explicit = false;
         std::string join, server, name = "One";
         int port = net::kLanPort;
         for (std::string_view kv : gt3r::split(spec, ',')) {
@@ -202,7 +205,7 @@ public:
             else if (k == "laps") rules_.laps = std::clamp(std::atoi(v.c_str()), 1, 99);
             else if (k == "wear") rules_.tire_wear = v != "0";
             else if (k == "boost") rules_.boost = std::atoi(v.c_str());
-            else if (k == "car") c.label = v;
+            else if (k == "car") c.label = v, car_explicit = true;
             else if (k == "paint") c.paint = u8(std::atoi(v.c_str()));
             else if (k == "tire") c.tire = std::atoi(v.c_str());
             else if (k == "mt") c.automatic = v == "0";
@@ -219,6 +222,12 @@ public:
             return;
         }
         net::Lobby& l = net::lobby();
+        if (!car_explicit && is_tt) {
+            try {
+                if (const auto cat = CarCatalog::of(app); cat && !cat->cars().empty()) c.label = cat->cars().front().label;
+            } catch (const std::exception&) {
+            }
+        }
         if (const std::string why = online_livery(app, c); !why.empty()) LOG_WARN("Online script: %s", why.c_str());
         c.digest = l.digest_car(c);
         if (!c.digest) {

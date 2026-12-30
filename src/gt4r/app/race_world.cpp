@@ -431,9 +431,12 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
         std::optional<race::ModCarBody> own_body = race::mod_car_body(*app.db(), entry->label, false, night_ ? 2 : 0, car_paint.index);
         race::colour_mod_body(own_body, car_paint);
         if (own_body) mod_body = std::make_shared<const race::ModCarBody>(std::move(*own_body));
-        const bool open = !app.db()->prologue() && race::open_body(race::open_top_kind(*app.db(), entry->label), setup.entries.size(), dirt_course, setup.split_screen) &&
-                          app.vfs()->exists("car/open/" + entry->model);
-        const std::string folder = open ? "car/open/" : "car/lod/";
+        const bool is_tt = app.disc()->info().game == Game::TouristTrophy;
+        const bool open = (is_tt && app.vfs()->exists("car/open/" + entry->model)) ||
+                          (!app.db()->prologue() && race::open_body(race::open_top_kind(*app.db(), entry->label), setup.entries.size(), dirt_course, setup.split_screen) &&
+                           app.vfs()->exists("car/open/" + entry->model));
+        std::string folder = open ? "car/open/" : "car/lod/";
+        if (is_tt && !open && app.vfs()->exists("car/menu/" + entry->model)) folder = "car/menu/";
         const std::string key = folder + entry->model + "#" + std::to_string(e.paint) + "#" + wing + "#" + wheel + (wheels.own_rear() ? "/rear:" + wheels.rear : std::string()) + "#" + std::to_string(lamp_level) + (mod_body ? "#" + mod_body->key() : std::string());
         if (const auto [at, fresh] = job_of.try_emplace(key, jobs.size()); fresh) {
             CarJob& job = jobs.add();
@@ -510,7 +513,11 @@ RaceWorld::RaceWorld(App& app, const WorldSetup& setup) : app_(app), setup_(setu
             if (setup.drivers && car::CarFile::is_car(*file) && !car::CarFile::parse(*file).driver) try {
                     // A car without a driver of its own: a character file by its cockpit kind (0x3B5438).
                     const race::CockpitBytes cp = race::read_cockpit_bytes(*file);
-                    const std::string path = race::character_driver_file(cp.kind, cp.co_driver, race::kCharacterFigure);
+                    std::string path = race::character_driver_file(cp.kind, cp.co_driver, race::kCharacterFigure);
+                    if (is_tt && (path.empty() || !app.vfs()->exists(path))) {
+                        for (const char* r : {"character/e3rider00.mdl", "character/driver.mdl"})
+                            if (app.vfs()->exists(r)) { path = r; break; }
+                    }
                     if (!path.empty()) {
                         auto [it, fresh] = character_files.try_emplace(path);
                         if (fresh) it->second = app.vfs()->read(path);
@@ -2153,52 +2160,54 @@ void RaceWorld::present(std::span<const race::CarState> cars, const audio::Sound
     for (size_t i = 0; i < cars.size(); ++i) m.brake_ramps[i] = Impl::ramp_step(m.brake_ramps[i], cars[i].brake_lamps);
     m.ghost_ramp = ghost_state_ ? Impl::ramp_step(m.ghost_ramp, ghost_state_->brake_lamps) : 0.0f;
     // The moving drivers' step: their cars' steering (the program's follower of 11.25 x the command).
-    if (hand_speeds_)
-        for (Impl::MovingDriver& d : m.drivers) {
-            if (d.car >= cars.size()) continue;
-            using F = race::posture::F;
-            const F aim(-11.25f * 0.5f * (cars[d.car].wheels[0].steer + cars[d.car].wheels[1].steer)), dt(setup_.rate.length());
-            d.follow_rate = d.follow_rate + (((aim - d.follow) * F(200.0f)) - (d.follow_rate * F(20.0f))) * dt;
-            d.follow = d.follow + d.follow_rate * dt;
-            // The car's place and turn (a quaternion of its axes).
-            const race::CarState& car = cars[d.car];
-            race::posture::DriverMotion motion;
-            motion.pos = {F(car.position.x), F(car.position.y), F(car.position.z)};
-            motion.velocity = {F(car.velocity.x), F(car.velocity.y), F(car.velocity.z)};
-            motion.turn = turn_of(car);
-            motion.roll = F(-std::atan2(car.right.y, car.up.y));
-            // The gaze's: the front wheels' angle, the computer driver's aim (its x, -z; 🔎 at the car's own height, the
-            // program's is the height where the car was put on the road) when the car has one.
-            motion.front_wheels = F(-0.5f * (car.wheels[0].steer + car.wheels[1].steer)); // (the program's + is to the left)
-            motion.co_driver = d.co_driver;
-            if (field_ && d.car < field_->size()) {
-                const sim::ai::Field::Probe p = field_->probe_get(d.car);
-                if (!(p.aim_x == F(0.0f) && p.aim_y == F(0.0f))) motion.aim = race::posture::V3{p.aim_x, F(car.position.y), -p.aim_y};
-            }
-            // The gear change's inputs (a Gran Turismo 4 race's cars; the lever stays in a replay without its session).
-            const sim::Session* sim_cars = live ? session_.get() : heard;
-            if (sim_cars && d.car < sim_cars->cars().size() && sim_cars->gt4_rules()) {
-                const gt3r::sim::exact::Car& rec = sim_cars->record(d.car);
-                const sim::rules::DriveExtra& drive = sim_cars->gt4_record(d.car).drive;
-                if (!d.gear_known) { // (0x385410 at the set-up; 0x402320 puts the lever at the gear's place, 0x350EB0 the shown speed at the rpm)
-                    d.gear_known = true;
-                    d.gear.layout = race::posture::gear_layout(db::part_row(*app_.db(), sim_cars->equipment(d.car).part(sim::Equipment::Gear)));
-                    d.state.reset(d.cockpit, d.gear.layout, rec.gear);
-                    d.shown_rpm.start(rec.rpm);
-                }
-                d.shown_rpm.step(rec.rpm, dt);
-                race::posture::ShiftInputs si;
-                si.rpm = gt3r::ee::to_int(d.shown_rpm.value), si.top = drive.d.gears, si.gear = rec.gear;
-                si.throttle = rec.throttle_pedal, si.brake = rec.brake_pedal;
-                const std::optional<F> target = live && field_ ? field_->least_target(d.car) : std::nullopt;
-                si.suggested = target ? sim_cars->gear_for_speed(d.car, *target) : 0;
-                si.up_rpm = sim::rules::up_shift_rpm(rec, drive);
-                si.down_rpm = rec.gear >= 2 ? sim::rules::down_shift_rpm(rec, drive, rec.gear) : 0;
-                d.gear.gear = rec.gear, d.gear.reach = race::posture::shift_reach(si), d.gear.start_hold = sim_cars->countdown() > 0;
-                motion.gear = &d.gear;
-            }
-            d.state.step(d.cockpit, d.follow, dt, *hand_speeds_, &motion);
+    // Tourist Trophy motorcycle riders run their own kinematics (motorcycle_step) and do not depend on GT4's hand_speeds_ table.
+    const race::posture::HandSpeeds default_speeds{};
+    for (Impl::MovingDriver& d : m.drivers) {
+        if (!hand_speeds_ && !d.cockpit.is_tt_bike) continue;
+        if (d.car >= cars.size()) continue;
+        using F = race::posture::F;
+        const F aim(-11.25f * 0.5f * (cars[d.car].wheels[0].steer + cars[d.car].wheels[1].steer)), dt(setup_.rate.length());
+        d.follow_rate = d.follow_rate + (((aim - d.follow) * F(200.0f)) - (d.follow_rate * F(20.0f))) * dt;
+        d.follow = d.follow + d.follow_rate * dt;
+        // The car's place and turn (a quaternion of its axes).
+        const race::CarState& car = cars[d.car];
+        race::posture::DriverMotion motion;
+        motion.pos = {F(car.position.x), F(car.position.y), F(car.position.z)};
+        motion.velocity = {F(car.velocity.x), F(car.velocity.y), F(car.velocity.z)};
+        motion.turn = turn_of(car);
+        motion.roll = F(-std::atan2(car.right.y, car.up.y));
+        // The gaze's: the front wheels' angle, the computer driver's aim (its x, -z; 🔎 at the car's own height, the
+        // program's is the height where the car was put on the road) when the car has one.
+        motion.front_wheels = F(-0.5f * (car.wheels[0].steer + car.wheels[1].steer)); // (the program's + is to the left)
+        motion.co_driver = d.co_driver;
+        if (field_ && d.car < field_->size()) {
+            const sim::ai::Field::Probe p = field_->probe_get(d.car);
+            if (!(p.aim_x == F(0.0f) && p.aim_y == F(0.0f))) motion.aim = race::posture::V3{p.aim_x, F(car.position.y), -p.aim_y};
         }
+        // The gear change's inputs (a Gran Turismo 4 race's cars; the lever stays in a replay without its session).
+        const sim::Session* sim_cars = live ? session_.get() : heard;
+        if (sim_cars && d.car < sim_cars->cars().size() && sim_cars->gt4_rules()) {
+            const gt3r::sim::exact::Car& rec = sim_cars->record(d.car);
+            const sim::rules::DriveExtra& drive = sim_cars->gt4_record(d.car).drive;
+            if (!d.gear_known) { // (0x385410 at the set-up; 0x402320 puts the lever at the gear's place, 0x350EB0 the shown speed at the rpm)
+                d.gear_known = true;
+                d.gear.layout = race::posture::gear_layout(db::part_row(*app_.db(), sim_cars->equipment(d.car).part(sim::Equipment::Gear)));
+                d.state.reset(d.cockpit, d.gear.layout, rec.gear);
+                d.shown_rpm.start(rec.rpm);
+            }
+            d.shown_rpm.step(rec.rpm, dt);
+            race::posture::ShiftInputs si;
+            si.rpm = gt3r::ee::to_int(d.shown_rpm.value), si.top = drive.d.gears, si.gear = rec.gear;
+            si.throttle = rec.throttle_pedal, si.brake = rec.brake_pedal;
+            const std::optional<F> target = live && field_ ? field_->least_target(d.car) : std::nullopt;
+            si.suggested = target ? sim_cars->gear_for_speed(d.car, *target) : 0;
+            si.up_rpm = sim::rules::up_shift_rpm(rec, drive);
+            si.down_rpm = rec.gear >= 2 ? sim::rules::down_shift_rpm(rec, drive, rec.gear) : 0;
+            d.gear.gear = rec.gear, d.gear.reach = race::posture::shift_reach(si), d.gear.start_hold = sim_cars->countdown() > 0;
+            motion.gear = &d.gear;
+        }
+        d.state.step(d.cockpit, d.follow, dt, hand_speeds_ ? *hand_speeds_ : default_speeds, &motion);
+    }
     // Each car's moving parts by its values (RaceCarModel vf22 / vf31): the brake, the engine's speed as the race display
     // shows it (int(F +0x738)), the pedals (0: the cockpits that give them, styles 1 and 3, run the driver's gear change and
     // feet, not here).

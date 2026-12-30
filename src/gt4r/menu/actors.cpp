@@ -22,6 +22,7 @@ struct Actor : Object {
     virtual void step() = 0;
     virtual void rewind() {}
     virtual void attached(LiveWidget&) {}
+    virtual std::shared_ptr<Actor> clone() const { return nullptr; }
 };
 
 // MFadeActor(widget, source = 1, destination = 0): the widget's opacity between two values.
@@ -177,20 +178,56 @@ void set_rect(LiveWidget& w, const Rect& r) {
 // MRotateActor(widget, destination, cw) (0x2CCBE8, update 0x2CDCE0): the widget's `rotate`
 // toward `destination` (`out` on) or the source, 0 (off): by `ratio` of the way each picture the
 // way round `cw` says, kept in 0..360; with `velocity` set, by velocity / 60 degrees a picture.
+// Tourist Trophy also assigns `event = [[angle_deg, duration_s], ...]` for keyframe shake effects.
 struct RotateActor : Actor {
+    struct Keyframe {
+        float angle = 0;
+        float duration = 0.04f;
+    };
     float source = 0, destination = 0, angle = 0, velocity = 360, ratio = 0.2f;
     bool out = false, cw = true, by_velocity = false, repeat = false, flip = true;
+    std::vector<Keyframe> events;
+    size_t ev_idx = 0;
+    float ev_t = 0;
+    bool ev_done = false;
     using Actor::Actor;
     float target() const { return out ? destination : source; }
     void apply() const {
         if (const auto w = widget.lock()) w->set_property("rotate", Value::number(angle));
     }
     void warp() {
-        angle = target();
+        ev_idx = 0, ev_t = 0, ev_done = false;
+        angle = (!events.empty() && out) ? events.back().angle : target();
         apply();
     }
     void rewind() override { warp(); }
     void step() override {
+        if (!events.empty()) {
+            if (!out) {
+                ev_idx = 0, ev_t = 0, ev_done = false;
+                angle = source;
+                apply();
+                return;
+            }
+            if (ev_done) return;
+            angle = events[ev_idx].angle;
+            ev_t += 1.0f / 60.0f;
+            while (ev_idx < events.size() && ev_t >= std::max(events[ev_idx].duration, 1e-4f)) {
+                ev_t -= std::max(events[ev_idx].duration, 1e-4f);
+                ++ev_idx;
+                if (ev_idx >= events.size()) {
+                    if (repeat) ev_idx = 0;
+                    else {
+                        ev_done = true;
+                        angle = events.back().angle;
+                        break;
+                    }
+                }
+                angle = events[ev_idx].angle;
+            }
+            apply();
+            return;
+        }
         const float to = target();
         if (by_velocity) {
             const float stride = velocity / 60.0f;
@@ -207,6 +244,80 @@ struct RotateActor : Actor {
             if (angle < 0) angle += 360;
         }
         apply();
+    }
+};
+
+// Tourist Trophy / GT4 Online interpolator actor (ScalarInterpolator, VectorInterpolator, FaceColorInterpolator).
+struct InterpolatorActor : Actor {
+    enum Mode { kScalar, kVector, kColor } mode = kScalar;
+    std::string attribute_name;
+    float start_v[4] = {0, 0, 0, 1};
+    float end_v[4] = {1, 1, 1, 1};
+    float period = 0.3f;
+    float end_delay = 0.0f;
+    float t = 0.0f;
+    int loop_count = 0;
+    int loops_done = 0;
+    bool out = false, reverse = false, pause = false, repeat = false, done = false;
+    using Actor::Actor;
+
+    void apply_u(float u) const {
+        const auto w = widget.lock();
+        if (!w) return;
+        u = std::clamp(u, 0.0f, 1.0f);
+        auto lerp = [&](int i) { return start_v[i] + (end_v[i] - start_v[i]) * u; };
+        const size_t sep = attribute_name.rfind("::");
+        const std::string attr = sep == std::string::npos ? attribute_name : attribute_name.substr(sep + 2);
+        if (mode == kScalar) {
+            const float val = lerp(0);
+            if (attr == "opacity" || attr == "alpha" || attr == "x" || attr == "y" || attr == "w" || attr == "h" ||
+                attr == "rotate" || attr == "sx" || attr == "sy" || attr == "scale_x" || attr == "scale_y") {
+                w->set_property(attr, Value::number(val));
+            } else if (attr == "scale") {
+                w->set_property("sx", Value::number(val));
+                w->set_property("sy", Value::number(val));
+            }
+        } else if (mode == kVector) {
+            if (attr == "scale") {
+                w->set_property("sx", Value::number(lerp(0)));
+                w->set_property("sy", Value::number(lerp(1)));
+            } else if (attr == "translate") {
+                w->set_property("x", Value::number(lerp(0)));
+                w->set_property("y", Value::number(lerp(1)));
+            }
+        } else if (mode == kColor) {
+            // FaceColorInterpolator: tint alpha / opacity cleanly without mutating layout color tables.
+            w->set_property("alpha", Value::number(std::clamp(lerp(3), 0.0f, 1.0f)));
+        }
+    }
+    void warp() {
+        const bool rev = out || reverse;
+        t = rev ? 0.0f : 1.0f;
+        done = true;
+        apply_u(t);
+    }
+    void rewind() override {
+        const bool rev = out || reverse;
+        t = rev ? 1.0f : 0.0f;
+        loops_done = 0;
+        done = false;
+        apply_u(t);
+    }
+    void step() override {
+        if (pause || done) return;
+        const float dt = (1.0f / 60.0f) / std::max(period, 1.0f / 60.0f);
+        const bool rev = out || reverse;
+        t += rev ? -dt : dt;
+        if (rev ? t <= 0.0f : t >= 1.0f) {
+            t = rev ? 0.0f : 1.0f;
+            ++loops_done;
+            if (repeat || (loop_count > 0 && loops_done < loop_count)) {
+                t = rev ? 1.0f : 0.0f;
+            } else {
+                done = true;
+            }
+        }
+        apply_u(t);
     }
 };
 
@@ -460,7 +571,229 @@ void common_methods(const std::shared_ptr<Actor>& a) {
         if (auto s = weak.lock()) s->rewind();
         return Value{};
     });
+    a->method("reset", [weak](Vm&, const Value&, Args) {
+        if (auto s = weak.lock()) s->rewind();
+        return Value{};
+    });
+    a->method("doCopy", [weak](Vm&, const Value&, Args) {
+        if (auto s = weak.lock())
+            if (auto c = s->clone()) return object_value(c);
+        return Value{};
+    });
     a->set("name", Value::string({}));
+}
+
+std::shared_ptr<FadeActor> make_fade_actor_obj();
+std::shared_ptr<MoveActor> make_move_actor_obj();
+std::shared_ptr<BlinkActor> make_blink_actor_obj();
+std::shared_ptr<RotateActor> make_rotate_actor_obj();
+std::shared_ptr<InterpolatorActor> make_interpolator_obj(const std::string& label, InterpolatorActor::Mode mode);
+
+void bind_fade_actor(const std::shared_ptr<FadeActor>& act) {
+    FadeActor* p = act.get();
+    common_methods(act);
+    act->method("warp", [p](Vm&, const Value&, Args) {
+        p->warp();
+        return Value{};
+    });
+    act->method("doCopy", [p](Vm&, const Value&, Args) {
+        auto c = make_fade_actor_obj();
+        c->source = p->source, c->destination = p->destination, c->now = p->now;
+        c->velocity = p->velocity, c->slope = p->slope, c->src_over = p->src_over, c->dest_over = p->dest_over;
+        c->out = p->out, c->repeat = p->repeat, c->done = false;
+        return object_value(c);
+    });
+    number_field(*act, "source", &p->source);
+    number_field(*act, "destination", &p->destination);
+    number_field(*act, "slope", &p->slope);
+    act->property("velocity", [p] { return Value::number(p->velocity); }, [p](const Value& v) { p->velocity = std::fabs(v.as_float()); });
+    act->property("period", [p] { return Value::number(std::fabs(p->destination - p->source) / std::max(p->velocity * 60.0f, 1e-6f)); },
+                  [p](const Value& v) {
+                      const float seconds = v.as_float() <= 0 ? 1.0f : v.as_float();
+                      p->velocity = std::fabs(p->destination - p->source) / (seconds * 60.0f);
+                  });
+    act->property("over", [p] { return Value::number(p->src_over); }, [p](const Value& v) { p->src_over = p->dest_over = v.as_float(); });
+    number_field(*act, "src_over", &p->src_over);
+    number_field(*act, "dest_over", &p->dest_over);
+    number_field(*act, "srcOver", &p->src_over);
+    number_field(*act, "destOver", &p->dest_over);
+    act->property("out", [p] { return Value::integer(p->out); }, [p](const Value& v) { p->out = v.truthy(), p->done = false; });
+    flag_field(*act, "repeat", &p->repeat);
+}
+
+std::shared_ptr<FadeActor> make_fade_actor_obj() {
+    auto act = std::make_shared<FadeActor>("MFadeActor");
+    bind_fade_actor(act);
+    return act;
+}
+
+void bind_move_actor(const std::shared_ptr<MoveActor>& act) {
+    MoveActor* p = act.get();
+    common_methods(act);
+    act->method("warp", [p](Vm&, const Value&, Args) {
+        p->warp();
+        return Value{};
+    });
+    act->method("doFlip", [p](Vm&, const Value&, Args) {
+        p->out = !p->out;
+        return Value{};
+    });
+    act->method("doCopy", [p](Vm&, const Value&, Args) {
+        auto c = make_move_actor_obj();
+        std::copy(p->source, p->source + 4, c->source);
+        std::copy(p->destination, p->destination + 4, c->destination);
+        std::copy(p->now, p->now + 4, c->now);
+        c->ratio = p->ratio, c->out = p->out, c->repeat = p->repeat, c->linear = p->linear, c->flip = p->flip;
+        return object_value(c);
+    });
+    number_field(*act, "sourceX", &p->source[0]);
+    number_field(*act, "sourceY", &p->source[1]);
+    number_field(*act, "destinationX", &p->destination[0]);
+    number_field(*act, "destinationY", &p->destination[1]);
+    number_field(*act, "ratio", &p->ratio);
+    flag_field(*act, "out", &p->out);
+    flag_field(*act, "repeat", &p->repeat);
+    flag_field(*act, "linear", &p->linear);
+    flag_field(*act, "flip", &p->flip);
+}
+
+std::shared_ptr<MoveActor> make_move_actor_obj() {
+    auto act = std::make_shared<MoveActor>("MMoveActor");
+    bind_move_actor(act);
+    return act;
+}
+
+void bind_blink_actor(const std::shared_ptr<BlinkActor>& act) {
+    BlinkActor* p = act.get();
+    common_methods(act);
+    act->method("doCopy", [p](Vm&, const Value&, Args) {
+        auto c = make_blink_actor_obj();
+        c->phase = p->phase, c->stride = p->stride, c->destination = p->destination, c->source = p->source;
+        c->flick = p->flick, c->shown_before = p->shown_before, c->repeat = p->repeat;
+        c->reverse_phase = p->reverse_phase, c->wave_form = p->wave_form;
+        return object_value(c);
+    });
+    flag_field(*act, "repeat", &p->repeat);
+    flag_field(*act, "reverse_phase", &p->reverse_phase);
+    flag_field(*act, "wave_form", &p->wave_form);
+    act->property("period", [p] { return Value::number((p->destination - p->source) / std::max(p->stride * 60.0f, 1e-6f)); },
+                  [p](const Value& v) { p->set_period(v.as_float()); });
+    number_field(*act, "destination", &p->destination);
+    number_field(*act, "source", &p->source);
+    number_field(*act, "flick", &p->flick);
+}
+
+std::shared_ptr<BlinkActor> make_blink_actor_obj() {
+    auto act = std::make_shared<BlinkActor>("MBlinkActor");
+    bind_blink_actor(act);
+    return act;
+}
+
+void bind_rotate_actor(const std::shared_ptr<RotateActor>& act) {
+    RotateActor* p = act.get();
+    common_methods(act);
+    act->method("warp", [p](Vm&, const Value&, Args) {
+        p->warp();
+        return Value{};
+    });
+    act->method("doFlip", [p](Vm&, const Value&, Args) {
+        p->out = !p->out, p->cw = !p->cw;
+        return Value{};
+    });
+    act->method("doCopy", [p](Vm&, const Value&, Args) {
+        auto c = make_rotate_actor_obj();
+        c->source = p->source, c->destination = p->destination, c->angle = p->angle;
+        c->velocity = p->velocity, c->ratio = p->ratio, c->out = p->out, c->cw = p->cw;
+        c->by_velocity = p->by_velocity, c->repeat = p->repeat, c->flip = p->flip, c->events = p->events;
+        return object_value(c);
+    });
+    number_field(*act, "source", &p->source);
+    number_field(*act, "destination", &p->destination);
+    act->property("velocity", [p] { return Value::number(p->velocity); }, [p](const Value& v) { p->velocity = v.as_float(), p->by_velocity = true; });
+    act->property("ratio", [p] { return Value::number(p->ratio); }, [p](const Value& v) { p->ratio = v.as_float(), p->by_velocity = false; });
+    act->property("out", [p] { return Value::integer(p->out); }, [p](const Value& v) {
+        const bool next = v.truthy();
+        if (next && !p->out) p->ev_idx = 0, p->ev_t = 0, p->ev_done = false;
+        p->out = next;
+    });
+    flag_field(*act, "cw", &p->cw);
+    flag_field(*act, "repeat", &p->repeat);
+    flag_field(*act, "flip", &p->flip);
+    act->property("event",
+                  [p] {
+                      std::vector<Value> arr;
+                      arr.reserve(p->events.size());
+                      for (const auto& k : p->events) arr.push_back(Value::array({Value::number(k.angle), Value::number(k.duration)}));
+                      return Value::array(std::move(arr));
+                  },
+                  [p](const Value& v) {
+                      p->events.clear();
+                      p->ev_idx = 0, p->ev_t = 0, p->ev_done = false;
+                      if (const std::vector<Value>* items = v.items()) {
+                          for (const Value& entry : *items) {
+                              if (const std::vector<Value>* pair = entry.items(); pair && !pair->empty()) {
+                                  const float ang = (*pair)[0].is_number() ? (*pair)[0].as_float() : 0.0f;
+                                  const float dur = pair->size() > 1 && (*pair)[1].is_number() ? (*pair)[1].as_float() : 0.04f;
+                                  p->events.push_back({ang, dur});
+                              }
+                          }
+                      }
+                  });
+}
+
+std::shared_ptr<RotateActor> make_rotate_actor_obj() {
+    auto act = std::make_shared<RotateActor>("MRotateActor");
+    bind_rotate_actor(act);
+    return act;
+}
+
+void bind_interpolator_actor(const std::shared_ptr<InterpolatorActor>& act) {
+    InterpolatorActor* p = act.get();
+    common_methods(act);
+    act->method("warp", [p](Vm&, const Value&, Args) {
+        p->warp();
+        return Value{};
+    });
+    act->method("start", [p](Vm&, const Value&, Args) {
+        p->pause = false, p->done = false;
+        return Value{};
+    });
+    act->method("restart", [p](Vm&, const Value&, Args) {
+        p->pause = false;
+        p->rewind();
+        return Value{};
+    });
+    act->method("stop", [p](Vm&, const Value&, Args) {
+        p->pause = true;
+        return Value{};
+    });
+    act->method("doCopy", [p](Vm&, const Value&, Args) {
+        auto c = make_interpolator_obj(p->label, p->mode);
+        c->attribute_name = p->attribute_name;
+        std::copy(p->start_v, p->start_v + 4, c->start_v);
+        std::copy(p->end_v, p->end_v + 4, c->end_v);
+        c->period = p->period, c->end_delay = p->end_delay, c->loop_count = p->loop_count;
+        c->out = p->out, c->reverse = p->reverse, c->pause = p->pause, c->repeat = p->repeat;
+        return object_value(c);
+    });
+    act->property("out", [p] { return Value::integer(p->out); }, [p](const Value& v) { p->out = v.truthy(), p->done = false; });
+    act->property("reverse", [p] { return Value::integer(p->reverse); }, [p](const Value& v) { p->reverse = v.truthy(), p->done = false; });
+    flag_field(*act, "pause", &p->pause);
+    flag_field(*act, "repeat", &p->repeat);
+    number_field(*act, "period", &p->period);
+    number_field(*act, "ramptime", &p->period);
+    number_field(*act, "end_delay", &p->end_delay);
+    number_field(*act, "loop_count", &p->loop_count);
+    number_field(*act, "start_value", &p->start_v[0]);
+    number_field(*act, "end_value", &p->end_v[0]);
+    act->set("on_effect_end", Value{});
+}
+
+std::shared_ptr<InterpolatorActor> make_interpolator_obj(const std::string& label, InterpolatorActor::Mode mode) {
+    auto act = std::make_shared<InterpolatorActor>(label);
+    act->mode = mode;
+    bind_interpolator_actor(act);
+    return act;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -576,12 +909,121 @@ void attach_actor(LiveWidget& w, const Value& value) {
     if (w.runtime) w.runtime->track_actor(actor);
 }
 
+void build_widget_actors(LiveWidget& w) {
+    const Property* al = w.data.find("actor_list");
+    if (!al || al->widgets.empty()) return;
+    const std::shared_ptr<LiveWidget> self = w.self();
+    for (const Widget& def : al->widgets) {
+        std::shared_ptr<Actor> created;
+        const std::string& ty = def.type;
+        if (ty == "FadeActor" || ty == "MFadeActor") {
+            auto a = make_fade_actor_obj();
+            a->source = def.number("source", 1.0f);
+            a->destination = def.number("destination", 0.0f);
+            a->slope = def.number("slope", 0.0f);
+            a->src_over = def.number("srcOver", def.number("src_over", 0.0f));
+            a->dest_over = def.number("destOver", def.number("dest_over", 0.0f));
+            a->repeat = def.number("repeat", 0.0f) != 0.0f;
+            a->out = def.number("out", 0.0f) != 0.0f;
+            const float vel = def.number("velocity", 2.0f);
+            a->velocity = vel > 1.0f ? vel / 60.0f : std::max(vel, 1.0f / 60.0f);
+            a->now = a->out ? a->destination : a->source;
+            created = a;
+        } else if (ty == "MoveActor" || ty == "MMoveActor") {
+            auto a = make_move_actor_obj();
+            const Rect at = w.data.rect("geometry").value_or(Rect{});
+            const Rect src = def.rect("source").value_or(at);
+            const Rect dst = def.rect("destination").value_or(at);
+            a->source[0] = a->now[0] = src.x;
+            a->source[1] = a->now[1] = src.y;
+            a->destination[0] = dst.x;
+            a->destination[1] = dst.y;
+            a->ratio = def.number("ratio", 0.2f);
+            a->out = def.number("out", 0.0f) != 0.0f;
+            a->flip = def.number("flip", 0.0f) != 0.0f;
+            a->repeat = def.number("repeat", 0.0f) != 0.0f;
+            a->linear = def.number("linear", 0.0f) != 0.0f;
+            created = a;
+        } else if (ty == "RotateActor" || ty == "MRotateActor") {
+            auto a = make_rotate_actor_obj();
+            a->source = def.number("source", 0.0f);
+            a->destination = def.number("destination", 0.0f);
+            a->out = def.number("out", 0.0f) != 0.0f;
+            a->flip = def.number("flip", 1.0f) != 0.0f;
+            a->repeat = def.number("repeat", 0.0f) != 0.0f;
+            a->angle = a->source;
+            created = a;
+        } else if (ty == "BlinkActor" || ty == "MBlinkActor") {
+            auto a = make_blink_actor_obj();
+            a->source = def.number("source", 0.0f);
+            a->destination = def.number("destination", 1.0f);
+            a->repeat = def.number("repeat", 1.0f) != 0.0f;
+            created = a;
+        } else if (ty == "ScalarInterpolator" || ty == "MScalarInterpolator" ||
+                   ty == "VectorInterpolator" || ty == "MVectorInterpolator" ||
+                   ty == "FaceColorInterpolator" || ty == "MFaceColorInterpolator" ||
+                   ty == "ColorInterpolator" || ty == "MColorInterpolator") {
+            const auto mode = (ty.find("Vector") != std::string::npos) ? InterpolatorActor::kVector
+                            : (ty.find("Color") != std::string::npos)  ? InterpolatorActor::kColor
+                                                                       : InterpolatorActor::kScalar;
+            auto a = make_interpolator_obj("M" + (ty[0] == 'M' ? ty.substr(1) : ty), mode);
+            a->attribute_name = def.text("attribute_name");
+            a->pause = def.number("pause", 0.0f) != 0.0f;
+            a->loop_count = int(def.number("loop_count", 0.0f));
+            a->end_delay = def.number("end_delay", 0.0f);
+            if (const Property* sec = def.find("section"); sec && !sec->widgets.empty()) {
+                float sum = 0.0f;
+                for (const Widget& s : sec->widgets) sum += s.number("interpolation_period", 0.15f);
+                if (sum > 0.0f) a->period = sum;
+            }
+            if (mode == InterpolatorActor::kScalar) {
+                a->start_v[0] = def.number("start_value", 0.0f);
+                a->end_v[0] = def.number("end_value", 1.0f);
+            } else if (mode == InterpolatorActor::kVector) {
+                if (const Property* sv = def.find("start_value"); sv && sv->values.size() >= 2) {
+                    a->start_v[0] = std::strtof(sv->values[0].c_str(), nullptr);
+                    a->start_v[1] = std::strtof(sv->values[1].c_str(), nullptr);
+                }
+                if (const Property* ev = def.find("end_value"); ev && ev->values.size() >= 2) {
+                    a->end_v[0] = std::strtof(ev->values[0].c_str(), nullptr);
+                    a->end_v[1] = std::strtof(ev->values[1].c_str(), nullptr);
+                }
+            } else if (mode == InterpolatorActor::kColor) {
+                auto read_rgba = [](const Property* p, float dst[4]) {
+                    if (!p) return;
+                    const Property* item = !p->items.empty() ? &p->items[0] : p;
+                    if (item->values.size() >= 4)
+                        for (int k = 0; k < 4; ++k) dst[k] = std::strtof(item->values[size_t(k)].c_str(), nullptr) / 255.0f;
+                };
+                read_rgba(def.find("start_value"), a->start_v);
+                read_rgba(def.find("end_value"), a->end_v);
+            }
+            created = a;
+        }
+        if (!created) continue;
+        const std::string aname = def.name().empty() ? ty : def.name();
+        created->set("name", Value::string(aname));
+        created->widget = self;
+        created->attached(w);
+        w.actor_list.push_back(created);
+        w.define(aname, object_value(created));
+        if (w.runtime) w.runtime->track_actor(created);
+    }
+}
+
 void step_actor(script::Heap& actor) {
     if (auto* a = dynamic_cast<Actor*>(&actor)) {
         const auto w = a->widget.lock();
-        // Only while it is the widget's actor, and only while the widget is updated: a hidden widget's
-        // actors (or those of a widget in a hidden box) stand still (widget_updated).
-        if (w && w->actor.get() == a && widget_updated(*w)) a->step();
+        if (!w || !widget_updated(*w)) return;
+        bool owned = w->actor.get() == a;
+        if (!owned) {
+            for (const auto& item : w->actor_list)
+                if (item.get() == a) {
+                    owned = true;
+                    break;
+                }
+        }
+        if (owned) a->step();
     }
 }
 
@@ -656,99 +1098,37 @@ void install_actor_natives(Runtime& rt, script::Module& menu) {
     auto widget_of = [](Args a) { return a.empty() ? nullptr : a[0].as<LiveWidget>(); };
 
     menu.define("MFadeActor", Vm::native("MFadeActor", [widget_of](Vm&, const Value&, Args a) {
-        auto act = std::make_shared<FadeActor>("MFadeActor");
+        auto act = make_fade_actor_obj();
         act->widget = widget_of(a);
         act->source = arg_number(a, 1, 1), act->destination = arg_number(a, 2, 0);
         // As the program's constructor leaves it: at the destination, coming in.
         act->out = true, act->warp(), act->out = false;
-        FadeActor* p = act.get();
-        common_methods(act);
-        act->method("warp", [p](Vm&, const Value&, Args) {
-            p->warp();
-            return Value{};
-        });
-        number_field(*act, "slope", &p->slope);
-        act->property("velocity", [p] { return Value::number(p->velocity); }, [p](const Value& v) { p->velocity = std::fabs(v.as_float()); });
-        act->property("period", [p] { return Value::number(std::fabs(p->destination - p->source) / std::max(p->velocity * 60.0f, 1e-6f)); },
-                      [p](const Value& v) {
-                          const float seconds = v.as_float() <= 0 ? 1.0f : v.as_float();
-                          p->velocity = std::fabs(p->destination - p->source) / (seconds * 60.0f);
-                      });
-        act->property("over", [p] { return Value::number(p->src_over); }, [p](const Value& v) { p->src_over = p->dest_over = v.as_float(); });
-        number_field(*act, "src_over", &p->src_over);
-        number_field(*act, "dest_over", &p->dest_over);
-        act->property("out", [p] { return Value::integer(p->out); }, [p](const Value& v) { p->out = v.truthy(), p->done = false; });
-        flag_field(*act, "repeat", &p->repeat);
         return object_value(act);
     }));
 
     menu.define("MMoveActor", Vm::native("MMoveActor", [widget_of](Vm&, const Value&, Args a) {
-        auto act = std::make_shared<MoveActor>("MMoveActor");
+        auto act = make_move_actor_obj();
         const std::shared_ptr<LiveWidget> w = widget_of(a);
         act->widget = w;
         const Rect at = w && w->data.rect("geometry") ? *w->data.rect("geometry") : Rect{};
         act->source[0] = act->now[0] = at.x, act->source[1] = act->now[1] = at.y;
         act->destination[0] = arg_number(a, 1, at.x), act->destination[1] = arg_number(a, 2, at.y);
         act->destination[2] = act->destination[3] = arg_number(a, 3, 1);
-        MoveActor* p = act.get();
-        common_methods(act);
-        act->method("warp", [p](Vm&, const Value&, Args) {
-            p->warp();
-            return Value{};
-        });
-        act->method("doFlip", [p](Vm&, const Value&, Args) {
-            p->out = !p->out;
-            return Value{};
-        });
-        number_field(*act, "destinationX", &p->destination[0]);
-        number_field(*act, "destinationY", &p->destination[1]);
-        number_field(*act, "ratio", &p->ratio);
-        flag_field(*act, "out", &p->out);
-        flag_field(*act, "repeat", &p->repeat);
-        flag_field(*act, "linear", &p->linear);
-        flag_field(*act, "flip", &p->flip);
         return object_value(act);
     }));
 
     menu.define("MBlinkActor", Vm::native("MBlinkActor", [widget_of](Vm&, const Value&, Args a) {
-        auto act = std::make_shared<BlinkActor>("MBlinkActor");
+        auto act = make_blink_actor_obj();
         act->widget = widget_of(a);
         if (const auto w = act->widget.lock()) act->shown_before = own_alpha(*w);
-        BlinkActor* p = act.get();
-        common_methods(act);
-        flag_field(*act, "repeat", &p->repeat);
-        flag_field(*act, "reverse_phase", &p->reverse_phase);
-        flag_field(*act, "wave_form", &p->wave_form);
-        act->property("period", [p] { return Value::number((p->destination - p->source) / std::max(p->stride * 60.0f, 1e-6f)); },
-                      [p](const Value& v) { p->set_period(v.as_float()); });
-        number_field(*act, "destination", &p->destination);
-        number_field(*act, "source", &p->source);
-        number_field(*act, "flick", &p->flick);
         return object_value(act);
     }));
 
     menu.define("MRotateActor", Vm::native("MRotateActor", [widget_of](Vm&, const Value&, Args a) {
-        auto act = std::make_shared<RotateActor>("MRotateActor");
+        auto act = make_rotate_actor_obj();
         act->widget = widget_of(a);
         act->destination = arg_number(a, 1, 0), act->cw = arg_number(a, 2, 1) != 0;
         act->angle = act->source;
-        RotateActor* p = act.get();
-        common_methods(act);
-        act->method("warp", [p](Vm&, const Value&, Args) {
-            p->warp();
-            return Value{};
-        });
-        act->method("doFlip", [p](Vm&, const Value&, Args) {
-            p->out = !p->out, p->cw = !p->cw;
-            return Value{};
-        });
-        number_field(*act, "destination", &p->destination);
-        act->property("velocity", [p] { return Value::number(p->velocity); }, [p](const Value& v) { p->velocity = v.as_float(), p->by_velocity = true; });
-        act->property("ratio", [p] { return Value::number(p->ratio); }, [p](const Value& v) { p->ratio = v.as_float(), p->by_velocity = false; });
-        flag_field(*act, "out", &p->out);
-        flag_field(*act, "cw", &p->cw);
-        flag_field(*act, "repeat", &p->repeat);
-        flag_field(*act, "flip", &p->flip);
         return object_value(act);
     }));
 

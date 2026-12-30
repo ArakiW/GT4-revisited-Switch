@@ -14,11 +14,13 @@
 #include "gt4r/save/host_files.h"
 #include "gt4r/menu/program_tables.h"
 #include "gt4r/platform/memory.h"
+#include "gt4r/platform/switch_gpu_opt.h"
 #include "gt4r/race/car_liveries.h"
 
 #include "app/button_prompts.h"
 #include "app/online_lobby.h"
 #include "net/join_link.h"
+#include "base/engine_handoff.h"
 #include "base/hitch.h"
 #include "base/file.h"
 #include "base/flight_recorder.h"
@@ -34,6 +36,7 @@
 #include "platform/ios_files.h"
 #include "platform/mac_layer.h"
 #include "platform/render_scale.h"
+#include "render/gpu_gles.h"
 #include "vfs/mod_archive.h"
 #include "gt3r_version.h"
 #include "gt4r_version.h"
@@ -175,16 +178,15 @@ namespace {
 
 constexpr u64 kSwitchDlc1Id = 0x0100673400049001ULL; // DataPack DLC1 (pool.02, pool.03)
 constexpr u64 kSwitchDlc2Id = 0x0100673400049002ULL; // Optional HD Track Textures DLC2 (mods/)
+constexpr u64 kSwitchDlc3Id = 0x0100673400049003ULL; // Optional Tourist Trophy Disc DLC3 (discs/, mods/)
+constexpr u64 kSwitchDlc4Id = 0x0100673400049004ULL; // Optional GT3 A-Spec Disc DLC4 (discs/, mods/)
 
 bool mount_switch_dlc(u64 dlc_id, const char* mount_name) {
-    // Horizon OS nn::fs::MountAddOnContent uses fsp-srv OpenDataStorageByDataId with
-    // StorageId::None (resolves the application's installed AddOnContent on SD or NAND).
-    // Fall back to explicit storage IDs and OpenDataStorageByProgramId if needed.
+    // Concrete storage IDs valid across real Horizon OS (Switch SD/NAND), Ryujinx, and Citron.
+    // NEVER pass None(0)/Any(6) (Ryujinx KeyNotFoundException) or GameCard(2) (Citron assertion).
     const NcmStorageId storages[] = {
-        NcmStorageId_None,
         NcmStorageId_SdCard,
         NcmStorageId_BuiltInUser,
-        NcmStorageId_Any,
     };
     Result last_rc = 0;
     for (NcmStorageId st : storages) {
@@ -196,15 +198,8 @@ bool mount_switch_dlc(u64 dlc_id, const char* mount_name) {
         }
         last_rc = rc;
     }
-    Result prog_rc = romfsMountDataStorageFromProgram(dlc_id, mount_name);
-    if (R_SUCCEEDED(prog_rc)) {
-        LOG_INFO("Mounted Switch DLC %016llx as %s:/ (by program id)",
-                 static_cast<unsigned long long>(dlc_id), mount_name);
-        return true;
-    }
-    LOG_INFO("Switch DLC %016llx (%s:/) not mounted (last data rc=0x%x, prog rc=0x%x)",
-             static_cast<unsigned long long>(dlc_id), mount_name,
-             static_cast<unsigned>(last_rc), static_cast<unsigned>(prog_rc));
+    LOG_INFO("Switch DLC %016llx (%s:/) not mounted (last data rc=0x%x)",
+             static_cast<unsigned long long>(dlc_id), mount_name, static_cast<unsigned>(last_rc));
     return false;
 }
 
@@ -223,14 +218,16 @@ bool App::missing_switch_dlc1() const {
 
 bool App::init(int argc, char** argv) {
 #if defined(SDL_PLATFORM_SWITCH)
-    // The Switch's filesystems, mounted before anything reads or writes a file: the SD
-    // card (sdmc:/, where the game, the disc image and the saves live) and the NRO's own
-    // romfs. libnx mounts them into newlib's device table, so the ordinary stdio calls
-    // work on them afterwards.
-    if (fsdevMountSdmc() != 0) LOG_WARN("The SD card could not be mounted");
-    romfsInit();
-    // The console's network sockets, for the engine's own net code.
-    if (socketInitializeDefault() != 0) LOG_WARN("The network sockets could not be initialized");
+    if (!gt3r::unified_switch_platform_active()) {
+        // The Switch's filesystems, mounted before anything reads or writes a file: the SD
+        // card (sdmc:/, where the game, the disc image and the saves live) and the NRO's own
+        // romfs. libnx mounts them into newlib's device table, so the ordinary stdio calls
+        // work on them afterwards.
+        if (fsdevMountSdmc() != 0) LOG_WARN("The SD card could not be mounted");
+        romfsInit();
+        // The console's network sockets, for the engine's own net code.
+        if (socketInitializeDefault() != 0) LOG_WARN("The network sockets could not be initialized");
+    }
     // The engine's own data folder (game::user_data_dir, in the shared engine) reads
     // GT3R_DATA_DIR first, so the whole game - saves, logs, args.txt - keeps to the one
     // folder on the SD card.
@@ -268,15 +265,23 @@ bool App::init(int argc, char** argv) {
         gt3r::log_file::open(dir);
     }
 #if defined(SDL_PLATFORM_SWITCH)
-    if (R_SUCCEEDED(apmInitialize())) {
-        switch_apm_inited_ = true;
-        // Official retail-safe handheld high-GPU profile (0x92220007: 1020 MHz CPU, 460.8 MHz GPU in handheld).
-        const Result rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, 0x92220007u);
-        if (R_SUCCEEDED(rc)) LOG_INFO("Switch: APM handheld performance configuration set (0x92220007, 460.8 MHz GPU)");
-        else LOG_WARN("Switch: apmSetPerformanceConfiguration(0x92220007) failed (0x%x)", rc);
+    if (gt3r::unified_switch_platform_active()) {
+        switch_dlc1_mounted_ = gt3r::switch_dlc_mounted(1);
+        switch_dlc2_mounted_ = gt3r::switch_dlc_mounted(2);
+        LOG_INFO("Switch DLC mounts active: dlc1=%d dlc2=%d dlc3=%d dlc4=%d",
+                 int(gt3r::switch_dlc_mounted(1)), int(gt3r::switch_dlc_mounted(2)),
+                 int(gt3r::switch_dlc_mounted(3)), int(gt3r::switch_dlc_mounted(4)));
+    } else {
+        if (R_SUCCEEDED(apmInitialize())) {
+            switch_apm_inited_ = true;
+            // Official retail-safe handheld high-GPU profile (0x92220007: 1020 MHz CPU, 460.8 MHz GPU in handheld).
+            const Result rc = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, 0x92220007u);
+            if (R_SUCCEEDED(rc)) LOG_INFO("Switch: APM handheld performance configuration set (0x92220007, 460.8 MHz GPU)");
+            else LOG_WARN("Switch: apmSetPerformanceConfiguration(0x92220007) failed (0x%x)", rc);
+        }
+        switch_dlc1_mounted_ = mount_switch_dlc(kSwitchDlc1Id, "dlc1");
+        switch_dlc2_mounted_ = mount_switch_dlc(kSwitchDlc2Id, "dlc2");
     }
-    switch_dlc1_mounted_ = mount_switch_dlc(kSwitchDlc1Id, "dlc1");
-    switch_dlc2_mounted_ = mount_switch_dlc(kSwitchDlc2Id, "dlc2");
 #endif
     gt3r::flight_recorder::record("app", "init %s", GT4R_VERSION);
     if (const char* c = SDL_getenv("GT4R_CRASH_TEST")) gt3r::platform::crash_test(c); // throw | segv | abort
@@ -549,6 +554,16 @@ bool App::init(int argc, char** argv) {
         if (device_test) device_test_setup();
         gpu_->warm_pipelines();
         prepare_rendering_passes();
+        switch_gpu::log_startup_summary();
+#if GT3R_GLES
+        if (gpu_->gles()) {
+            LOG_INFO("GLES(Vol30): short_copies=%s, skip_last_copy=%s, swap_copies=%s%s",
+                     gt3r::render::gles::short_copies_enabled() ? "on" : "off",
+                     gt3r::render::gles::skip_last_copy_enabled() ? "on" : "off",
+                     gt3r::render::gles::swap_copies_enabled() ? "on" : "off",
+                     gt3r::render::gles::scissor_1x1_enabled() ? ", scissor_1x1=ON (DIAGNOSTIC)" : "");
+        }
+#endif
         if (!run_.windowless) gt3r::platform::keep_composited(window_); // (macOS: no switching between the display's two ways of showing a full screen)
     } else {
         if (use_gpu) LOG_WARN("3D drawing is not available; continuing with the 2D screens only");
@@ -690,7 +705,8 @@ bool App::init(int argc, char** argv) {
         if (!found.empty()) {
             disc_path = found.front();
         } else {
-            for (const char* def : {"sdmc:/switch/gt4r/gt4.iso", "sdmc:/switch/gt4r/prologue.iso"}) {
+            for (const char* def : {"sdmc:/switch/gt4r/gt4.iso", "sdmc:/switch/gt4r/prologue.iso",
+                                    "sdmc:/switch/gt4r/tt.iso", "sdmc:/switch/gt4r/gt3.iso"}) {
                 if (gt3r::disc_image_exists(def)) {
                     disc_path = def;
                     break;
@@ -785,6 +801,22 @@ std::string App::open_disc(const std::string& path) {
     // device path of it is the one that is there.
     const std::string fixed = repaired_device_path(path);
     if (fixed != path) LOG_WARN("The disc path %s was written down broken; using %s", path.c_str(), fixed.c_str());
+    if (gt3r::probe_disc_engine(fixed) == gt3r::DiscEngine::Gt3) {
+        std::string saved = fixed;
+        if (!is_absolute_path(fixed)) {
+            if (char* real = SDL_GetCurrentDirectory(); real && !path.empty())
+                saved = std::string(real) + path, SDL_free(real);
+            else SDL_free(real);
+        }
+        std::vector<std::string> recent = recent_discs();
+        for (std::string& r : recent) r = repaired_device_path(r);
+        config_.set("game", "disc", saved);
+        gt3r::platform::save_recent_discs(config_, gt3r::platform::push_recent_disc(std::move(recent), saved));
+        save_config();
+        LOG_INFO("Detected GT3 / GT Concept disc %s; requesting handoff to GT3R engine", saved.c_str());
+        gt3r::request_engine_handoff(gt3r::DiscEngine::Gt3, saved);
+        return {};
+    }
     std::unique_ptr<Disc> disc;
     try {
         disc = Disc::open(fixed);
@@ -814,6 +846,7 @@ std::string App::open_disc(const std::string& path) {
 #if defined(SDL_PLATFORM_SWITCH)
     vfs_->scan_mods("romfs:/mods", &config_, true);
     if (switch_dlc2_mounted_) vfs_->scan_mods("dlc2:/mods", &config_, true);
+    if (gt3r::switch_dlc_mounted(3) && gt3r::host_is_directory("dlc3:/mods")) vfs_->scan_mods("dlc3:/mods", &config_, true);
 #endif
     if (const char* extra_mods = SDL_getenv("GT4R_EXTRA_MODS_DIR"); extra_mods && *extra_mods)
         vfs_->scan_mods(extra_mods, &config_, true);
@@ -934,6 +967,8 @@ std::vector<std::string> App::folder_discs() const {
     };
 #if defined(SDL_PLATFORM_SWITCH)
     scan_dir("romfs:/discs/", false);
+    if (gt3r::switch_dlc_mounted(3)) scan_dir("dlc3:/discs/", false);
+    if (gt3r::switch_dlc_mounted(4)) scan_dir("dlc4:/discs/", false);
 #endif
     scan_dir(data_dir_, true);
     return out;
@@ -1139,10 +1174,20 @@ SDL_AppResult App::iterate() {
             if (switch_dlc1_mounted_ && !gt3r::host_is_directory("dlc1:/discs")) {
                 romfsUnmount("dlc1");
                 switch_dlc1_mounted_ = mount_switch_dlc(kSwitchDlc1Id, "dlc1");
+                gt3r::set_switch_dlc_mounted(1, switch_dlc1_mounted_);
             }
             if (switch_dlc2_mounted_ && !gt3r::host_is_directory("dlc2:/mods")) {
                 romfsUnmount("dlc2");
                 switch_dlc2_mounted_ = mount_switch_dlc(kSwitchDlc2Id, "dlc2");
+                gt3r::set_switch_dlc_mounted(2, switch_dlc2_mounted_);
+            }
+            if (gt3r::switch_dlc_mounted(3) && !gt3r::host_is_directory("dlc3:/discs")) {
+                romfsUnmount("dlc3");
+                gt3r::set_switch_dlc_mounted(3, mount_switch_dlc(kSwitchDlc3Id, "dlc3"));
+            }
+            if (gt3r::switch_dlc_mounted(4) && !gt3r::host_is_directory("dlc4:/discs")) {
+                romfsUnmount("dlc4");
+                gt3r::set_switch_dlc_mounted(4, mount_switch_dlc(kSwitchDlc4Id, "dlc4"));
             }
             if (gpu_) reset_dynamic_scale();
             LOG_INFO("Switch wake/resume (%.0f ms gap): restored 3D scale and refreshed pack handles", gap_ms);
@@ -1161,6 +1206,7 @@ SDL_AppResult App::iterate() {
     if (!mod.empty() && disc_) push(make_settings_screen(*this, kModsPage, mod)); // a .zip dropped: the Mods page installs it
     if (!chosen.empty()) {
         last_error_ = open_disc(chosen);
+        if (gt3r::engine_handoff_pending()) return SDL_APP_CONTINUE;
         if (last_error_.empty()) {
             push(make_hub_screen());
             if (config_.get("game", "start").value_or("game") != "hub") push(make_game_screen(*this)); // the game from power on
@@ -1396,6 +1442,7 @@ SDL_AppResult App::iterate() {
         save_screenshot(path);
     }
     if (gamma_frame_) gamma_pass_->end(video_.gamma); // (after the pictures: they keep the game's own colors)
+    perf::DualControlProfiler::global().inject_render_work();
     const Uint64 render_end = SDL_GetTicksNS();
     render_scope.reset();
     const bool trace_race = race_logging_ && !held && !unpaced_ && !unjudged_frames_ &&
@@ -1435,6 +1482,7 @@ SDL_AppResult App::iterate() {
 #endif
     // A graphics driver that gave up never comes back, and the frames that never finish fill the memory: closed with a message.
     if (gpu_ && std::strstr(SDL_GetError(), "DEVICE_LOST")) {
+        switch_gpu::poll_gpu_faults("device_lost");
         gt3r::flight_recorder::record("gpu", "device lost");
         LOG_ERROR("The graphics device was lost: %s", SDL_GetError());
         memory_log_.device_lost();
@@ -1460,12 +1508,30 @@ SDL_AppResult App::iterate() {
         }
     thermal_frame(wall_ms, judged);
     end_ticks_ = SDL_GetTicksNS();
+    if (perf::DualControlProfiler::global().active()) {
+        if (perf::DualControlProfiler::global().note_frame(double(render_end - render_start) / 1e6,
+                                                           double(end_ticks_ - now) / 1e6)) {
+#if GT3R_GLES
+            if (gpu_ && gpu_->gles()) {
+                const auto s = gt3r::render::gles::opt_stats();
+                LOG_INFO("GLES(Vol30) stats: ubo_ring_hits=%llu ubo_orphans=%llu short_copies=%llu direct_presents=%llu skipped_self_copies=%llu",
+                         (unsigned long long)s.ubo_ring_hits, (unsigned long long)s.ubo_orphans,
+                         (unsigned long long)s.short_copies, (unsigned long long)s.direct_presents,
+                         (unsigned long long)s.skipped_self_copies);
+            }
+#endif
+        }
+    }
+    if ((frame_ % 60) == 0) switch_gpu::poll_gpu_faults("periodic");
     if (benchmark_) {
         benchmark_->note_frame(now, end_ticks_, double(end_ticks_ - now) / 1e6, double(update_end - update_start) / 1e6,
                                double(render_end - render_start) / 1e6, present_ms, gpu_ ? gpu_->render_scale() : 0.0f);
         if (benchmark_->check_timeout(end_ticks_)) quit_ = true;
     }
-    if (double(end_ticks_ - before_present) / 1e6 > 250) LOG_WARN("Frame %d: presenting took %.0f ms", frame_, double(end_ticks_ - before_present) / 1e6);
+    if (double(end_ticks_ - before_present) / 1e6 > 250) {
+        LOG_WARN("Frame %d: presenting took %.0f ms", frame_, double(end_ticks_ - before_present) / 1e6);
+        switch_gpu::poll_gpu_faults("present_stall");
+    }
     const gt3r::hitch::Phases phases{now, input_start, update_start, update_end, render_start, before_present};
     if (phases.slow()) LOG_WARN("%s", phases.warning(frame_, gt3r::hitch::work).c_str());
     memory_log_.frame(end_ticks_);
@@ -1615,6 +1681,17 @@ void App::write_stats(double frame_ms) {
 
 void App::shutdown() {
     gt3r::flight_recorder::record("app", "shutdown");
+    switch_gpu::poll_gpu_faults("shutdown");
+#if GT3R_GLES
+    if (gpu_ && gpu_->gles()) {
+        const auto s = gt3r::render::gles::opt_stats();
+        LOG_INFO("GLES(Vol30) stats: ubo_ring_hits=%llu ubo_orphans=%llu short_copies=%llu direct_presents=%llu skipped_self_copies=%llu",
+                 (unsigned long long)s.ubo_ring_hits, (unsigned long long)s.ubo_orphans,
+                 (unsigned long long)s.short_copies, (unsigned long long)s.direct_presents,
+                 (unsigned long long)s.skipped_self_copies);
+    }
+#endif
+    switch_gpu::log_startup_summary();
     if (benchmark_ && !benchmark_->write_result(*this)) LOG_ERROR("Benchmark: could not write %s", benchmark_->config().output_path.c_str());
     if (profile_report_on_exit_ && gt3r::global_profiler().frame_count() > 0)
         LOG_INFO("\n%s", gt3r::global_profiler().format_report().c_str());
@@ -1647,22 +1724,29 @@ void App::shutdown() {
     if (gpu_) gpu_.reset(); // (its renderer goes with it)
     else if (renderer_) SDL_DestroyRenderer(renderer_);
     if (window_) SDL_DestroyWindow(window_);
+    window_ = nullptr;
     gt3r::log_file::close();
 #if defined(SDL_PLATFORM_SWITCH)
-    if (switch_dlc2_mounted_) {
-        romfsUnmount("dlc2");
-        switch_dlc2_mounted_ = false;
-    }
-    if (switch_dlc1_mounted_) {
-        romfsUnmount("dlc1");
-        switch_dlc1_mounted_ = false;
-    }
-    if (switch_apm_inited_) {
-        apmExit();
-        switch_apm_inited_ = false;
+    if (!gt3r::unified_switch_platform_active()) {
+        if (switch_dlc2_mounted_) {
+            romfsUnmount("dlc2");
+            switch_dlc2_mounted_ = false;
+        }
+        if (switch_dlc1_mounted_) {
+            romfsUnmount("dlc1");
+            switch_dlc1_mounted_ = false;
+        }
+        if (switch_apm_inited_) {
+            apmExit();
+            switch_apm_inited_ = false;
+        }
     }
 #endif
-    SDL_Quit();
+    if (gt3r::engine_handoff_in_progress()) {
+        SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_SENSOR);
+    } else {
+        SDL_Quit();
+    }
 }
 
 void App::fade_out_picture(SDL_Texture* picture, float seconds) {

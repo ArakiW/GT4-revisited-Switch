@@ -31,6 +31,33 @@ struct CarSpec {
     float tire_top[2] = {0, 0};
     float red_line = 7000, rev_limit = 7500; // revolutions per minute
     bool from_database = false; // false: a row was missing and the values above are stand-ins
+    // Tourist Trophy motorcycle geometry (CHASSIS 117-byte row: +0x00..+0x4F floats + +0x50 GT4 fields).
+    bool is_motorcycle = false;
+    float cg_height = 0.56f;
+    float front_axle_z = 0.55f;
+    float rear_axle_z = -0.55f;
+    float max_steer_rad = 0.40f;
+    float tire_crown[2] = {0.06f, 0.09f};
+    // Exact Tourist Trophy motorcycle kinematic rig from CAR4 info +0x4C (bike_info):
+    // body origin sits at the swingarm pivot (0,0,0), NOT wheelbase midpoint.
+    // CB_SW 20 = steering head/upper fork/bars: T(steer_top) * Rx(+rake) * Ry(-steer)
+    // CB_SW 21 = lower fork/fender/calipers (nested in 20): M_20 * T(0, -fork_length + comp, -fork_offset)
+    // CB_SW 22 = rear swingarm/chain/caliper: Rx(swing_rest_rad + swing_delta), rear axle at (0, 0, swing_length).
+    struct BikeRig {
+        bool valid = false;
+        float steer_top[3] = {0.0f, 0.52f, -0.49f};
+        float rake_rad = 0.44f;
+        float fork_offset = 0.04f;
+        float fork_length = 0.72f;
+        float fork_travel_min = -0.06f, fork_travel_max = 0.06f;
+        float steer_min = -0.45f, steer_max = 0.45f;
+        float rear_axle[3] = {0.0f, -0.10f, 0.58f};
+        float swing_rest_rad = 0.17f;
+        float swing_length = 0.59f;
+        float swing_min = -0.15f, swing_max = 0.12f;
+        float front_axle_rest[3] = {0.0f, -0.11f, -0.84f};
+        float body_mid_z = -0.13f; // 0.5 * (front_axle_rest[2] + rear_axle[2]) in body space
+    } bike;
 };
 CarSpec read_car_spec(db::SpecDb& db, const std::string& car_label);
 

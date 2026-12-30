@@ -54,30 +54,38 @@ std::shared_ptr<CarCatalog> CarCatalog::of(App& app) {
     if (!sdb || !app.vfs()) throw FormatError("This disc's cars are not read yet.");
     std::shared_ptr<CarCatalog> c(new CarCatalog);
     c->impl_ = std::make_unique<Impl>();
-    if (!sdb->prologue()) {
-        gt3r::Vfs* vfs = app.vfs();
-        c->impl_->editor = std::make_unique<menu::SaveEditor>([vfs](const std::string& path) { return vfs->read(path); }, menus_config(app, "boot"));
-        c->impl_->editor->start(menu::GameState{});
-        // (the database's American names where the menus' cannot be shown)
-        std::map<std::string, std::string> american;
-        for (const db::CarEntry& e : sdb->cars()) american[e.label] = e.name;
-        for (const menu::SaveEditor::CarKind& k : c->impl_->editor->cars()) {
-            Car car{k.label, k.name, k.maker, k.maker_key, k.year, k.price};
-            if (!can_show(car.name)) {
-                car.name = american[k.label].empty() ? k.label : american[k.label];
-                for (char& ch : car.name)
-                    if (ch == '`') ch = '\'';
+    const bool is_tt = app.disc() && app.disc()->info().game == Game::TouristTrophy;
+    if (!sdb->prologue() && !is_tt) {
+        try {
+            gt3r::Vfs* vfs = app.vfs();
+            c->impl_->editor = std::make_unique<menu::SaveEditor>([vfs](const std::string& path) { return vfs->read(path); }, menus_config(app, "boot"));
+            c->impl_->editor->start(menu::GameState{});
+            // (the database's American names where the menus' cannot be shown)
+            std::map<std::string, std::string> american;
+            for (const db::CarEntry& e : sdb->cars()) american[e.label] = e.name;
+            for (const menu::SaveEditor::CarKind& k : c->impl_->editor->cars()) {
+                Car car{k.label, k.name, k.maker, k.maker_key, k.year, k.price};
+                if (!can_show(car.name)) {
+                    car.name = american[k.label].empty() ? k.label : american[k.label];
+                    for (char& ch : car.name)
+                        if (ch == '`') ch = '\'';
+                }
+                if (!can_show(car.maker)) {
+                    car.maker = k.maker_key;
+                    if (!car.maker.empty()) car.maker[0] = char(std::toupper(static_cast<unsigned char>(car.maker[0])));
+                }
+                c->cars_.push_back(std::move(car));
             }
-            if (!can_show(car.maker)) {
-                car.maker = k.maker_key;
-                if (!car.maker.empty()) car.maker[0] = char(std::toupper(static_cast<unsigned char>(car.maker[0])));
-            }
-            c->cars_.push_back(std::move(car));
+        } catch (const std::exception& e) {
+            LOG_WARN("Car catalog: SaveEditor unavailable (%s); falling back to SpecDb", e.what());
+            c->impl_->editor.reset();
         }
-    } else {
-        // Prologue's: the database's names in the disc's language as its menus show them (its American ones have gaps), no makers'
-        // (its menus list the cars themselves).
-        const std::string language = db::prologue_names_language(app.disc() ? app.disc()->info().region : std::string());
+    }
+    if (c->cars_.empty()) {
+        // Prologue and Tourist Trophy (no GT4 gtmode project): read directly from SpecDb.
+        const std::string language = sdb->prologue()
+                                         ? db::prologue_names_language(app.disc() ? app.disc()->info().region : std::string())
+                                         : sdb->language();
         const db::Table* names = sdb->table("CAR_NAME_" + language);
         const db::Strings* pool = sdb->strings(language + "_StrDB");
         for (const db::CarEntry& e : sdb->cars()) {
@@ -88,6 +96,10 @@ std::shared_ptr<CarCatalog> CarCatalog::of(App& app) {
             if (k.name.empty() || !can_show(k.name)) k.name = e.name.empty() || !can_show(e.name) ? e.label : e.name;
             for (char& ch : k.name)
                 if (ch == '`') ch = '\'';
+            if (is_tt) {
+                const size_t sp = k.name.find(' ');
+                if (sp != std::string::npos && sp > 0) k.maker = k.name.substr(0, sp), k.maker_key = gt3r::to_lower(k.maker);
+            }
             c->impl_->paint_count[e.label] = int(e.paints);
             c->cars_.push_back(std::move(k));
         }

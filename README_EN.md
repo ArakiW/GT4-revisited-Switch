@@ -18,11 +18,12 @@ A native **Nintendo Switch** port and deep **60 FPS** optimization of **GT4 Revi
 
 ---
 
-## Core Upgrades in `v0.4.1-switch-r5`
+## Core Upgrades in `v0.4.1-switch-r6`
 
 | Feature | Status & Details |
 |---|---|
-| **★ HOTFIX: Fixed Switch 2P Controller Applet 1P Lockout & Single Horizontal Joy-Con Steering/SL·SR (`v0.4.1-switch-r5`, Latest)** | ✅ Fixed `switch_open_2p_controller_applet()` setting `enable_single_mode = 1` (which in Horizon OS / libnx forces **1-Player-only mode** and overrides `player_count_min/max = 2`), changing it to `enable_single_mode = 0` with `HidNpadJoyHoldType_Horizontal` so the system applet opens the true **1P + 2P** pairing UI (supporting dual Pro/wireless pads and detached single Joy-Cons via `SL+SR`). Also fixed horizontal single Joy-Con analog steering axis rotation (`-y` for Left / `+y` for Right) and direct physical face/SL/SR button reads, added a **Player 1 (1P) / Player 2 (2P)** switcher & 2P pairing button to the main Controls screen, and displayed real Switch pad connection status on both Controls and 2P Setup screens. |
+| **★ MAJOR: Optional Tourist Trophy (DLC3 + Online) & GT3 A-Spec (DLC4 Unified Host) + Tegra X1 GPU/CPU/L1I Optimizations & `SDL_switchaudio` Deadlock Fix (`v0.4.1-switch-r6`, Latest)** | ✅ Verified 13+ min / 45,720 frames locked **60.0 FPS @ native 100% 720p** (`2.19–3.05 ms` CPU frame work) on real Nintendo Switch hardware:<br>• **Optional Standalone Game Disc DLCs**: Added `Pack-Gt4SwitchExtraDiscDlc.ps1` + native `dlc3:/` (`0100673400049003`, **Tourist Trophy** with full physics, rider posture & online multiplayer) and `dlc4:/` (`0100673400049004`, **Gran Turismo 3 A-Spec** via built-in Unified Engine Host). Both are 100% optional and independently uninstallable without affecting the Base game.<br>• **Tegra X1 Mesa/Nouveau & GLES 3.2 Optimizations**: `narrow_waits=2` (`0x369` ICache preserve), `light_cache` (`armDCacheClean`), 4× GPFIFO (`2048→8192`), `KickoffPb` retry, `nvGpuChannelGetErrorInfo` fault forensics, `short_copies` 256 KiB UBO ring (`96.5%+` fewer UBO orphans), `skip_last_copy` direct-to-FB0 `GammaPass`, `swap_copies`, plus `GT4R_DUAL_CONTROL=1` & `GT4R_SCISSOR_1X1=1` diagnostics.<br>• **GCC 16.1 Redline Flags + `order.ld` 380 KiB Hot-Code Packing + Worker Core Isolation**: Enabled `-mearly-ra=none -mno-outline-atomics -fno-math-errno` across all Switch TUs (including `libSDL3.a`), collapsed the 60 Hz hot path from `30.2 MiB` span into **`380 KiB` contiguous** right after `.crt0` via `gen_order_ld.py`/`order.txt` (both NSP & NRO), and set Horizon OS worker priority `0x30` pinned to Cores 1 & 2 (keeping Core 0 clear and leaving Core 3 untouched).<br>• **Fixed Upstream `SDL_switchaudio.c` Deadlock**: Moved `audrenWaitFrame()` out of locked `SWITCHAUDIO_PlayDevice` into unlocked `SWITCHAUDIO_WaitDevice` and exited immediately when either double-buffer is `Free`/`Done`, eliminating audio/main-thread deadlocks on `>21 ms` loading or sleep/wake stalls. |
+| **★ HOTFIX: Fixed Switch 2P Controller Applet 1P Lockout & Single Horizontal Joy-Con Steering/SL·SR (`v0.4.1-switch-r5`)** | ✅ Fixed `switch_open_2p_controller_applet()` setting `enable_single_mode = 1` (which in Horizon OS / libnx forces **1-Player-only mode** and overrides `player_count_min/max = 2`), changing it to `enable_single_mode = 0` with `HidNpadJoyHoldType_Horizontal` so the system applet opens the true **1P + 2P** pairing UI (supporting dual Pro/wireless pads and detached single Joy-Cons via `SL+SR`). Also fixed horizontal single Joy-Con analog steering axis rotation (`-y` for Left / `+y` for Right) and direct physical face/SL/SR button reads, added a **Player 1 (1P) / Player 2 (2P)** switcher & 2P pairing button to the main Controls screen, and displayed real Switch pad connection status on both Controls and 2P Setup screens. |
 | **★ NEW: Universal 60 FPS 2-Player Local Split-Screen Across All 3 Discs & Mods (`v0.4.1-switch-r4`)** | ✅ Added a universal **2P Split-screen** entry right below Quick Race on the Home Launcher, working across **Retail GT4 CN, GT4 Spec II (+ PSP Cars MOD), GT4 Prologue, and external Mod tracks/cars**:<br>• **Landscape Dual-Column 2P Setup Screen**: Pick any course (with track preview), lap count, stacked or side-by-side split layout, **0–4 AI opponents (up to 6 cars total) + difficulty**, independent 1P/2P car/paint/AT·MT selection, live 1P/2P controller status, and `[split_race]` persistence.<br>• **Switch 60 FPS Split-Screen Performance Tier (`[video] split_performance = on` by default on Switch; 1P visuals/75% floor 100% untouched)**: Disables 3rd/4th rear-view mirror 3D viewports, wet-road reflection passes, distant billboards, sun glare, course lamp glows (keeping brake lights), and secondary cast shadows (keeping `bottomShadow`); shares `env_cube` between 1P/2P staggered every 4 frames; tightens far clip (`≤380m`), cull distance (`220m`), and car LOD (`0.65×`); and relaxes split-screen dynamic resolution floor to `55%` (handheld `70%..85%`, docked `85%..100%`). Switch ARM64 (Citron GLES3) benchmarks: Tsukuba 2P `-23%` CPU / `-24%` GPU (`5.16–5.79 ms`), SS5 Night 2P + 4 AI (6 cars) `-22%` CPU / `-28%` GPU (`7.91–8.51 ms`), Grand Canyon Rally 2P steady `9.30–9.69 ms` — locked **60 FPS**!<br>• **GT4 Prologue Native Split HUD & 4-Language Fallbacks**: Automatically renders a clean native 1P/2P HUD and 4-language Pause/Results overlay on Prologue (or `Minimal` HUD), waiting for both human players to finish (or 15 s after first) before showing results.<br>• **Switch 2P System Pairing Applet & Horizontal Single Joy-Con Driving**: Applies default Switch race bindings to both 1P and 2P, adds an in-app **Pair 2P controllers** button (`hidLaShowControllerSupportForSystem`), and automatically maps sideways single Joy-Con analog steering + buttons (with independent dual-motor HD Rumble on Pro/wireless pads). |
 | **★ HOTFIX: Fixed Save Editor Immediate Crash on Retail GT4 / All ISOs (`v0.4.1-switch-r3`)** | ✅ Fixed a null-pointer regression introduced during the `v0.4.1-switch-r1` 4-language landscape UI refactor in `screen_save_editor.cpp`, where nullable `Row::cross_hint` (`nullptr`) was passed directly to `std::string`, throwing an uncaught `std::logic_error` immediately upon opening any save. Also added null-safe `std::localtime` checks, picker index bounds protection, and 4-language garage count localization. Verified end-to-end (open, all 8 tabs, edit credits, add car, backup & save) on both Switch ARM64 (`gt4r.nro`) and PC. |
 | **★ HOTFIX: Fixed Severe GT Auto (Oil Change / Car Wash) Stutter & Skinned Character Optimization (`v0.4.1-switch-r2`)** | ✅ Pruned 20–40 unused car-body textures from car shadow models and switched animated `shadowOpacity` / `bottomShadow` to runtime `DrawItem::alpha` scaling (0 GPU rebuilds, 0 `GL_TEXTURE_2D_ARRAY` re-uploads), paired with in-place `BoundSkin::pose_flat()` vertex updates and $O(\log N)$ `Mot1` binary search across GT Auto mechanics, pit crews, license staff, and drivers. Switch GT Auto / Oil Change frame time dropped from **85.97 ms down to 5–10 ms (~9× faster)**, locked 60 FPS! |
@@ -53,9 +54,11 @@ Using Horizon OS native **AddOnContent (`AllOnLaunch`)** mounting (`romfs:/`, `d
 
 | # | Example Filename | Title ID | Approx. Size | Role | Contents |
 |---|---|---|---|---|---|
-| 01 | `01_GT4R_v0.4.1_Base.nsp` | `0100673400048000` | ~3.38 GiB | **Required Base** | Executable (`v0.4.1` / `gt3r v0.11.1`, Online enabled) + HD icon/splash + 3× `.gt4d` indexes + deduplicated pool first half (`pool.00`, `pool.01`) |
-| 02 | `02_GT4R_v0.2.1_DataPack_DLC1.nsp` | `0100673400049001` | ~3.40 GiB | **Required DLC1** | Deduplicated pool second half (`pool.02`, `pool.03`) — unlocks all 3 built-in discs *(unchanged from `v0.2.1`/`v0.2.2`/`v0.3.0`)* |
-| 03 | `03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp` | `0100673400049002` | ~1.60 GiB | **Optional DLC2** | Single-file `replacements.gt4tpk` (15,763 HD track textures) — optional *(unchanged from `v0.2.1`/`v0.2.2`/`v0.3.0`)* |
+| 01 | `01_GT4R_v0.4.1_Base.nsp` | `0100673400048000` | ~3.39 GiB | **Required Base** | Executable (`v0.4.1-r6` / `gt3r v0.11.1`, Unified GT4/TT/GT3 host, Online & Vol30/31 60 FPS opts) + HD icon/splash + 3× `.gt4d` indexes + deduplicated pool first half (`pool.00`, `pool.01`) |
+| 02 | `02_GT4R_v0.2.1_DataPack_DLC1.nsp` | `0100673400049001` | ~3.40 GiB | **Required DLC1** | Deduplicated pool second half (`pool.02`, `pool.03`) — unlocks all 3 built-in discs *(unchanged from `v0.2.1`/`v0.2.2`/`v0.3.0`/`v0.4.1`)* |
+| 03 | `03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp` | `0100673400049002` | ~1.60 GiB | **Optional DLC2** | Single-file `replacements.gt4tpk` (15,763 HD track textures) — optional *(unchanged)* |
+| 04 | `04_GT4R_TouristTrophy_DLC3.nsp` | `0100673400049003` | ~2.63 GiB | **Optional DLC3** | Tourist Trophy (with online multiplayer) — optional & independently uninstallable |
+| 05 | `05_GT4R_GT3_ASpec_DLC4.nsp` | `0100673400049004` | ~3.62 GiB | **Optional DLC4** | Gran Turismo 3 A-Spec (Unified Engine Host) — optional & independently uninstallable |
 
 - **How to install**: Works identically on **FAT32** and **exFAT** SD cards — copy or download directly on Switch and install the Base + DLC1 (and optional DLC2) via **DBI / Tinfoil / Awoo / Goldleaf** in **any order**. Only **1 icon** appears on the HOME Menu!
 - **Saves**: All saves, `config.ini`, and logs stay in `sdmc:/switch/gt4r/` and carry over automatically when upgrading.
@@ -92,9 +95,9 @@ If you download the asset-free open-source build from **[Releases](https://githu
 git clone --recursive https://github.com/ArakiW/GT4-revisited-Switch.git
 cd GT4-revisited-Switch
 
-# 2. Apply the Switch Wave 16 60 FPS + HD Rumble + GT4D/GT4T + DLC1/DLC2 + Spec II patch to engine/gt3r
+# 2. Apply the Switch Wave 16 60 FPS + HD Rumble + GT4D/GT4T + DLC1–DLC4 + Vol 30/31 patch to engine/gt3r
 git -C engine/gt3r apply ../../switch/patches/gt3r-switch-60fps.patch
-#    (When building sdl3-nx from source, also apply switch/patches/sdl3-nx-hd-rumble.patch for 3D HD Rumble & wireless hot-plug)
+#    (When building sdl3-nx from source, also apply switch/patches/sdl3-nx-hd-rumble.patch for 3D HD Rumble, audio deadlock fix & wireless hot-plug)
 
 # 3. Cross-compile gt4r (ELF + NRO) for Switch
 cmake -S . -B build-switch -G Ninja \
@@ -106,7 +109,7 @@ cmake -S . -B build-switch -G Ninja \
 cmake --build build-switch --parallel
 ```
 
-To pack your own legally dumped PS2 ISOs + HD texture pack into 3 FAT32-native `< 4 GiB` NSPs *(requires your own local `prod.keys`)*:
+To pack your own legally dumped PS2 ISOs + HD texture pack into FAT32-native `< 4 GiB` NSPs *(requires your own local `prod.keys`)*:
 
 ```powershell
 # 1. Unpack & SHA-256 deduplicate ISOs (produces *.gt4d indexes + < 1.9 GiB pool.00..03 shards)
@@ -134,6 +137,12 @@ powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchDlc.ps1 `
 # 6. (Optional) Pack HD Tracks DLC2 NSP (TitleId=0100673400049002)
 powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchDlc.ps1 `
   -RomfsDir ./staging/dlc2_romfs -Out 03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp -TitleId 0100673400049002
+
+# 7. (Optional) Pack Tourist Trophy DLC3 (0100673400049003) or GT3 A-Spec DLC4 (0100673400049004)
+powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchExtraDiscDlc.ps1 `
+  -Game TT -DiscImage ./tourist_trophy.iso -Keyset ./prod.keys
+powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchExtraDiscDlc.ps1 `
+  -Game GT3 -DiscImage ./gt3_aspec.iso -Keyset ./prod.keys
 ```
 
 > To build a standalone asset-free HOME Menu NSP (that loads ISOs from `sdmc:/switch/gt4r/`), omit `-RomfsDir` when running `Pack-Gt4SwitchNsp.ps1`.
@@ -144,7 +153,7 @@ powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchDlc.ps1 `
 
 - Upstream engine projects: [matt-pulsipher/GT4-revisited](https://github.com/matt-pulsipher/GT4-revisited) & [matt-pulsipher/GT3-revisited](https://github.com/matt-pulsipher/GT3-revisited)
 - Toolchains & libraries: [devkitPro](https://devkitpro.org/) / [libnx](https://github.com/switchbrew/libnx) / [SDL3](https://libsdl.org/) / [Mesa](https://mesa3d.org/)
-- Nintendo Switch port, Wave 16 60 FPS optimization, Spec II compatibility, multi-disc deduplication & FAT32 3×NSP DLC packaging: **[ArakiW](https://github.com/ArakiW)**
+- Nintendo Switch port, Wave 16 / Vol 30–31 60 FPS optimization, Spec II / Tourist Trophy / GT3 A-Spec Unified Host & FAT32 multi-NSP DLC packaging: **[ArakiW](https://github.com/ArakiW)**
 
 > *Gran Turismo 4* and all associated trademarks, cars, tracks, and audio assets are copyright © Sony Interactive Entertainment / Polyphony Digital. This project is a free, open-source engine reimplementation port for educational and preservation purposes — strictly non-commercial and never for resale.
 

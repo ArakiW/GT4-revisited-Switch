@@ -237,9 +237,10 @@ std::optional<CarExport> export_car(SpecDb& db, const std::function<std::optiona
     bool for_sale = true;
     for (const CarRecords::Row& r : rec->rows)
         if (r.table == "GENERIC_CAR" && r.bytes.size() >= 0x18) {
-            price = rd32(ByteSpan(r.bytes), 8), year = u32(r.bytes[0x0C] | r.bytes[0x0D] << 8), category = r.bytes[0x11] % 100u;
-            for_sale = !(r.bytes[0x12] & 1);
-            if (const auto m = db.makers().find(r.bytes[0x0F]); m != db.makers().end()) maker = m->second;
+            const size_t sh = r.bytes.size() >= 0x1B ? 2u : 0u;
+            price = rd32(ByteSpan(r.bytes), 8), year = u32(r.bytes[0x0C] | r.bytes[0x0D] << 8), category = r.bytes[0x11 + sh] % 100u;
+            for_sale = !(r.bytes[0x12 + sh] & 1);
+            if (const auto m = db.makers().find(r.bytes[0x0F + sh]); m != db.makers().end()) maker = m->second;
         }
     for (char& c : name)
         if (c == '\n' || c == '\r') c = ' ';

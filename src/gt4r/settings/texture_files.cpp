@@ -55,7 +55,7 @@ void parts(const std::string& path, ByteSpan data, const FileReader& read, const
 } // namespace
 
 bool has_pack_textures(const std::string& path) {
-    for (const char* dir : {"car/", "crs/", "wheel/", "tire/", "wing/", "pit/", "piece/", "race/", "menu/", "character/", "projects/", "photo/"})
+    for (const char* dir : {"car/", "crs/", "wheel/", "tire/", "wing/", "pit/", "piece/", "race/", "menu/", "character/", "projects/", "photo/", "rider/", "decken/", "projects-tt/", "photoTT/", "race_display/"})
         if (path.rfind(dir, 0) == 0) return !ends_with(path, ".pat") && !ends_with(path, ".gpb") && !ends_with(path, ".adc") && !ends_with(path, ".pss") && !ends_with(path, ".mproject");
     return false;
 }

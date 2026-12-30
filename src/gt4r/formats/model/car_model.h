@@ -23,6 +23,7 @@ struct CarFile {
     u32 driver = 0;      // +0x34
 
     static bool is_car(ByteSpan d) { return d.size() >= 0x40 && gt3r::has_magic(d, "CAR4"); }
+    static bool has_body(ByteSpan d) { return is_car(d) && rd32(d, 0x18) != 0 && rd32(d, 0x18) < d.size(); }
     // Throws FormatError.
     static CarFile parse(ByteSpan file);
     ByteSpan body_table(ByteSpan file, ByteSpan beside) const {

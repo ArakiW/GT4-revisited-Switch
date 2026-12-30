@@ -38,6 +38,7 @@ struct LiveWidget : script::Module {
     std::vector<std::shared_ptr<LiveWidget>> children;
     int state = 0;
     std::shared_ptr<script::Heap> actor;                              // what moves or fades it (`widget.actor`)
+    std::vector<std::shared_ptr<script::Heap>> actor_list;            // Tourist Trophy / GT4O named actors (`actor_list` in .mproject)
     std::map<std::string, std::shared_ptr<script::Reference>> extras; // attributes the program keeps that are no layout property
     bool by_name_ = false; // inside element(): a name that is not there is nil
     std::weak_ptr<LiveWidget> prototype;                              // a copy's: the part of the shared panels it is of

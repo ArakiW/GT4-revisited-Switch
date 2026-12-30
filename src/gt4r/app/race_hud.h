@@ -29,6 +29,7 @@ struct HudState {
     float gear_flash = 0;             // 1 as a new gear is taken with the clutch locked, falling to 0 in 0.15 s
     bool stepless = false;            // a stepless gearbox: forward "C"
     bool driver_view = false;         // the car's own views' panel (in-car, roof, bumper), else the small one
+    bool roof_view = false;           // onboard windscreen/roof camera (keeps 3D motorcycle dash unobstructed)
     int place = 1;                    // 1 the leader
     int lap = 1, laps = 0;            // the lap being driven; the race's laps (0: no count)
     bool no_lap = false;              // no lap count at all

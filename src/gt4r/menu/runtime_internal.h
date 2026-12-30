@@ -41,6 +41,8 @@ struct SwitchColors {
 std::optional<SwitchColors> prologue_switch_colors(const RuntimeConfig& config);
 // `widget.actor = actor` (nil takes it away).
 void attach_actor(LiveWidget& w, const script::Value& actor);
+// Instantiates layout-defined actors (`actor_list` in Tourist Trophy / GT4O .mproject) and binds them as widget members.
+void build_widget_actors(LiveWidget& w);
 // One frame of an actor.
 void step_actor(script::Heap& actor);
 // A watcher's frame: true when its function is due.

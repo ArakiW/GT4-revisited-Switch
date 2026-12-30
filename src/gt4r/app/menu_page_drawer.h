@@ -743,10 +743,19 @@ private:
     // A picture of the page's packs; a mod car's stands in by its body car's, a mod maker's is its own (mod_car_pictures.h).
     const gt3r::Tex1::Image* pack_image(const std::string& path) {
         const gt3r::Tex1::Image* img = project_->image(page_, path);
-        if (img || (path.find("piece/car_") == std::string::npos && path.find("piece/tune") == std::string::npos &&
-                    path.find("piece/wheel_mini/") == std::string::npos && path.find("gtauto/logo/") == std::string::npos &&
-                    path.find("gtmode/event/ticket/") == std::string::npos))
-            return img;
+        if (img) return img;
+        // Tourist Trophy scripts sometimes point non-from_disk ImageFaces at VFS .img files
+        // (e.g. piece/bike_mini/*.img, piece/bike_logo/*.img) or image/piece/*.png equivalents.
+        if (path.size() > 4 && path.compare(path.size() - 4, 4, ".img") == 0) {
+            if (const gt3r::Tex1::Image* d = disk_image(path)) return d;
+        }
+        if (path.rfind("image/piece/", 0) == 0 && path.size() > 10 && path.compare(path.size() - 4, 4, ".png") == 0) {
+            if (const gt3r::Tex1::Image* d = disk_image(path.substr(6, path.size() - 10) + ".img")) return d;
+        }
+        if (path.find("piece/car_") == std::string::npos && path.find("piece/bike_") == std::string::npos &&
+            path.find("piece/tune") == std::string::npos && path.find("piece/wheel_mini/") == std::string::npos &&
+            path.find("gtauto/logo/") == std::string::npos && path.find("gtmode/event/ticket/") == std::string::npos)
+            return nullptr;
         const std::string key = page_ + "|" + path;
         if (const auto it = mod_pack_images_.find(key); it != mod_pack_images_.end()) return it->second.get();
         std::unique_ptr<gt3r::Tex1::Image>& slot = mod_pack_images_[key];

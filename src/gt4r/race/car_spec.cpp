@@ -31,6 +31,16 @@ ByteSpan part_row(db::SpecDb& db, const std::string& car, const char* table, con
     return id ? t->row(*id) : ByteSpan{};
 }
 
+bool is_tt_chassis(ByteSpan c) {
+    return c.size() >= 0x75 && rd16(c, 0x00) == 0 && rd16(c, 0x50) >= 800 && rd16(c, 0x50) <= 3000;
+}
+
+float rd_f32(ByteSpan d, size_t o) {
+    float v = 0.0f;
+    if (o + 4 <= d.size()) std::memcpy(&v, d.data() + o, 4);
+    return v;
+}
+
 } // namespace
 
 CarSpec read_car_spec(db::SpecDb& db, const std::string& car) {
@@ -40,8 +50,24 @@ CarSpec read_car_spec(db::SpecDb& db, const std::string& car) {
     const ByteSpan suspension = part_row(db, car, "SUSPENSION", "su_");
     const ByteSpan engine = part_row(db, car, "ENGINE", "en_");
     const db::Table* sizes = db.table("TIRESIZE");
-    bool ok = chassis.size() >= 0x1A && sizes;
-    if (chassis.size() >= 6 && rd16(chassis, 0x04)) s.wheelbase = float(rd16(chassis, 0x04)) * 0.001f;
+    const bool tt = is_tt_chassis(chassis);
+    const size_t base = tt ? 0x50u : 0u;
+    bool ok = chassis.size() >= base + 0x1A && sizes;
+    if (chassis.size() >= base + 6 && rd16(chassis, base + 0x04)) {
+        s.wheelbase = float(rd16(chassis, base + 0x04)) * 0.001f;
+    } else if (tt) {
+        const float dz = rd_f32(chassis, 0x14) - rd_f32(chassis, 0x0C);
+        s.wheelbase = (dz > 0.8f && dz < 2.5f) ? dz : 1.40f;
+    }
+    if (tt) {
+        s.is_motorcycle = true;
+        // TT CHASSIS floats +0x08..+0x4C mirror bike_info: +0x08 rear_axle_y, +0x34 max_steer_rad,
+        // +0x40/+0x44 front tire radius/half_width, +0x48/+0x4C rear tire radius/half_width.
+        const float smax = rd_f32(chassis, 0x34);
+        if (smax > 0.1f && smax < 1.2f) s.max_steer_rad = smax;
+        s.tire_crown[0] = std::clamp(rd_f32(chassis, 0x44), 0.03f, 0.14f);
+        s.tire_crown[1] = std::clamp(rd_f32(chassis, 0x4C), 0.04f, 0.16f);
+    }
     for (int axle = 0; axle < 2; ++axle) {
         const ByteSpan tire = part_row(db, car, axle == 0 ? "FRONTTIRE" : "REARTIRE", axle == 0 ? "ft_" : "rt_");
         const ByteSpan size = tire.size() >= 4 && sizes ? sizes->row(rd32(tire, 0)) : ByteSpan{};
@@ -52,23 +78,35 @@ CarSpec read_car_spec(db::SpecDb& db, const std::string& car) {
             s.tire_width[axle] = width;
             s.rim_radius[axle] = inches * 0.0127f;
             s.tire_radius[axle] = s.rim_radius[axle] + width * float(size[0]) * 0.05f;
+        } else if (tt) {
+            const float tr = rd_f32(chassis, axle == 0 ? 0x40 : 0x48);
+            s.tire_radius[axle] = (tr > 0.15f && tr < 0.55f) ? tr : 0.305f;
+            s.rim_radius[axle] = s.tire_radius[axle] * 0.70f;
+            s.tire_width[axle] = axle == 0 ? 0.12f : 0.18f;
         } else {
             ok = false;
         }
-        if (modify.size() >= 0x15) {
+        if (tt) {
+            s.half_track[axle] = 0.0f;
+        } else if (modify.size() >= 0x15) {
             // (A tread of 0: one wheel in the middle, the three-wheelers' front.)
             const float tread = float(rd16(modify, 0x02 + 2 * size_t(axle))) * 0.001f;
             const float offset = float(std::int8_t(modify[0x13 + size_t(axle)])) * 0.001f;
             s.half_track[axle] = std::max(0.0f, (tread - 2 * offset) * 0.5f);
-        } else if (chassis.size() >= 0x16 && rd16(chassis, 0x12 + 2 * size_t(axle))) {
+        } else if (chassis.size() >= base + 0x16 && rd16(chassis, base + 0x12 + 2 * size_t(axle))) {
             // The width across the tires' outer faces, less a tire's width.
-            s.half_track[axle] = (float(rd16(chassis, 0x12 + 2 * size_t(axle))) * 0.001f - s.tire_width[axle]) * 0.5f;
+            s.half_track[axle] = (float(rd16(chassis, base + 0x12 + 2 * size_t(axle))) * 0.001f - s.tire_width[axle]) * 0.5f;
             ok = false;
         } else {
             ok = false;
         }
         const size_t at = axle == 0 ? 0x04 : 0x0A;
-        if (suspension.size() >= at + 2 && rd16(suspension, at)) s.ride_height[axle] = float(rd16(suspension, at)) * 0.001f;
+        if (tt) {
+            const float rear_axle_y = rd_f32(chassis, 0x08);
+            const float rear_tr = rd_f32(chassis, 0x48);
+            const float body_h = (rear_tr > 0.15f && rear_tr < 0.55f) ? (rear_tr - rear_axle_y) : 0.40f;
+            s.ride_height[axle] = (std::isfinite(body_h) && body_h > 0.20f && body_h < 0.80f) ? body_h : 0.40f;
+        } else if (suspension.size() >= at + 2 && rd16(suspension, at)) s.ride_height[axle] = float(rd16(suspension, at)) * 0.001f;
         else ok = false;
     }
     if (engine.size() >= 0x6E && engine[0x6D]) {
@@ -85,9 +123,12 @@ CarIconSize CarIconSize::read(ByteSpan chassis, ByteSpan racing_modify) {
         if (row.size() < offset + 2) return;
         if (const u16 mm = rd16(row, offset)) meters = float(mm) / 1000;
     };
+    const bool tt = is_tt_chassis(chassis);
+    const size_t base = tt ? 0x50u : 0u;
     CarIconSize size;
-    dimension(chassis, 0x00, size.length);      // 0x445D90
-    dimension(chassis, 0x02, size.height);      // 0x445DC0
+    if (tt) size.width = 0.72f;
+    dimension(chassis, base + 0x00, size.length);      // 0x445D90
+    dimension(chassis, base + 0x02, size.height);      // 0x445DC0
     dimension(racing_modify, 0x06, size.width); // 0x445DF0
     return size;
 }
@@ -173,7 +214,8 @@ int open_top_kind(db::SpecDb& db, const std::string& car) {
     const std::optional<u32> id = cars->id(car);
     if (!id) return 0;
     const ByteSpan r = rows->row(*id);
-    return r.size() > 0x14 ? r[0x14] : 0;
+    const size_t off = r.size() >= 0x1B ? 0x16u : 0x14u;
+    return r.size() > off ? r[off] : 0;
 }
 
 bool open_body(int kind, size_t cars, bool dirt_course, bool split_screen) {

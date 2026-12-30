@@ -113,17 +113,34 @@ void builder(db::SpecDb& db, const Program& program, const Equipment& eq, Spec& 
         for (u32 i = 0; i < 12; ++i) s.set_b(0x184 + i, r.b(0x01 + i)), s.set_b(0x19C + i, r.b(0x0D + i)), s.set_b(0x190 + i, r.b(0x19 + i));
     }
     const Row front_tire = row(E::FrontTire), rear_tire = row(E::RearTire);
-    { // 0x441B20 CHASSIS
+    { // 0x441B20 CHASSIS (supports Tourist Trophy 117-byte motorcycle CHASSIS at +0x50)
         const Row r = row(E::Chassis);
-        s.set_b(0x22, r.b(0x1C));
-        s.set_b(0x2A, r.b(0x0E) + 0x7Cu), s.set_b(0x2B, r.b(0x10) + 0x7Cu);
-        s.set_h(0x1A, r.h(4)), s.set_h(0x20, r.h(6)), s.set_h(0x3A, r.h(6)), s.set_h(0x10, r.h(0));
-        s.set_b(0x24, r.b(0x1D)), s.set_b(0x27, r.b(0x1E)), s.set_b(0x02, r.b(0x1F));
-        for (u32 i = 0; i < 4; ++i) s.set_h(0x30 + 2 * i, r.h(0x12 + 2 * i));
-        s.set_b(0x38, r.b(0x22) + u32(eq.b(E::GripAdd))), s.set_b(0x39, r.b(0x23) + u32(eq.b(E::GripAdd)));
+        const bool tt_ch = (program.tourist_trophy() || r.h(0x00) == 0) && r.h(0x50) >= 800 && r.h(0x50) <= 3000;
+        const u32 o = tt_ch ? 0x50u : 0u;
+        s.set_b(0x22, r.b(o + 0x1C));
+        s.set_b(0x2A, r.b(o + 0x0E) + 0x7Cu), s.set_b(0x2B, r.b(o + 0x10) + 0x7Cu);
+        u16 wb = r.h(o + 4);
+        if (tt_ch && wb == 0) {
+            const float dz = r.f(0x14) - r.f(0x0C);
+            wb = (dz > 0.8f && dz < 2.5f) ? u16(dz * 1000.0f + 0.5f) : u16(1400);
+        }
+        s.set_h(0x1A, wb), s.set_h(0x20, r.h(o + 6)), s.set_h(0x3A, r.h(o + 6)), s.set_h(0x10, r.h(o + 0));
+        s.set_b(0x24, r.b(o + 0x1D)), s.set_b(0x27, r.b(o + 0x1E)), s.set_b(0x02, r.b(o + 0x1F));
+        for (u32 i = 0; i < 4; ++i) s.set_h(0x30 + 2 * i, r.h(o + 0x12 + 2 * i));
+        s.set_b(0x38, r.b(o + 0x22) + u32(eq.b(E::GripAdd))), s.set_b(0x39, r.b(o + 0x23) + u32(eq.b(E::GripAdd)));
         // Tire kinds 6 .. 10 (the tire rows' last byte) take the chassis' two tire bytes.
-        if (u32(front_tire.b(0x3A)) - 6 < 5) s.set_b(0x1E2, r.b(0x20)), s.set_b(0x1E4, r.b(0x21));
-        if (u32(rear_tire.b(0x38)) - 6 < 5) s.set_b(0x1E3, r.b(0x20)), s.set_b(0x1E5, r.b(0x21));
+        if (u32(front_tire.b(0x3A)) - 6 < 5) s.set_b(0x1E2, r.b(o + 0x20)), s.set_b(0x1E4, r.b(o + 0x21));
+        if (u32(rear_tire.b(0x38)) - 6 < 5) s.set_b(0x1E3, r.b(o + 0x20)), s.set_b(0x1E5, r.b(o + 0x21));
+        // Store exact motorcycle body origin height (rear_tr - rear_axle_y) in mm so convert.cpp matches CarVisual.
+        if (tt_ch) {
+            const float rear_axle_y = r.f(0x08);
+            const float rear_tr = r.f(0x48);
+            const float bh = rear_tr - rear_axle_y;
+            if (rear_tr > 0.15f && rear_tr < 0.55f && bh > 0.22f && bh < 0.70f) {
+                const u32 mm = u32(bh * 1000.0f + 0.5f);
+                s.set_h(0x9A, mm), s.set_h(0x9C, mm);
+            }
+        }
     }
     { // 0x441C58 ENGINE
         const Row r = row(E::Engine);
@@ -157,7 +174,8 @@ void builder(db::SpecDb& db, const Program& program, const Equipment& eq, Spec& 
         s.set_b(0x5B, r.b(0x64)), s.set_b(0x73, r.b(0x65));
         s.set_h(0x66, r.b(0x2F)), s.set_h(0x7E, r.b(0x30));
         s.set_b(0x65, r.b(0x3E)), s.set_b(0x7D, r.b(0x3F));
-        s.set_h(0x9A, eq.h(E::RideFront)), s.set_h(0x9C, eq.h(E::RideRear));
+        if (s.h(0x9A) < 220 || eq.h(E::RideFront) >= 220) s.set_h(0x9A, eq.h(E::RideFront));
+        if (s.h(0x9C) < 220 || eq.h(E::RideRear) >= 220) s.set_h(0x9C, eq.h(E::RideRear));
         s.set_b(0x88, eq.b(E::CamberFront)), s.set_b(0x89, eq.b(E::CamberRear));
         s.set_b(0x8E, eq.b(E::ToeFront)), s.set_b(0x8F, eq.b(E::ToeRear));
         s.set_b(0x58, eq.b(E::SpringFront)), s.set_b(0x70, eq.b(E::SpringRear));
@@ -415,7 +433,8 @@ void gear_ratios(const Spec& s, const Program& program, int slider10, gt3r::s16 
     r = r * driven_tire_radius(s, program);
     r = r / (int_to_f(slider10) * F::raw(0x3E8E38E3)); // (km/h to m/s)
     F final_drive = int_to_f(gt3r::s16(s.h(0x150))) * F::raw(0x3A83126E);
-    if (program.release() == Release::OnlineTest && s.b(0x154) == 1) final_drive = final_drive * (int_to_f(s.sh(0x152)) * F::raw(0x3A83126E)); // (0x217B78)
+    if ((program.release() == Release::OnlineTest || program.tourist_trophy()) && s.b(0x154) == 1)
+        final_drive = final_drive * (int_to_f(s.sh(0x152)) * F::raw(0x3A83126E)); // (0x217B78 / TT primary reduction)
     r = r / final_drive;
     auto eased = [&](u32 a, u32 b) {
         const F lo = step(b);

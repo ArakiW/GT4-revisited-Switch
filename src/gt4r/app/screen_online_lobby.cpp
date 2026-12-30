@@ -79,7 +79,12 @@ public:
         power_factor_ = u.factor, power_name_ = u.name ? u.name : "PS";
         online_power_unit(rt.game());
         if (available_) read_disc(app);
-        load_lobby_config("tsukuba");
+        const char* default_course = (app.disc() && app.disc()->info().game == Game::TouristTrophy) ? "tt_tsukuba" : "tsukuba";
+        load_lobby_config(default_course);
+        // If config.ini remembered a course from another game (e.g. GT4's "tsukuba" when switching to TT),
+        // prefer this disc's default course over falling back blindly to index 0.
+        if (const auto saved_course = app.config().get("online", "course"); saved_course && find_course(*saved_course, -1) < 0)
+            course_sel_ = find_course(default_course, 0);
         read_config(app.config());
         if (!available_) status(tr("This disc has no online races", "此光盘不支持在线对战", "此光碟不支援線上對戰", "このディスクはオンライン対戦に非対応です"), true);
         // Too old for the relay: said at once, every time Online battle opens.
@@ -176,16 +181,50 @@ private:
         // Every course of the disc's lists that has a course file (Quick race's Arcade list), whatever the saved game has open.
         std::vector<gt3r::LobbyCourse> courses;
         std::set<std::string> seen;
-        try {
-            gt3r::Vfs* vfs = app_.vfs();
-            for (const menu::SaveEditor::Course& c : tuning_.editor().courses())
-                if (seen.insert(c.label).second && !c.photo && vfs->exists("crs/" + c.label))
-                    courses.push_back({c.label, can_show(c.name) && !c.name.empty() ? c.name : c.label});
-            for (const auto& c : app_.db()->mod_courses())
-                if (c.id && seen.insert(c.label).second && vfs->exists("crs/" + c.label))
-                    courses.push_back({c.label, (can_show(c.name) && !c.name.empty() ? c.name : c.label) + " (mod)"});
-        } catch (const std::exception& e) {
-            LOG_WARN("Online: the courses: %s", e.what());
+        const bool is_tt = app_.disc() && app_.disc()->info().game == Game::TouristTrophy;
+        if (!is_tt) {
+            try {
+                gt3r::Vfs* vfs = app_.vfs();
+                for (const menu::SaveEditor::Course& c : tuning_.editor().courses())
+                    if (seen.insert(c.label).second && !c.photo && vfs->exists("crs/" + c.label))
+                        courses.push_back({c.label, can_show(c.name) && !c.name.empty() ? c.name : c.label});
+                for (const auto& c : app_.db()->mod_courses())
+                    if (c.id && seen.insert(c.label).second && vfs->exists("crs/" + c.label))
+                        courses.push_back({c.label, (can_show(c.name) && !c.name.empty() ? c.name : c.label) + " (mod)"});
+            } catch (const std::exception& e) {
+                LOG_WARN("Online: the courses: %s", e.what());
+            }
+        }
+        // Fallback when SaveEditor's gtmode course list is unavailable (e.g. Tourist Trophy):
+        // populate directly from SpecDb::courses() and crs/ directory.
+        if (courses.empty() && app_.vfs()) {
+            auto pretty_label = [](const std::string& label) {
+                std::string s = label;
+                bool cap = true;
+                for (char& ch : s) {
+                    if (ch == '_') ch = ' ', cap = true;
+                    else if (cap) ch = char(std::toupper(static_cast<unsigned char>(ch))), cap = false;
+                }
+                return s;
+            };
+            if (app_.db()) {
+                for (const db::CourseEntry& c : app_.db()->courses()) {
+                    if (c.label.empty() || c.label.rfind("photo_", 0) == 0 || !app_.vfs()->exists("crs/" + c.label)) continue;
+                    if (!seen.insert(c.label).second) continue;
+                    courses.push_back({c.label, can_show(c.name) && !c.name.empty() ? c.name : pretty_label(c.label)});
+                }
+                for (const auto& c : app_.db()->mod_courses())
+                    if (c.id && seen.insert(c.label).second && app_.vfs()->exists("crs/" + c.label))
+                        courses.push_back({c.label, (can_show(c.name) && !c.name.empty() ? c.name : pretty_label(c.label)) + " (mod)"});
+            }
+            if (courses.empty()) {
+                for (const std::string& label : app_.vfs()->list_dir("crs")) {
+                    if (label.empty() || label.rfind("photo_", 0) == 0 || !seen.insert(label).second) continue;
+                    if (app_.db() && !sim::course_row(*app_.db(), label)) continue;
+                    courses.push_back({label, pretty_label(label)});
+                }
+            }
+            std::sort(courses.begin(), courses.end(), [](const auto& a, const auto& b) { return a.label < b.label; });
         }
         set_courses(std::move(courses));
     }

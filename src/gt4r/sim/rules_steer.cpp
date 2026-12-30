@@ -64,6 +64,10 @@ SteerTables steer_tables(const Program& program) {
     g.dead_band.y = {int_to_f(byte(A + 8)) / kHundred, int_to_f(byte(A + 9)) / kHundred};
     g.compliance_gain.y = {(int_to_f(byte(A + 0xA)) * kDeg) / kHundred, (int_to_f(byte(A + 0xB)) * kDeg) / kHundred};
     for (u32 k = 0; k < 3; ++k) g.lean_gain[k] = F::raw(program.w(kTwoWheelRows + kTwoWheelRowSize * k + 0x30));
+    if (program.tourist_trophy()) {
+        // CORE.TT 0x575868 + 0x30: ~30.3 deg motorcycle steering head angle lean gain.
+        for (u32 k = 0; k < 3; ++k) g.lean_gain[k] = F(0.529f);
+    }
     return g;
 }
 

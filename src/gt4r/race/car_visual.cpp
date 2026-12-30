@@ -96,6 +96,8 @@ mdls::Scene body_scene(bool brake, int lamp_level, int spoiler = 0) {
     for (u16 id = 11; id <= 18; ++id) s.callback_values[id] = kSkip;
     for (u16 id = 20; id <= 39; ++id) s.callback_values[id] = kSkip;
     s.callback_values[47] = spoiler; // 0 as built, 1 a wing fitted, 2 the spoiler taken off
+    s.callback_values[48] = kSkip;   // TT front wheel mount (drawn as wheel 0 inside CB_SW 21)
+    s.callback_values[49] = kSkip;   // TT rear wheel mount (drawn as wheel 2 inside CB_SW 22)
     s.car_turns = true;              // (the steering wheel, 8, and the lever, 9: parts of their own)
     return s;
 }
@@ -226,16 +228,19 @@ scene::Model build_levels(mdls::Converted& set, int model, int levels, int textu
 }
 
 // The tire shape every car shares, made the car's size (in units of the rim's radius): as wide
-// as the tire, the inside at 1 and the outside at R / r.
+// as the tire, the inside at 1 and the outside at R / r. Supports both one-sided car tires
+// (x in [0, w]) and symmetric centerline motorcycle tires (x in [-w/2, +w/2]).
 void reshape_tire(scene::Model& tire, float width, float rim_radius, float tire_radius) {
-    float r_in = 1e9f, r_out = 0, x_max = 0;
+    float r_in = 1e9f, r_out = 0, x_min = 1e9f, x_max = -1e9f;
     for (const scene::Mesh& mesh : tire.meshes)
         for (const scene::Vertex& v : mesh.vertices) {
             const float d = std::hypot(v.pos[1], v.pos[2]);
-            r_in = std::min(r_in, d), r_out = std::max(r_out, d), x_max = std::max(x_max, std::fabs(v.pos[0]));
+            r_in = std::min(r_in, d), r_out = std::max(r_out, d);
+            x_min = std::min(x_min, v.pos[0]), x_max = std::max(x_max, v.pos[0]);
         }
-    if (r_out <= r_in || x_max <= 0 || rim_radius <= 0) return;
-    const float kx = (width / rim_radius) / x_max, kr = ((tire_radius - rim_radius) / rim_radius) / (r_out - r_in);
+    const float x_span = x_max - x_min;
+    if (r_out <= r_in || x_span <= 1e-6f || rim_radius <= 0) return;
+    const float kx = (width / rim_radius) / x_span, kr = ((tire_radius - rim_radius) / rim_radius) / (r_out - r_in);
     for (scene::Mesh& mesh : tire.meshes)
         for (scene::Vertex& v : mesh.vertices) {
             const float d = std::hypot(v.pos[1], v.pos[2]);
@@ -803,6 +808,70 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan stored, ByteSpan pat, con
     if (opt.computed) recoloured = computed_pat(pat, *opt.computed), pat = recoloured;
     const Bytes painted = c.painted(stored, pat, opt.paint);
     const ByteSpan file = painted, body = file.subspan(c.body);
+    // Tourist Trophy motorcycles store their exact chassis/fork/swingarm/wheel geometry in info +0x4C
+    // (bike_info) across ALL cockpit kind bytes (0x00, 0x40, 0x46 scooters, 0x50 GP bikes).
+    if (c.info && c.info + 0x54 <= file.size()) {
+        const u32 bi = rd32(file, c.info + 0x4C);
+        const u32 n_links = rd32(file, c.info + 0x48);
+        if (n_links == 0 && bi && bi + 0xE4 <= file.size()) {
+            auto f32 = [&](u32 off) {
+                float v = 0.0f;
+                std::memcpy(&v, file.data() + bi + off, 4);
+                return v;
+            };
+            const float f_rim = f32(0x48), f_tr = f32(0x4C), f_hw = f32(0x50);
+            const float r_rim = f32(0x54), r_tr = f32(0x58), r_hw = f32(0x5C);
+            const bool valid_tires = f_rim > 0.10f && f_rim < 0.40f && f_tr > f_rim && f_tr < 0.55f &&
+                                     r_rim > 0.10f && r_rim < 0.40f && r_tr > r_rim && r_tr < 0.55f;
+            if (valid_tires) {
+                spec_.is_motorcycle = true;
+                spec_.rim_radius[0] = f_rim;
+                spec_.tire_radius[0] = f_tr;
+                if (f_hw > 0.02f && f_hw < 0.20f) spec_.tire_width[0] = f_hw * 2.0f;
+                spec_.rim_radius[1] = r_rim;
+                spec_.tire_radius[1] = r_tr;
+                if (r_hw > 0.02f && r_hw < 0.25f) spec_.tire_width[1] = r_hw * 2.0f;
+                spec_.half_track[0] = spec_.half_track[1] = 0.0f;
+
+                CarSpec::BikeRig& rig = spec_.bike;
+                for (int k = 0; k < 3; ++k) rig.steer_top[k] = f32(0x04 + 4 * u32(k));
+                const float sb_y = f32(0x14), sb_z = f32(0x18);
+                rig.rake_rad = std::atan2(-(sb_z - rig.steer_top[2]), -(sb_y - rig.steer_top[1]));
+                rig.fork_offset = f32(0x1C);
+                rig.fork_length = f32(0x20);
+                rig.fork_travel_min = f32(0x24);
+                rig.fork_travel_max = f32(0x28);
+                if (rig.fork_travel_min >= rig.fork_travel_max) rig.fork_travel_min = -0.06f, rig.fork_travel_max = 0.06f;
+                rig.steer_min = f32(0x2C);
+                rig.steer_max = f32(0x30);
+                if (rig.steer_min >= rig.steer_max) rig.steer_min = -0.45f, rig.steer_max = 0.45f;
+                for (int k = 0; k < 3; ++k) rig.rear_axle[k] = f32(0x34 + 4 * u32(k));
+                rig.swing_min = f32(0x40);
+                rig.swing_max = f32(0x44);
+                if (rig.swing_min >= rig.swing_max) rig.swing_min = -0.15f, rig.swing_max = 0.12f;
+
+                const float cr = std::cos(rig.rake_rad), sr = std::sin(rig.rake_rad);
+                rig.front_axle_rest[0] = rig.steer_top[0];
+                rig.front_axle_rest[1] = rig.steer_top[1] - rig.fork_length * cr + rig.fork_offset * sr;
+                rig.front_axle_rest[2] = rig.steer_top[2] - rig.fork_length * sr - rig.fork_offset * cr;
+                rig.swing_rest_rad = std::atan2(-rig.rear_axle[1], rig.rear_axle[2]);
+                rig.swing_length = std::hypot(rig.rear_axle[1], rig.rear_axle[2]);
+                rig.body_mid_z = 0.5f * (rig.front_axle_rest[2] + rig.rear_axle[2]);
+                if (std::isfinite(rig.rake_rad) && rig.fork_length > 0.2f && rig.fork_length < 1.5f &&
+                    rig.swing_length > 0.2f && rig.swing_length < 1.2f) {
+                    rig.valid = true;
+                    const float wb = rig.rear_axle[2] - rig.front_axle_rest[2];
+                    if (wb > 0.8f && wb < 2.2f) spec_.wheelbase = wb;
+                    const float body_h = 0.5f * ((spec_.tire_radius[0] - rig.front_axle_rest[1]) +
+                                                 (spec_.tire_radius[1] - rig.rear_axle[1]));
+                    if (std::isfinite(body_h) && body_h > 0.18f && body_h < 0.80f) {
+                        spec_.ride_height[0] = body_h;
+                        spec_.ride_height[1] = body_h;
+                    }
+                }
+            }
+        }
+    }
     const u32 body_models = mdls::read_header(body).models;
     gt3r::gtm1::SharedBuilds shared; // the small texture sets and cut-outs the car's sets have in common
 
@@ -1017,6 +1086,12 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan stored, ByteSpan pat, con
             // The car's caster in the shadow maps of the optional lighting (BodyItems::caster): one mesh, drawn in one call,
             // of the most detailed level's triangles: the body, its windows (kGlass), wing, fenders and diffuser,
             // without the thin parts (whip antennas, wires, mirror stalks, wing stays) that would cast long spikes.
+            // Skip in showroom menus and on Nintendo Switch (where Cinema CSM shadow maps are unused) to cut load latency.
+#if !defined(__SWITCH__)
+            if (opt.build_csm_caster)
+#else
+            if (false)
+#endif
             {
                 auto vpos = [](const scene::Mesh& mesh, u32 idx) -> render::Vec3 {
                     const scene::Vertex& v = mesh.vertices[idx];
@@ -1306,9 +1381,42 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan stored, ByteSpan pat, con
         if (any) to_gpu(brakes_[w], std::move(m));
         if (any_glow) to_gpu(glows_[w], std::move(glow));
     }
-    // The suspension links' parts: the shapes the body's program draws under callback 20 + link.
-    links_ = car::suspension_links(file, c);
-    {
+    // Tourist Trophy motorcycle moving sub-assemblies: steering head/upper fork/bars (CB_SW 20),
+    // lower fork slider/front fender/calipers (CB_SW 21, nested inside 20), and rear swingarm/chain (CB_SW 22).
+    if (spec_.is_motorcycle && spec_.bike.valid && !own_body_) {
+        auto build_bike_part = [&](int cb_id, bool allow_20, std::unique_ptr<render::GpuModel>& slot, int& lods_out, const char* tag, const Mat4& rest_xform) {
+            mdls::Scene sc = body_scene(false, opt.lamp_level, spoiler);
+            sc.registers = still_registers[0];
+            if (allow_20) sc.callback_values[20] = 0;
+            sc.callback_values[u16(cb_id)] = 0;
+            if (cb_id == 20) sc.callback_values[21] = kSkip;
+            sc.callback_values[48] = kSkip;
+            sc.callback_values[49] = kSkip;
+            sc.only_inside = cb_id;
+            mdls::Converted parts(body, sc, &shared);
+            scene::Model m = build_levels(parts, 0, std::max(kLevels, 3), 0, name + tag, opt.frame_alpha);
+            int max_lod = -1;
+            for (const scene::Mesh& mesh : m.meshes)
+                if (!mesh.indices.empty()) {
+                    max_lod = std::max(max_lod, mesh.lod);
+                    for (const scene::Vertex& v : mesh.vertices) {
+                        const render::Vec3 p = rest_xform.transform_point({v.pos[0], v.pos[1], v.pos[2]});
+                        min_.x = std::min(min_.x, p.x), min_.y = std::min(min_.y, p.y), min_.z = std::min(min_.z, p.z);
+                        max_.x = std::max(max_.x, p.x), max_.y = std::max(max_.y, p.y), max_.z = std::max(max_.z, p.z);
+                    }
+                }
+            if (max_lod >= 0) {
+                lods_out = max_lod + 1;
+                to_gpu(slot, std::move(m));
+            }
+        };
+        build_bike_part(20, true, bike_fork_upper_, bike_fork_upper_lods_, "/fork_upper", bike_steer_matrix(spec_.bike, 0.0f));
+        build_bike_part(21, true, bike_fork_lower_, bike_fork_lower_lods_, "/fork_lower", bike_fork_lower_matrix(spec_.bike, 0.0f, 0.0f));
+        build_bike_part(22, false, bike_swingarm_, bike_swingarm_lods_, "/swingarm", bike_swingarm_matrix(spec_.bike, 0.0f));
+    }
+    // The suspension links' parts: the shapes the body's program draws under callback 20 + link (GT4 cars only).
+    if (!spec_.is_motorcycle) {
+        links_ = car::suspension_links(file, c);
         const car::TireTops tops = car::tire_tops(file, c);
         for (int a = 0; a < 2; ++a) spec_.tire_top[a] = tops.top[a];
     }
@@ -1353,7 +1461,7 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan stored, ByteSpan pat, con
                     mdls::Converted& converted = tires.try_emplace(tire_at, tire_set, ts, &shared).first->second;
                     scene::Model tire = build_levels(converted, th.models > u32(side) ? side : 0, kWheelLevels, th.texture_lists > 1 ? turning : 0, "tire", opt.frame_alpha);
                     wear_tire_picture(tire, mod_tire[size_t(axle)][size_t(turning)].get());
-                    reshape_tire(tire, spec.tire_width[axle], spec.rim_radius[axle], spec.tire_radius[axle]);
+                    reshape_tire(tire, spec_.tire_width[axle], spec_.rim_radius[axle], spec_.tire_radius[axle]);
                     tire_of[size_t(turning)] = std::move(tire);
                 }
                 // The face is drawn through outside slot 2: the still picture the level asks for or the
@@ -1380,7 +1488,7 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan stored, ByteSpan pat, con
                 std::erase_if(m.meshes, [](const scene::Mesh& mesh) { return mesh.primitives.empty(); });
                 bool any = false;
                 for (const scene::Mesh& mesh : m.meshes) any |= !mesh.indices.empty();
-                scale_wheel_normals(m, spec.rim_radius[axle]);
+                scale_wheel_normals(m, spec_.rim_radius[axle]);
                 if (any) to_gpu(to, std::move(m));
             };
             // The still wheel's face: the primitives whose picture the turning face set changes (the game smears the
@@ -1513,7 +1621,7 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan stored, ByteSpan pat, con
                     mdls::Converted& converted = tires.try_emplace(tire_at, tire_set, ts, &shared).first->second;
                     tire = build_levels(converted, th.models > u32(side) ? side : 0, 1, 0, "tire", opt.frame_alpha);
                     wear_tire_picture(tire, mod_tire[size_t(axle)][0].get());
-                    reshape_tire(tire, spec.tire_width[axle], spec.rim_radius[axle], spec.tire_radius[axle]);
+                    reshape_tire(tire, spec_.tire_width[axle], spec_.rim_radius[axle], spec_.tire_radius[axle]);
                 }
                 {
                     gt3r::gtm1::Options o = car_options(opt.frame_alpha);
@@ -1649,7 +1757,8 @@ void CarVisual::build_driver(ByteSpan file, const Options& opt, const std::strin
     if (set.empty() || !mdls::is_mdls(set)) return;
     try {
         const CockpitBytes cockpit = read_cockpit_bytes(file);
-        const posture::FigureClass cls = posture::figure_class(cockpit.kind);
+        posture::FigureClass cls = posture::figure_class(cockpit.kind);
+        if (cls == posture::FigureClass::None && spec_.is_motorcycle) cls = posture::FigureClass::Whole;
         if (cls == posture::FigureClass::None) return;
         for (int seat = 0; seat < (cockpit.co_driver ? 2 : 1); ++seat) cockpits_.push_back(posture::read_posture_cockpit(file, seat == 1));
         // A mod car's own body with its driver on the other side ([model] driver, [car] driver_side): the seats moved across.
@@ -1671,6 +1780,9 @@ void CarVisual::build_driver(ByteSpan file, const Options& opt, const std::strin
 
 bool CarVisual::driver_shows(const CarState& s, const render::Vec3& eye, const LodView* view) const {
     const render::Vec3 at = v3(s.position) - eye;
+    // Hide the player's own motorcycle rider when an onboard/roof/hood camera sits inside/on the bike
+    // so the helmet chin and shoulders never clip across the windscreen cockpit view (rival bikes stay visible).
+    if (spec_.is_motorcycle && view && view->focus && render::length(at) < 1.45f) return false;
     const float depth = std::max(view && view->k > 0 ? render::dot(at, view->forward) : render::length(at), 0.0001f);
     const float k = view && view->k > 0 ? view->k : 721.2f; // (the chase view's)
     return k / depth / 420.0f >= 0.025f;
@@ -2195,6 +2307,18 @@ CarVisual::BodyItems CarVisual::add_items(std::vector<render::DrawItem>& items, 
                     items.push_back(it);
                 }
         }
+        if (spec_.is_motorcycle && spec_.bike.valid) {
+            auto emit_bike_part = [&](const std::unique_ptr<render::GpuModel>& part, int part_lods, const Mat4& local) {
+                if (!part || !part->valid()) return;
+                render::DrawItem it{part.get(), body * local, std::min(lod, std::max(0, part_lods - 1))};
+                it.far_whole = true;
+                it.model_order = it.depth_prepass = true;
+                items.push_back(it);
+            };
+            emit_bike_part(bike_fork_upper_, bike_fork_upper_lods_, bike_steer_matrix(spec_.bike, s.wheels[0].steer));
+            emit_bike_part(bike_fork_lower_, bike_fork_lower_lods_, bike_fork_lower_matrix(spec_.bike, s.wheels[0].steer, s.wheels[0].travel));
+            emit_bike_part(bike_swingarm_, bike_swingarm_lods_, bike_swingarm_matrix(spec_.bike, s.wheels[2].travel));
+        }
     }
     const size_t body_end = items.size();
     if (!link_parts_.empty()) {
@@ -2203,6 +2327,7 @@ CarVisual::BodyItems CarVisual::add_items(std::vector<render::DrawItem>& items, 
             if (link_parts_[k]) items.push_back({link_parts_[k].get(), body * frames[k], part_lod});
     }
     for (int w = 0; w < 4; ++w) {
+        if (spec_.is_motorcycle && (w & 1)) continue; // Motorcycles draw 2 centerline wheels (0=front, 2=rear)
         // The brake parts in the wheel's frame; the tire and the wheel turned and scaled in it, with
         // their turning pictures when the wheel turns fast enough.
         if (lod >= kWheelLevels && far_wheel_face_) break; // the far level draws its wheels itself
@@ -2427,8 +2552,17 @@ bool CarVisual::road_mirror(const CarState& s, Mat4& out) const {
     wheel_ground(s, spec_.tire_radius, road_, c);
     for (int w = 0; w < 4; ++w) p = p + c[w] * 0.25f;
     const render::Vec3 ahead = (c[0] + c[1]) - (c[2] + c[3]), side = (c[1] + c[3]) - (c[0] + c[2]);
-    if (!(render::length(ahead) > 0.5f) || !(render::length(side) > 0.5f)) return false;
-    const render::Vec3 n = render::normalize(render::cross(side, ahead));
+    if (!(render::length(ahead) > 0.5f)) return false;
+    render::Vec3 n;
+    if (spec_.is_motorcycle || render::length(side) < 0.05f) {
+        // Two centerline wheels: build ground plane from front-to-rear contact line and world up.
+        const render::Vec3 a_dir = render::normalize(ahead);
+        const render::Vec3 right = render::cross(a_dir, {0, 1, 0});
+        n = render::length(right) > 0.05f ? render::normalize(render::cross(right, a_dir)) : render::Vec3{0, 1, 0};
+    } else {
+        if (!(render::length(side) > 0.5f)) return false;
+        n = render::normalize(render::cross(side, ahead));
+    }
     if (!(n.y > 0.3f)) return false;
     const float pn = render::dot(p, n), N[3] = {n.x, n.y, n.z};
     out = Mat4{};
@@ -2467,13 +2601,29 @@ bool CarVisual::ground_matrix(const CarState& s, Mat4& out, float lift) const {
     render::Vec3 c[4];
     wheel_ground(s, spec_.tire_radius, road_, c);
     for (int w = 0; w < 4; ++w) contact = contact + c[w] * 0.25f;
-    const render::Vec3 ahead = render::normalize((c[0] + c[1]) - (c[2] + c[3]));
-    render::Vec3 side = render::normalize((c[1] + c[3]) - (c[0] + c[2]));
-    const render::Vec3 normal = render::normalize(render::cross(side, ahead));
-    if (!(render::length(ahead) > 0.5f) || !(render::length(side) > 0.5f) || !(normal.y > 0.2f)) return false;
-    side = render::cross(ahead, normal);
+    const render::Vec3 raw_ahead = (c[0] + c[1]) - (c[2] + c[3]);
+    const render::Vec3 raw_side = (c[1] + c[3]) - (c[0] + c[2]);
+    if (!(render::length(raw_ahead) > 0.5f)) return false;
+    const render::Vec3 ahead = render::normalize(raw_ahead);
+    render::Vec3 side, normal;
+    if (spec_.is_motorcycle || render::length(raw_side) < 0.05f) {
+        const render::Vec3 r = render::cross(ahead, {0, 1, 0});
+        if (!(render::length(r) > 0.05f)) return false;
+        side = render::normalize(r);
+        normal = render::normalize(render::cross(side, ahead));
+    } else {
+        if (!(render::length(raw_side) > 0.5f)) return false;
+        side = render::normalize(raw_side);
+        normal = render::normalize(render::cross(side, ahead));
+        if (!(normal.y > 0.2f)) return false;
+        side = render::cross(ahead, normal);
+    }
+    if (!(normal.y > 0.2f)) return false;
     const render::Vec3 back = ahead * -1.0f;
-    out = basis(side, normal, back, contact + normal * lift);
+    const render::Vec3 origin = (spec_.is_motorcycle && spec_.bike.valid)
+        ? (contact + normal * lift - back * spec_.bike.body_mid_z)
+        : (contact + normal * lift);
+    out = basis(side, normal, back, origin);
     return true;
 }
 

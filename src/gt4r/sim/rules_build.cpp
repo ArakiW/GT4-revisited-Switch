@@ -157,6 +157,7 @@ void drive_blocks(const Spec& s, const Program& program, const gt3r::sim::exact:
     u8 kind = s.b(0x158);
     if (kind == 5) kind = 2;
     else if (kind == 6) kind = 0;
+    else if (program.tourist_trophy() && kind == 7) kind = 1;
     u8 gears = s.b(0x155);
     if (gears >= 10) gears = 9;
     if (kind == 3 && gears != 1) gears = 1;

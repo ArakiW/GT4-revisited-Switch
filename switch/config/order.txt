@@ -1,0 +1,48 @@
+# GT4 Revisited Switch hot-path linker section ordering (Cortex-A57 48 KiB L1I / L1+L2 iTLB)
+# Placed immediately after KEEP(*(.crt0)) in .text so the 60 Hz frame loop, 3D scene encoder,
+# OpenGL ES replay + UBO streaming ring, physics simulation, and Switch Mesa/Nouveau draw
+# submission paths reside contiguously at the front of .text (works on both NSP/NSO and NRO).
+
+# 1. Core 60 Hz frame loop & Switch Maxwell hardware wrappers
+_ZN4gt4r3App7iterateEv
+__wrap_nvioctlChannel_KickoffPb
+__wrap_nouveau_pushbuf_new
+__wrap_nvGpuChannelCreate
+__wrap_nvGpuChannelClose
+@section: *(.text._ZN4gt4r10switch_gpu*)
+@section: *(.text._ZN4gt4r4perf19DualControlProfiler*)
+
+# 2. 3D scene culling, batch preparation, encoding & presentation (View3D + GammaPass)
+@section: *(.text._ZN4gt3r6render6View3D4drawE*)
+@section: *(.text._ZN4gt3r6render6View3D15collect_visibleE*)
+@section: *(.text._ZN4gt3r6render6View3D14prepare_encodeE*)
+@section: *(.text._ZN4gt3r6render6View3D6encodeE*)
+@section: *(.text._ZN4gt3r6render6View3D7presentE*)
+@section: *(.text._ZN4gt3r6render6View3D10flush_lastE*)
+@section: *(.text._ZN4gt3r6render9GammaPass3endEf*)
+
+# 3. OpenGL ES 3.0 command replay, UBO ring & skip_last_copy direct present
+@section: *(.text.gt3r_gl_*)
+@section: *(.text._ZN4gt3r6render4gles19draw_present_shaderE*)
+@section: *(.text.*upload_ubo_slice*)
+@section: *(.text.*arena_place*)
+@section: *(.text.*push_uniform*)
+@section: *(.text.*run_pass*)
+@section: *(.text.*replay*)
+
+# 4. Per-frame race world update/draw & fixed-step physics simulation
+@section: *(.text._ZN4gt4r9RaceWorld9draw_viewE*)
+@section: *(.text._ZN4gt4r9RaceWorld6updateE*)
+@section: *(.text._ZN4gt4r9RaceWorld4drawE*)
+@section: *(.text._ZN4gt4r3sim7Session4stepE*)
+
+# 5. Switch Mesa (nvc0) & libdrm_nouveau hot draw / pushbuffer submission
+@section: *(.text.nvc0_draw_vbo*)
+@section: *(.text.nvc0_state_validate*)
+@section: *(.text.nvc0_validate_*)
+@section: *(.text.nouveau_pushbuf_data*)
+@section: *(.text.nouveau_pushbuf_space*)
+@section: *(.text.nouveau_pushbuf_refn*)
+@section: *(.text.nouveau_pushbuf_validate*)
+@section: *(.text.nouveau_pushbuf_kick*)
+@section: *(.text.nouveau_pushbuf_bufctx*)

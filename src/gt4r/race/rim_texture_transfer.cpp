@@ -97,6 +97,7 @@ private:
 
 // The picture's color at texture coordinates (u, v), bilinear, wrapping or clamped as the texture is sampled.
 u32 sample(const scene::Texture& t, float u, float v) {
+    if (!t.width || !t.height || t.rgba.size() < size_t(t.width) * t.height) return 0;
     const auto at = [&](int x, int y) {
         x = t.clamp_u ? std::clamp(x, 0, int(t.width) - 1) : ((x % int(t.width)) + int(t.width)) % int(t.width);
         y = t.clamp_v ? std::clamp(y, 0, int(t.height) - 1) : ((y % int(t.height)) + int(t.height)) % int(t.height);

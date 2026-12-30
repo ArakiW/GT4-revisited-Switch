@@ -27,6 +27,7 @@
 #include "app/frame_rate_choices.h"
 #include "base/build_info.h"
 #include "base/file.h"
+#include "base/engine_handoff.h"
 #include "base/log.h"
 #include "base/log_file.h"
 #include "gt3r_version.h"
@@ -1127,6 +1128,7 @@ private:
             discs_known_ = true;
             discs_.clear();
             auto add_disc = [&](const std::string& p, bool from_folder) {
+                if (gt3r::is_unmounted_optional_dlc_path(p)) return;
                 for (const Known& e : discs_)
                     if (gt3r::platform::same_disc_path(e.path, p)) return;
                 const bool exists = p.find("://") != std::string::npos || gt3r::disc_image_exists(p);
@@ -1198,7 +1200,9 @@ private:
                              "内蔵・利用可能なディスク（NSP内蔵 + SDフォルダ内の .iso / .chd）"));
         for (const Known& k : discs_) {
             const bool open = !current.empty() && gt3r::platform::same_disc_path(k.path, current);
-            const bool builtin = k.path.rfind("romfs:/", 0) == 0;
+            const bool from_dlc3 = k.path.rfind("dlc3:/", 0) == 0;
+            const bool from_dlc4 = k.path.rfind("dlc4:/", 0) == 0;
+            const bool builtin = k.path.rfind("romfs:/", 0) == 0 || from_dlc3 || from_dlc4;
             std::string label = gt3r::platform::disc_file_name(k.path);
             std::string what;
             if (label == "01_GT4_CN.gt4d") {
@@ -1210,6 +1214,12 @@ private:
             } else if (label == "03_GT4_Prologue_CN.gt4d") {
                 label = tr("GT4 Prologue (CN Voice Tutorial)", "跑车浪漫旅 4 序章（中文配音教程）", "跑車浪漫旅 4 序章（中文配音教程）", "GT4 プロローグ（中国語音声）");
                 what = tr("Built-in NSP  SCAJ-20066", "内置 · 中文语音驾驶学院", "內建 · 中文語音駕駛學院", "内蔵 · 中国語ナレーション");
+            } else if (from_dlc3) {
+                label = tr("Tourist Trophy (Optional DLC3)", "摩托浪漫旅（繁中版 · 可选 DLC3）", "摩托浪漫旅（繁中版 · 可選 DLC3）", "ツーリスト・トロフィー（DLC3）");
+                what = tr("Optional DLC3 · uninstallable anytime", "可选扩展 DLC3 · 随时可独立卸载", "可選擴充 DLC3 · 隨時可獨立移除", "任意拡張 DLC3 · いつでも削除可能");
+            } else if (from_dlc4) {
+                label = tr("Gran Turismo 3: A-Spec (Optional DLC4)", "GT赛车3 A-Spec（可选 DLC4）", "GT賽車3 A-Spec（可選 DLC4）", "グランツーリスモ3 A-Spec（DLC4）");
+                what = tr("Optional DLC4 · uninstallable anytime", "可选扩展 DLC4 · 随时可独立卸载", "可選擴充 DLC4 · 隨時可獨立移除", "任意拡張 DLC4 · いつでも削除可能");
             } else if (k.record) {
                 what = k.record->description + (k.record->modified ? tr(", modified", "（已修改）", "（已修改）", "（改変）") : "");
             } else if (auto desc = Disc::peek_packed_description(k.path)) {

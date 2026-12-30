@@ -22,6 +22,12 @@ namespace gt4r::race {
 // y = R - q + its travel in the model's frame.
 gt3r::render::Mat4 body_matrix(const CarState& s, const CarSpec& spec);
 
+// Tourist Trophy motorcycle kinematic sub-assembly frames in body space:
+// steering head/upper fork (CB_SW 20), lower fork slider/front axle (CB_SW 21), rear swingarm (CB_SW 22).
+gt3r::render::Mat4 bike_steer_matrix(const CarSpec::BikeRig& r, float steer);
+gt3r::render::Mat4 bike_fork_lower_matrix(const CarSpec::BikeRig& r, float steer, float front_travel);
+gt3r::render::Mat4 bike_swingarm_matrix(const CarSpec::BikeRig& r, float rear_travel);
+
 // Where wheel `w`'s hub is drawn: its center, lowered along the body's up axis where it would put
 // the top of its tire above the axle's tire top (CarSpec::tire_top, in that frame); the game's
 // model caps each hub it is given so (docs/formats/model.md "Wheels as the game places them").

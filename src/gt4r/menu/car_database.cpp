@@ -194,17 +194,21 @@ void CarDatabase::read_cars() {
             if (ch == '`') ch = '\''; // (the database's apostrophe)
         const ByteSpan row = d.car_row(e.label);
         if (row.size() >= 0x13) {
+            const size_t sh = row.size() >= 0x1B ? 2u : 0u;
             c.price = r32(row, 0x08);
             c.year = s16(r16(row, 0x0C));
-            c.category = row[0x11] % 100;
-            c.for_sale = !(row[0x12] & 1);
-            tuner[cars_.size()] = row[0x10];
-            if (const auto it = d.names.tuners.find(row[0x10]); it != d.names.tuners.end()) {
-                // The dealers' name of the tuner (TunerName, as the save editor reads it).
-                c.maker = text("NationRoot", "TunerName", it->second);
-                if (c.maker == it->second || !drawable(c.maker)) c.maker.clear();
+            c.category = row.size() > 0x11 + sh ? row[0x11 + sh] % 100 : 0;
+            c.for_sale = row.size() > 0x12 + sh ? !(row[0x12 + sh] & 1) : true;
+            if (row.size() > 0x10 + sh) {
+                tuner[cars_.size()] = row[0x10 + sh];
+                if (const auto it = d.names.tuners.find(row[0x10 + sh]); it != d.names.tuners.end()) {
+                    // The dealers' name of the tuner (TunerName, as the save editor reads it).
+                    c.maker = text("NationRoot", "TunerName", it->second);
+                    if (c.maker == it->second || !drawable(c.maker)) c.maker.clear();
+                }
             }
-            if (const auto it = d.names.countries.find(row[0x0E]); it != d.names.countries.end()) c.country = country_name(it->second);
+            if (row.size() > 0x0E + sh)
+                if (const auto it = d.names.countries.find(row[0x0E + sh]); it != d.names.countries.end()) c.country = country_name(it->second);
         }
         const Database::Spec& sp = d.spec(e.label);
         if (sp.engine && !sp.power_rpm.empty() && sp.power_rpm[0] != '-') c.power = gt3r::ee::to_int(sim::F(float(sp.ps)) * sim::F(power_factor_));
@@ -277,10 +281,11 @@ std::vector<CarDatabase::Row> CarDatabase::specs(const std::string& label) {
         out.push_back({"Torque", hundredths(v) + torque_unit_ + "/" + sp.torque_rpm + "rpm"});
     }
     out.push_back({"Dimensions & Weight", "", true});
-    // getCatLength / getCatWidth / getCatHeight: CHASSIS +0x08, RACINGMODIFY +0x08, CHASSIS +0x0A ("-" for none).
+    // getCatLength / getCatWidth / getCatHeight: CHASSIS +0x08 (+0x58 on TT), RACINGMODIFY +0x08, CHASSIS +0x0A (+0x5A on TT).
     const ByteSpan chassis = part_row(db::PartTable::Chassis), body = part_row(db::PartTable::RacingModify);
+    const size_t ch_base = (chassis.size() >= 0x75 && r16(chassis, 0x00) == 0 && r16(chassis, 0x50) >= 800 && r16(chassis, 0x50) <= 3000) ? 0x50u : 0u;
     auto size = [](int v) { return v ? std::to_string(v) : std::string("-"); };
-    out.push_back({"Dimensions", size(r16(chassis, 0x08)) + "x" + size(r16(body, 0x08)) + "x" + size(r16(chassis, 0x0A))});
+    out.push_back({"Dimensions", size(r16(chassis, ch_base + 0x08)) + "x" + size(r16(body, 0x08)) + "x" + size(r16(chassis, ch_base + 0x0A))});
     out.push_back({"Weight", sp.weight ? std::to_string(sp.weight) + "kg" : std::string("----")});
     out.push_back({"Chassis", "", true});
     out.push_back({"Drivetrain", c->drivetrain});

@@ -145,6 +145,7 @@ std::shared_ptr<LiveWidget> LiveWidget::build(const Widget& layout, const std::s
     if (layout.number("active") != 0) w->state |= kActive;
     if (layout.number("insensitive") != 0) w->state |= kInsensitive;
     if (parent && !w->name.empty()) parent->define(w->name, Value::of(Kind::Module, w));
+    build_widget_actors(*w);
     for (const Widget& c : layout.children()) w->children.push_back(build(c, w, runtime));
     // The online public test's projects keep the panels their pages share in one more widget, `project_component` (an
     // MComponent named "MComponent"): the scripts reach them as <Project>::MComponent::<panel>.
@@ -193,6 +194,10 @@ void LiveWidget::clear() {
         if (cell) cell->clear();
     if (actor) actor->clear();
     actor.reset();
+    auto al = std::move(actor_list);
+    actor_list.clear();
+    for (auto& a : al)
+        if (a) a->clear();
     Module::clear();
     for (auto& c : held) c->clear();
     for (auto& row : rows) {
@@ -208,9 +213,10 @@ std::shared_ptr<LiveWidget> LiveWidget::copy() const {
     w->item_w = item_w, w->item_h = item_h;
     w->is_class = is_class, w->base = base, w->attributes = attributes;
     w->prototype = prototype;
-    // The script's functions and values; the children are copied below.
+    // The script's functions and values; the children and layout actors are copied below.
     for (const auto& [n, cell] : members)
         if (!cell->value.as<LiveWidget>()) w->members[n] = std::make_shared<script::Variable>(cell->value);
+    build_widget_actors(*w);
     for (const auto& c : children) w->append(c->copy());
     return w;
 }
@@ -541,14 +547,22 @@ std::shared_ptr<script::Reference> common_member(const W& w, const std::string& 
         std::weak_ptr<LiveWidget> weak = w;
         a->read = [weak] {
             const W s = weak.lock();
-            return s && s->actor ? object_value(s->actor) : Value{};
+            if (!s) return Value{};
+            if (s->actor) return object_value(s->actor);
+            if (!s->actor_list.empty()) return object_value(s->actor_list[0]);
+            return Value{};
         };
         a->write = [weak](const Value& v) {
             if (const W s = weak.lock()) attach_actor(*s, v);
         };
         return a;
     }
-    if (n == "getActor") return fn([w](Vm&, const Value&, Args) { return w->actor ? object_value(w->actor) : Value{}; });
+    if (n == "getActor")
+        return fn([w](Vm&, const Value&, Args) {
+            if (w->actor) return object_value(w->actor);
+            if (!w->actor_list.empty()) return object_value(w->actor_list[0]);
+            return Value{};
+        });
     if (n == "setActor")
         return fn([w](Vm&, const Value&, Args a) {
             attach_actor(*w, a.empty() ? Value{} : a[0]);

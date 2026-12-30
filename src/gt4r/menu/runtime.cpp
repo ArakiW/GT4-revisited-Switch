@@ -97,6 +97,9 @@ Runtime::Runtime(FileReader read, Config config) : read_(std::move(read)), confi
         while (!path.empty() && path[0] == '/') path.erase(0, 1);
         path += ".adc";
         if (std::optional<Bytes> file = read_(path)) return file;
+        // Tourist Trophy stores ttmode.adc and its car/rider lists under projects/gtmode/.
+        if (path.rfind("projects/ttmode/", 0) == 0)
+            if (std::optional<Bytes> file = read_("projects/gtmode/" + path.substr(16))) return file;
         // A project's script names files of the disc's top beside its own (gtmode's
         // "usedcar/US_used0000" is usedcar/US_used0000.adc). ❓ The program's search is not read.
         if (path.rfind("projects/", 0) == 0) {
@@ -547,7 +550,8 @@ std::shared_ptr<LiveWidget> Runtime::borrowed_page(const std::string& project, c
     Borrowed& b = borrowed_[project];
     if (!b.tried) {
         b.tried = true;
-        if (read_("projects/" + project + "/" + project + ".mproject")) try {
+        if (read_("projects/" + project + "/" + project + ".mproject") ||
+            (project == "ttmode" && read_("projects/gtmode/ttmode.mproject"))) try {
             b.files = load_project_files(project, config_.language);
             b.root = LiveWidget::build(b.files->layout(), nullptr, this);
         } catch (const std::exception&) {

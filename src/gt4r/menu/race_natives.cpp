@@ -27,6 +27,14 @@ std::string next_license_test(const std::string& code) {
     for (char c : digits)
         if (c < '0' || c > '9') return {};
     const int n = std::atoi(digits.c_str());
+    static const char* const kTTClasses[] = {"t1", "t2", "t3", "t4"};
+    for (int i = 0; i < 4; ++i)
+        if (cls == kTTClasses[i]) {
+            if (n < 1 || n >= 10) return {};
+            char b[32];
+            std::snprintf(b, sizeof b, "%sl%s%04d", prefix.c_str(), cls.c_str(), n + 1);
+            return b;
+        }
     static const char* const kClasses[] = {"0b", "0a", "ib", "ia", "0s"};
     int k = -1;
     for (int i = 0; i < 5; ++i)
@@ -152,9 +160,11 @@ QuickWork::QuickWork() {
                              // not the ranks, 0x194A30)
                              "isRankQualify"})
         ints[zero] = 0;
-    for (const char* minus : {"QuickTuneFrontTireType", "QuickTuneRearTireType", "playerGridNumber", "SeriesRank", "PsValue", "TorqueValue",
-                              "driveTrainType", "carCategory"})
+    for (const char* minus : {"QuickTuneFrontTireType", "QuickTuneRearTireType", "playerGridNumber", "SeriesRank", "PsValue", "TorqueValue"})
         ints[minus] = -1;
+    // Out-of-range sentinels (0xFF) so quick-tt's catalog_spec.ad prints "--"/"" instead of indexing [-1].
+    ints["driveTrainType"] = 0xFF;
+    ints["carCategory"] = 0xFF;
     for (const char* none : {"goldTime", "silverTime", "bronzeTime"}) ints[none] = kNoTime;
     ints["BestTime"] = 0; // (+0x498: "0'00.000" on a license test's page before a run, as the original's)
 }
@@ -178,6 +188,7 @@ QuickWork& quick_work(GameState& game) {
 std::string quick_project(const std::string& sequence) {
     static const std::map<std::string, std::string> by_sequence = {
         {"single_race", "quick-arcade"},       {"time_trial", "quick-tt"},       {"solo_event", "quick-event"}, {"championship", "quick-championship"},
+        {"challenge", "quick-challenge"},      {"photo_shoot", "quick-photo"},
         {"machinetest", "quick-mt"},           {"freerun", "quick-freerun"},     {"practice", "quick-practice"}, {"license", "quick-license"},
         {"mission", "quick-mission"},          {"photo_drive", "quick-freerun"},
         {"license_race", "quick"}, // (Prologue's license tests: its project "quick", LicenseRoot)

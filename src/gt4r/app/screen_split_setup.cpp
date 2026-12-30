@@ -110,7 +110,7 @@ public:
         const gt3r::UiRect start_button{safe.right() - 122.0f, safe.y, 118.0f, ui.header_height()};
         const bool pad = ui.menu_device() == gt3r::MenuDevice::Controller;
         gt3r::menu_header(ui, tr("2P Split-screen", "双人同屏对战", "雙人同屏對戰", "2P画面分割対戦"),
-                          tr("All discs & Mods · 60 FPS", "全三盘与 Mod 通用 · 60 帧优化", "全三盤與 Mod 通用 · 60 幀最佳化", "全ディスク・Mod対応 · 60FPS最適化"),
+                          tr("All discs & Mods · 60 FPS", "全盘与 Mod 通用 · 60 帧优化", "全盤與 Mod 通用 · 60 幀最佳化", "全ディスク・Mod対応 · 60FPS最適化"),
                           pad ? nullptr : &back, tr("Back", "返回", "返回", "戻る"), start_button.x);
         app.set_back_button(back);
 

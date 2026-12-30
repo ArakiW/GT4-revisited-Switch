@@ -18,11 +18,12 @@
 
 ---
 
-## v0.4.1-switch-r5 核心特性一览
+## v0.4.1-switch-r6 核心特性一览
 
 | 功能特性 | 状态与说明 |
 |---|---|
-| **★ 热修：修复 Switch 双人手柄配对强制进入 1P 模式 & 单边横握 Joy-Con 摇杆轴/SL·SR 修复 (`v0.4.1-switch-r5`，最新)** | ✅ 修复 `switch_open_2p_controller_applet()` 中误设 `enable_single_mode = 1`（libnx/Horizon OS 下会覆盖 `player_count_min/max = 2` 并强行锁死 1P 配对）的问题，改为 `enable_single_mode = 0` + 横握模式声明，确保系统 2P 配对弹窗正确显示 **1P + 2P** 双槽位并支持单边 Joy-Con `SL+SR` 配对；同步修复单边横握 Joy-Con 模拟摇杆旋转轴（左柄 `-y` / 右柄 `+y`）与物理按键/SL·SR 直读，并在主菜单「按键控制」顶部新增 **1P / 2P 玩家切换**、系统配对快捷入口与真实 Switch 手柄连接状态显示。 |
+| **★ 重大升级：可选《摩托浪漫旅》DLC3（含联机）+《GT3 A-Spec》DLC4 统一宿主 + Tegra X1 GPU/CPU/L1I 深度优化 + `SDL_switchaudio` 死锁根治 (`v0.4.1-switch-r6`，最新)** | ✅ 在保留全套 GT4 本体与联机/双人分屏功能的基础上，合入四大底层与扩展升级（实机 13+ 分钟 / 45,720 帧实测稳锁 **100% 720p 60.0 FPS**，单帧 CPU 耗时仅 **`2.19–3.05 ms`**）：<br>• **可选《摩托浪漫旅》DLC3（`0100673400049003`，含联机对战）&《GT3 A-Spec》DLC4（`0100673400049004`，统一引擎宿主直启）**：全新 `Pack-Gt4SwitchExtraDiscDlc.ps1` 支持将额外光盘打包为独立 `< 4 GiB` AddOnContent DLC；不装不影响 GT4 本体游玩，已装亦可随时单独卸载。<br>• **Tegra X1 Mesa/Nouveau & GLES 3.2 底层优化**：接入 `narrow_waits=2`（`0x369` 保 ICache）、`light_cache`（`armDCacheClean`）、4× GPFIFO（`2048→8192`）、`KickoffPb` 重试、`nvGpuChannelGetErrorInfo` 故障诊断、`short_copies` 256 KiB UBO 环（减少 `96.5%+` UBO 孤立重建）、`skip_last_copy` GammaPass 直写 FB0、`swap_copies` 与 `GT4R_DUAL_CONTROL=1` / `GT4R_SCISSOR_1X1=1` 剖析器。<br>• **GCC 16.1 红线开关 + `order.ld` 380 KiB 热路径聚簇 + Horizon OS 核隔离**：全量（含 `libSDL3.a`）启用 `-mearly-ra=none -mno-outline-atomics -fno-math-errno`；定制链接脚本将 60 Hz 热函数跨度从 `30.2 MiB` 压缩至 `.crt0` 后连续 **`380 KiB`**；后台工作线程固定优先级 `0x30` + Cores 1 & 2（为 Core 0 主循环清道且绝不碰 Core 3）。<br>• **根治上游 `SDL_switchaudio.c` 隐蔽死锁**：将 `audrenWaitFrame()` 从持锁的 `SWITCHAUDIO_PlayDevice` 迁至无锁 `SWITCHAUDIO_WaitDevice` 并改判 `Free/Done` 即刻退出，彻底根除加载/休眠卡顿 `>21 ms` 时音频线程持锁死循环导致主线程在 `SDL_ResumeAudioDevice` 永久卡死的隐患。 |
+| **★ 热修：修复 Switch 双人手柄配对强制进入 1P 模式 & 单边横握 Joy-Con 摇杆轴/SL·SR 修复 (`v0.4.1-switch-r5`)** | ✅ 修复 `switch_open_2p_controller_applet()` 中误设 `enable_single_mode = 1`（libnx/Horizon OS 下会覆盖 `player_count_min/max = 2` 并强行锁死 1P 配对）的问题，改为 `enable_single_mode = 0` + 横握模式声明，确保系统 2P 配对弹窗正确显示 **1P + 2P** 双槽位并支持单边 Joy-Con `SL+SR` 配对；同步修复单边横握 Joy-Con 模拟摇杆旋转轴（左柄 `-y` / 右柄 `+y`）与物理按键/SL·SR 直读，并在主菜单「按键控制」顶部新增 **1P / 2P 玩家切换**、系统配对快捷入口与真实 Switch 手柄连接状态显示。 |
 | **★ 全新：全三盘 & Mod 通用「双人同屏对战 (60 FPS 分屏优化 + 单边横握 Joy-Con)」(`v0.4.1-switch-r4`)** | ✅ 首页「快速比赛」下方新增全盘通用入口 **「双人同屏对战 / 2P Split-screen」**，**GT4 国行中文版、Spec II（含 PSP 车型 Mod）、GT4 序章（Prologue）及所有外部 Mod 赛道/车辆** 均可一键双人同屏开跑：<br>• **v0.4.1 双栏双人设置页**：支持自由选赛道（带路线图预览）、圈数、上下/左右分屏切换、**0–4 台 AI 对手同场（最多 6 车）+ 难度调节**、1P/2P 自由选车/换漆/AT·MT，并自动保存 `[split_race]` 配置。<br>• **Switch 专属「60 帧分屏优化」档（仅分屏生效，单人原画质 0 影响）**：自动关闭第 3/4 后视镜 3D 视口、湿地反射 Pass、远处广告牌/太阳光晕/次级投影，1P/2P 共享环境反射立方体贴图（4 帧轮询），收紧远裁剪与 LOD，并将分屏期间动态分辨率下限放宽至 `55%`（掌机起始 `70%` / 上限 `85%`，底座 `85%` / `100%`；单人保持 `75%` 下限）。Switch ARM64（Citron GLES3）实测：筑波 2P CPU `-23%` / GPU `-24%`（`5.16–5.79 ms`），SS5 夜间 2P + 4 AI（6 车）CPU `-22%` / GPU `-28%`（`7.91–8.51 ms`），大峡谷拉力 2P 稳态 `9.30–9.69 ms`，全程稳锁 **60 FPS**！<br>• **GT4 序章原生分屏 HUD & 4 语兜底结算**：为原版无分屏仪表的 Prologue 自动启用轻量原生 1P/2P HUD 与 4 语暂停/赛果页，双人全部冲线（或首位冲线后 15 秒）才弹出结算。<br>• **Switch 双手柄系统配对 + 单边横握 Joy-Con 即插即玩**：同步补全 2P 默认 Switch 驾驶键位，设置页内置一键呼出系统原装 2P 手柄配对弹窗（`hidLaShowControllerSupportForSystem`），拆下一对 Joy-Con 横握即可直接模拟摇杆转向 + 按钮油门/刹车/换挡开跑，双 Pro / 第三方无线手柄同样支持独立双马达 HD 震动。 |
 | **★ 热修：彻底修复原版 GT4（及全版本 ISO）内置存档修改器闪退 (`v0.4.1-switch-r3`)** | ✅ 修复 `v0.4.1-switch-r1` 四语横屏菜单重构在 `screen_save_editor.cpp` 引入的空指针回归（`Row::cross_hint` 默认 `nullptr` 直接构造 `std::string` 触发 `std::logic_error` 导致打开任意存档即刻闪退）；同步加固 `std::localtime` 空指针检查、选择器越界保护与车库数量四语显示。已在 Switch ARM64 (`gt4r.nro`) 与 PC 端实测完整读取、切换 8 个标签、修改金钱、新增车辆与自动备份保存，全程零闪退。 |
 | **★ 热修：彻底修复保养厂（GT Auto 换机油 / 洗车 / 入场）技师出场严重卡死 + 全场景骨骼蒙皮优化 (`v0.4.1-switch-r2`)** | ✅ 裁剪车身阴影模型中携带的 20~40 张未引用车身贴图，并将 `shadowOpacity` / `bottomShadow` 改为运行时 `DrawItem::alpha` 缩放（0 GPU 重建、0 显存纹理数组反复上传），同时为保养厂技师、维修站 6 名技师、驾照考官与车手启用 `BoundSkin::pose_flat()` 原地顶点缓冲更新与 `Mot1` 二分查找（$O(\log N)$）；Switch 实测保养厂 / 换机油帧时从 **85.97 ms 暴降至 5~10 ms（约 9× 提速）**，全程满帧流畅！ |
@@ -53,9 +54,11 @@
 
 | 序号 | 包名（示例） | Title ID | 约占体积 | 类型 | 说明 |
 |---|---|---|---|---|---|
-| 01 | `01_GT4R_v0.4.1_Base.nsp` | `0100673400048000` | ~3.38 GiB | **必装本体** | 主程序（v0.4.1 / gt3r v0.11.1，支持联机）+ 高清图标/封面 + 三盘 `.gt4d` 索引 + 去重数据池前半（`pool.00`、`pool.01`） |
-| 02 | `02_GT4R_v0.2.1_DataPack_DLC1.nsp` | `0100673400049001` | ~3.40 GiB | **必装数据 DLC1** | 去重数据池后半（`pool.02`、`pool.03`），装完即完整解锁全部 3 张光盘（`v0.2.1`/`v0.2.2`/`v0.3.0` 老用户无需重下） |
-| 03 | `03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp` | `0100673400049002` | ~1.60 GiB | **可选高清 DLC2** | 15,763 张赛道高清贴图合一包（`replacements.gt4tpk`），空间紧张可不装，随时补装（`v0.2.1`/`v0.2.2`/`v0.3.0` 老用户无需重下） |
+| 01 | `01_GT4R_v0.4.1_Base.nsp` | `0100673400048000` | ~3.39 GiB | **必装本体** | 主程序（v0.4.1-r6 / gt3r v0.11.1，支持 GT4/TT/GT3 统一启动、在线联机与 Vol30/31 60 FPS 优化）+ 高清图标/封面 + 三盘 `.gt4d` 索引 + 去重数据池前半（`pool.00`、`pool.01`） |
+| 02 | `02_GT4R_v0.2.1_DataPack_DLC1.nsp` | `0100673400049001` | ~3.40 GiB | **必装数据 DLC1** | 去重数据池后半（`pool.02`、`pool.03`），装完即完整解锁全部 3 张光盘（`v0.2.1`/`v0.2.2`/`v0.3.0`/`v0.4.1` 老用户无需重下） |
+| 03 | `03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp` | `0100673400049002` | ~1.60 GiB | **可选高清 DLC2** | 15,763 张赛道高清贴图合一包（`replacements.gt4tpk`），空间紧张可不装，随时补装（老用户无需重下） |
+| 04 | `04_GT4R_TouristTrophy_DLC3.nsp` | `0100673400049003` | ~2.63 GiB | **可选扩展 DLC3** | 《摩托浪漫旅 Tourist Trophy》（含联机支持），不装不影响本体，随时可单独安装或卸载 |
+| 05 | `05_GT4R_GT3_ASpec_DLC4.nsp` | `0100673400049004` | ~3.62 GiB | **可选扩展 DLC4** | 《跑车浪漫旅 3 A-Spec》（统一引擎宿主直启），不装不影响本体，随时可单独安装或卸载 |
 
 - **安装步骤**：无论 **FAT32** 还是 **exFAT**，直接把 2 个必装包（或全部 3 个包）拷入 SD 卡或直接在 Switch 端下载，使用 **DBI / Tinfoil / Awoo / Goldleaf** **不限安装顺序**依次安装即可，Switch 主界面仅显示 **1 个图标**！
 - **存档继承**：所有存档、`config.ini` 与日志均保存在 `sdmc:/switch/gt4r/`，老版本升级覆盖安装直接继承存档，SD 卡中旧的散落 ISO 与散图目录可直接清空！
@@ -99,16 +102,16 @@
 
 ---
 
-## 从源码构建与自行打包 FAT32 原生三包（Base + DLC1 + DLC2）
+## 从源码构建与自行打包 FAT32 原生多包（Base + DLC1~DLC4）
 
 ```bash
 # 1. 克隆仓库并拉取 engine/gt3r 子模块 (v0.11.1)
 git clone --recursive https://github.com/ArakiW/GT4-revisited-Switch.git
 cd GT4-revisited-Switch
 
-# 2. 应用 Switch Wave 16 60 FPS + HD Rumble + GT4D/GT4T + DLC1/DLC2 + Spec II 引擎补丁到 engine/gt3r
+# 2. 应用 Switch Wave 16 60 FPS + HD Rumble + GT4D/GT4T + DLC1~DLC4 + Vol 30/31 引擎补丁到 engine/gt3r
 git -C engine/gt3r apply ../../switch/patches/gt3r-switch-60fps.patch
-#    （如自行编译 sdl3-nx，同步应用 switch/patches/sdl3-nx-hd-rumble.patch 以启用 3D HD 震动、无线热插拔与文本输入防锁死）
+#    （如自行编译 sdl3-nx，同步应用 switch/patches/sdl3-nx-hd-rumble.patch 以启用 3D HD 震动、无线热插拔、音频防死锁与文本输入防锁死）
 
 # 3. 交叉编译 Switch 版 gt4r (ELF + NRO)
 cmake -S . -B build-switch -G Ninja \
@@ -120,7 +123,7 @@ cmake -S . -B build-switch -G Ninja \
 cmake --build build-switch --parallel
 ```
 
-如需用自己合法提取的多张 PS2 光盘打包 **FAT32 原生三包（全部 `< 4 GiB`）**（需本地自备 `prod.keys`）：
+如需用自己合法提取的多张 PS2 光盘打包 **FAT32 原生多包（全部 `< 4 GiB`）**（需本地自备 `prod.keys`）：
 
 ```powershell
 # 1. 编译 PC 版 gt4tool 后，将多张 ISO 解包并按 SHA-256 跨盘去重（自动生成 .gt4d 与 <1.9 GiB 的 pool.00..03）
@@ -148,6 +151,12 @@ powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchDlc.ps1 `
 # 6. （可选）打包 03 高清赛道贴图包 DLC2（TitleId=0100673400049002）
 powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchDlc.ps1 `
   -RomfsDir ./staging/dlc2_romfs -Out 03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp -TitleId 0100673400049002
+
+# 7. （可选）打包 04 摩托浪漫旅 DLC3（0100673400049003）或 05 GT3 A-Spec DLC4（0100673400049004）
+powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchExtraDiscDlc.ps1 `
+  -Game TT -DiscImage ./tourist_trophy.iso -Keyset ./prod.keys
+powershell -ExecutionPolicy Bypass -File switch/tools/Pack-Gt4SwitchExtraDiscDlc.ps1 `
+  -Game GT3 -DiscImage ./gt3_aspec.iso -Keyset ./prod.keys
 ```
 
 > 仅需打包不含游戏数据的纯程序桌面 NSP 时，省略 `-RomfsDir` 参数直接运行 `Pack-Gt4SwitchNsp.ps1` 即可。

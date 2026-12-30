@@ -238,7 +238,8 @@ bool set_car(Database& d, CarRecord& r, const std::string& label, int paint) {
     sim::Equipment eq;
     if (!sim::stock_car(*d.db, d.program, label, eq)) return false;
     const ByteSpan car = d.car_row(label);
-    const bool strange = car.size() > 0x11 && car[0x11] >= 100;
+    const size_t cat_off = car.size() >= 0x1B ? 0x13u : 0x11u;
+    const bool strange = car.size() > cat_off && car[cat_off] >= 100;
     const int paints = int(d.spec(label).paints.size());
     eq.bytes[0x18] = u8(paint >= 0 && paint < std::max(paints, 1) ? paint : 0);
     eq.bytes[0x166] = strange;
@@ -285,7 +286,8 @@ void car_figures(Database& d, const CarRecord& r, s32& power100, s32& torque100,
     const std::optional<sim::ShowroomFigures> f = sr->figures(eq, factor);
     if (!f) return;
     const ByteSpan car = d.db->table("GENERIC_CAR") ? d.db->table("GENERIC_CAR")->row(u32(r64(r.active()))) : ByteSpan{};
-    if (car.size() > 0x12 && (car[0x12] & 8)) return; // the specs are hidden
+    const size_t flg_off = car.size() >= 0x1B ? 0x14u : 0x12u;
+    if (car.size() > flg_off && (car[flg_off] & 8)) return; // the specs are hidden
     const sim::F hundred = sim::F::raw(0x42C80000);
     power100 = gt3r::ee::to_int(f->power * hundred), torque100 = gt3r::ee::to_int(f->torque * hundred), weight = f->weight;
 }
@@ -404,14 +406,16 @@ Value make_car_value(GameNatives& n, std::shared_ptr<CarHandle> c) {
     // getColorNum (0x445828): the paints, less the last one when the car table hides it.
     car->method("getColorNum", [c, spec, db, liveries](Vm&, const Value&, Args) {
         const ByteSpan row = db().car_row(c->label);
-        const int n = int(spec().paints.size()) - (row.size() > 0x12 && (row[0x12] & 2) ? 1 : 0);
+        const size_t flg = row.size() >= 0x1B ? 0x14u : 0x12u;
+        const int n = int(spec().paints.size()) - (row.size() > flg && (row[flg] & 2) ? 1 : 0);
         return number(std::max(n, 1) + int(liveries().size()));
     });
     auto colors = [c, spec, db, liveries](bool all) {
         return [c, spec, db, all, liveries](Vm&, const Value&, Args) {
             const ByteSpan row = db().car_row(c->label);
+            const size_t flg = row.size() >= 0x1B ? 0x14u : 0x12u;
             size_t n = spec().paints.size();
-            if (!all && n > 1 && row.size() > 0x12 && (row[0x12] & 2)) --n;
+            if (!all && n > 1 && row.size() > flg && (row[flg] & 2)) --n;
             std::vector<Value> out;
             std::vector<Database::Paint> shown(spec().paints.begin(), spec().paints.begin() + ptrdiff_t(n));
             if (!all)
@@ -448,7 +452,8 @@ Value make_car_value(GameNatives& n, std::shared_ptr<CarHandle> c) {
         if (!a.empty())
             if (const std::vector<const gt3r::race::CustomPaint*> l = liveries(); !l.empty()) {
                 const ByteSpan row = db().car_row(c->label);
-                const s32 shown = s32(paints.size()) - (row.size() > 0x12 && (row[0x12] & 2) && paints.size() > 1 ? 1 : 0);
+                const size_t flg = row.size() >= 0x1B ? 0x14u : 0x12u;
+                const s32 shown = s32(paints.size()) - (row.size() > flg && (row[flg] & 2) && paints.size() > 1 ? 1 : 0);
                 if (i >= shown && size_t(i - shown) < l.size()) return text(l[size_t(i - shown)]->name.empty() ? std::string("Livery") : l[size_t(i - shown)]->name);
             }
         return text(i >= 0 && size_t(i) < paints.size() ? paints[size_t(i)].name : std::string());
@@ -493,9 +498,20 @@ Value make_car_value(GameNatives& n, std::shared_ptr<CarHandle> c) {
     car->method("getCatDisplacement", [spec](Vm&, const Value&, Args) { return text(spec().displacement); });
     car->method("getCatEngineType", [spec](Vm&, const Value&, Args) { return text(spec().layout); });
     car->method("getCatEngineCam", [spec](Vm&, const Value&, Args) { return text(spec().valves); });
-    // The sizes: CHASSIS +0x00 .. +0x0A and the body's (RACINGMODIFY +0x06, +0x08) width (mm).
+    // The sizes: CHASSIS +0x00 .. +0x0A (TT motorcycle CHASSIS at +0x50) and the body's (RACINGMODIFY +0x06, +0x08) width (mm).
     auto chassis = [rec, db](size_t at, int type) -> int {
         const ByteSpan row = sheet_row(db(), rec(), type);
+        if (type == 6 && row.size() >= 0x75 && r16(row, 0x00) == 0 && r16(row, 0x50) >= 800 && r16(row, 0x50) <= 3000) {
+            const int v = r16(row, 0x50 + at);
+            if (at == 0x04 && v == 0) {
+                float rz = 0.0f, fz = 0.0f;
+                std::memcpy(&rz, row.data() + 0x0C, 4);
+                std::memcpy(&fz, row.data() + 0x14, 4);
+                const float dz = fz - rz;
+                return (dz > 0.8f && dz < 2.5f) ? int(dz * 1000.0f + 0.5f) : 1400;
+            }
+            return v;
+        }
         return r16(row, at);
     };
     auto size_text = [](int v, bool dash) { return text(dash && !v ? std::string("-") : std::to_string(v)); };
@@ -573,14 +589,16 @@ Value make_car_value(GameNatives& n, std::shared_ptr<CarHandle> c) {
         return Value{};
     });
 
-    // The car table's flags.
+    // The car table's flags (TT 27-byte GENERIC_CAR shifts columns >= 0x0E by +2).
     auto flag = [c, db](size_t at, int mask) {
         const ByteSpan row = db().car_row(c->label);
-        return row.size() > at && (row[at] & mask) != 0;
+        const size_t o = (at >= 0x0E && row.size() >= 0x1B) ? at + 2 : at;
+        return row.size() > o && (row[o] & mask) != 0;
     };
     car->method("isStrange", [c, db](Vm&, const Value&, Args) {
         const ByteSpan row = db().car_row(c->label);
-        return number(row.size() > 0x11 && row[0x11] >= 100);
+        const size_t o = row.size() >= 0x1B ? 0x13u : 0x11u;
+        return number(row.size() > o && row[o] >= 100);
     });
     car->method("isOpenCar", [flag](Vm&, const Value&, Args) { return number(flag(0x12, 0x10)); });
     car->method("isChangeWheelDisabled", [flag](Vm&, const Value&, Args) { return number(flag(0x15, 0xFF)); });
@@ -736,7 +754,8 @@ Value make_car_value(GameNatives& n, std::shared_ptr<CarHandle> c) {
     auto tuners = [c, db]() {
         std::vector<int> out;
         const ByteSpan row = db().car_row(c->label);
-        if (row.size() > 0x10) out.push_back(row[0x10]);
+        const size_t to = row.size() >= 0x1B ? 0x12u : 0x10u;
+        if (row.size() > to) out.push_back(row[to]);
         const ByteSpan list = db().db && db().db->table("TUNER_LIST") ? db().db->table("TUNER_LIST")->row(db().code(kCarTable, c->label) == kNoCode ? ~0u : u32(db().code(kCarTable, c->label))) : ByteSpan{};
         for (u8 t : list) {
             if (!t) break;
@@ -1219,8 +1238,9 @@ void install_car_class(GameNatives& n, script::Module& menu) {
         return [np, handle, at, bytes, is_signed](Vm&, const Value& car) {
             const CarHandle* c = handle(car);
             const ByteSpan row = c ? np->db().car_row(c->label) : ByteSpan{};
-            if (row.size() < at + size_t(bytes)) return Value::number(0);
-            s64 v = bytes == 4 ? s64(r32(row, at)) : bytes == 2 ? s64(is_signed ? s16(r16(row, at)) : r16(row, at)) : s64(row[at]);
+            const size_t o = (at >= 0x0E && row.size() >= 0x1B) ? at + 2 : at;
+            if (row.size() < o + size_t(bytes)) return Value::number(0);
+            s64 v = bytes == 4 ? s64(r32(row, o)) : bytes == 2 ? s64(is_signed ? s16(r16(row, o)) : r16(row, o)) : s64(row[o]);
             return Value::number(float(v));
         };
     };

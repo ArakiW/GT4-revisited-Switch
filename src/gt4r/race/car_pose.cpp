@@ -26,14 +26,43 @@ Mat4 basis(const render::Vec3& right, const render::Vec3& up, const render::Vec3
 
 } // namespace
 
+Mat4 bike_steer_matrix(const CarSpec::BikeRig& r, float steer) {
+    const float clamped = std::clamp(steer, r.steer_min, r.steer_max);
+    return render::translate({r.steer_top[0], r.steer_top[1], r.steer_top[2]}) * render::rotate_x(r.rake_rad) * render::rotate_y(-clamped);
+}
+
+Mat4 bike_fork_lower_matrix(const CarSpec::BikeRig& r, float steer, float front_travel) {
+    const float cos_rake = std::max(std::cos(r.rake_rad), 0.5f);
+    const float comp = std::clamp(front_travel / cos_rake, r.fork_travel_min, r.fork_travel_max);
+    return bike_steer_matrix(r, steer) * render::translate({0.0f, -r.fork_length + comp, -r.fork_offset});
+}
+
+Mat4 bike_swingarm_matrix(const CarSpec::BikeRig& r, float rear_travel) {
+    const float len = std::max(r.swing_length, 0.2f);
+    const float delta = std::clamp(-rear_travel / len, r.swing_min, r.swing_max);
+    return render::rotate_x(r.swing_rest_rad + delta);
+}
+
 Mat4 body_matrix(const CarState& s, const CarSpec& spec) {
-    const render::Vec3 right = v3(s.right), up = v3(s.up), forward = v3(s.forward), pos = v3(s.position);
+    const render::Vec3 right = v3(s.right), up = v3(s.up), forward = v3(s.forward), back = forward * -1.0f, pos = v3(s.position);
+    if (spec.is_motorcycle && spec.bike.valid) {
+        // Align the motorcycle's actual front/rear axle midpoint (swingarm pivot is at body origin (0,0,0),
+        // so wheelbase midpoint is at z = body_mid_z != 0) to the physics/showroom center `pos`, and match
+        // vertical hub height so both tires kiss the road cleanly upright and when leaning.
+        const float h_f = render::dot(v3(s.wheels[0].center) - pos, up);
+        const float h_r = render::dot(v3(s.wheels[2].center) - pos, up);
+        const float exp_f = spec.bike.front_axle_rest[1] + s.wheels[0].travel;
+        const float exp_r = spec.bike.rear_axle[1] + s.wheels[2].travel;
+        const float lift = 0.5f * ((h_f - exp_f) + (h_r - exp_r));
+        const render::Vec3 origin = pos + up * lift - back * spec.bike.body_mid_z;
+        return basis(right, up, back, origin);
+    }
     float lift = 0;
     for (int w = 0; w < 4 && !s.body_placed; ++w) {
         const int axle = w / 2;
         lift += render::dot(v3(s.wheels[w].center) - pos, up) - (spec.tire_radius[axle] - spec.ride_height[axle] + s.wheels[w].travel);
     }
-    return basis(right, up, forward * -1.0f, pos + up * (lift * 0.25f));
+    return basis(right, up, back, pos + up * (lift * 0.25f));
 }
 
 render::Vec3 drawn_hub(const CarState& s, const CarSpec& spec, int w) {
@@ -47,18 +76,25 @@ render::Vec3 drawn_hub(const CarState& s, const CarSpec& spec, int w) {
 }
 
 Mat4 wheel_frame(const CarState& s, const CarSpec& spec, int w) {
+    if (spec.is_motorcycle && spec.bike.valid) {
+        const Mat4 body = body_matrix(s, spec);
+        if (w < 2) return body * bike_fork_lower_matrix(spec.bike, s.wheels[0].steer, s.wheels[0].travel);
+        return body * bike_swingarm_matrix(spec.bike, s.wheels[2].travel) * render::translate({0.0f, 0.0f, spec.bike.swing_length});
+    }
     const bool right_side = (w & 1) != 0;
     const WheelState& ws = s.wheels[w];
+    // Motorcycles have a single wheel on centerline (x = 0, no left/right outer-face half-width shift).
+    const float lateral_x = spec.is_motorcycle ? 0.0f : ((right_side ? 0.5f : -0.5f) * spec.tire_width[w / 2]);
     // (A positive steering angle turns the wheel's front to the right: about +y that is a negative turn.)
     return basis(v3(s.right), v3(s.up), v3(s.forward) * -1.0f, drawn_hub(s, spec, w)) * render::rotate_y(-ws.steer) *
-           render::translate({(right_side ? 0.5f : -0.5f) * spec.tire_width[w / 2], 0, 0});
+           render::translate({lateral_x, 0, 0});
 }
 
 Mat4 wheel_matrix(const CarState& s, const CarSpec& spec, int w) {
     const float r = spec.rim_radius[w / 2];
     // (Rolling forward takes the top of the wheel toward the front, -z: a negative turn about +x.)
     Mat4 m = wheel_frame(s, spec, w) * render::rotate_x(-s.wheels[w].spin) * render::scale({r, r, r});
-    if (w & 1) m = m * render::rotate_y(kPi);
+    if (!spec.is_motorcycle && (w & 1)) m = m * render::rotate_y(kPi);
     return m;
 }
 

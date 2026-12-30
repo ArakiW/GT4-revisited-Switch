@@ -1,31 +1,38 @@
 ================================================================
   GT4 Revisited v0.4.1 (Nintendo Switch Port - 60 FPS + Online)
-  FAT32-Native Release: 1 Base + 2 Standard DLC NSPs (All < 4 GiB)
+  FAT32-Native Release: 1 Base + 4 Standard DLC NSPs (All < 4 GiB)
   Maintainer: ArakiW  GitHub: https://github.com/ArakiW/GT4-revisited-Switch
 ================================================================
 
 [Package List (Every .nsp is standalone & strictly < 4 GiB for FAT32!)]
-  1. 01_GT4R_v0.4.1_Base.nsp             (~3.38 GiB) [Required - Base Game v0.4.1]
-     Executable (v0.4.1 / gt3r v0.11.1, Online enabled) + icon + 3 disc manifests + pool first half
-  2. 02_GT4R_v0.2.1_DataPack_DLC1.nsp    (~3.40 GiB) [Required - DataPack DLC]
-     Second half of deduplicated pool (unchanged from v0.2.1/v0.2.2/v0.3.0 — no redownload needed)
-  3. 03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp   (~1.60 GiB) [Optional - HD Tracks DLC]
-     15,763 Switch 60FPS HD track retextures (unchanged from v0.2.1/v0.2.2/v0.3.0)
+  1. 01_GT4R_v0.4.1_Base.nsp             (~3.39 GiB) [Required - Base Game v0.4.1-r6]
+     Executable (v0.4.1-r6 / gt3r v0.11.1, Unified GT4/TT/GT3 host, Online, Vol30/31 60 FPS opts) + icon + 3 GT4 disc manifests + pool first half
+  2. 02_GT4R_v0.2.1_DataPack_DLC1.nsp    (~3.40 GiB) [Required - GT4 DataPack DLC1]
+     Second half of deduplicated pool (unchanged from v0.2.1/v0.2.2/v0.3.0/v0.4.1 — no redownload needed)
+  3. 03_GT4R_v0.2.1_HD_Tracks_DLC2.nsp   (~1.60 GiB) [Optional - HD Tracks DLC2]
+     15,763 Switch 60FPS HD track retextures (unchanged from v0.2.1/v0.2.2/v0.3.0/v0.4.1)
+  4. 04_GT4R_TouristTrophy_DLC3.nsp      (~2.63 GiB) [Optional - Tourist Trophy DLC3]
+     Tourist Trophy (Asia TC, with Online multiplayer support); optional & independently uninstallable!
+  5. 05_GT4R_GT3_ASpec_DLC4.nsp          (~3.62 GiB) [Optional - GT3 A-Spec DLC4]
+     Gran Turismo 3 A-Spec (seamless Unified Host launch from the same HOME icon); optional & independently uninstallable!
 
 [Installation (Zero PC / Zero Splitting / Zero Archive-Bit Needed!)]
   1. Download directly on Switch, copy via phone, or copy onto a FAT32 SD
      card — every file is under 4 GiB and requires zero splitting or scripts.
-  2. Install all 3 .nsp files in ANY order via DBI / Tinfoil / Awoo / TinWoo /
-     Goldleaf (03 DLC2 is optional; 01 + 02 alone gives you all 3 full discs).
+  2. Install 01 + 02 (required) and any optional DLCs (03 HD Tracks / 04 Tourist
+     Trophy / 05 GT3 A-Spec) in ANY order via DBI / Tinfoil / Awoo / TinWoo / Goldleaf.
+     Any optional DLC can be installed or uninstalled independently without affecting the Base game.
   3. Only ONE "GT4 Revisited" icon appears on the Switch HOME Menu.
      * Launching 01 Base without 02 DLC1 displays a clear on-screen reminder.
      * Saves, config.ini, and logs live in sdmc:/switch/gt4r/ and survive updates.
 
 ----------------------------------------------------------------
-[3 Built-in Discs (Instant In-Game Hot-Switch)]
-  1. GT4 (China, Simplified Chinese - SCCS-60002)
-  2. GT4 Spec II (SC/TC + PSP Cars MOD - SCUS-97436; US=TC / FR=SC)
-  3. GT4 Prologue (CN Voice Driving Academy - SCAJ-20066)
+[Built-in & Optional Discs (Instant In-Game Hot-Switch)]
+  1. GT4 (China, Simplified Chinese - SCCS-60002) [01+02 Built-in]
+  2. GT4 Spec II (SC/TC + PSP Cars MOD - SCUS-97436; US=TC / FR=SC) [01+02 Built-in]
+  3. GT4 Prologue (CN Voice Driving Academy - SCAJ-20066) [01+02 Built-in]
+  4. Tourist Trophy (Asia TC + Online Multiplayer) [Optional 04 DLC3]
+  5. Gran Turismo 3 A-Spec (Unified Engine Host) [Optional 05 DLC4]
 
 ----------------------------------------------------------------
 [Switching Discs / Language / HD Mod In-Game]
@@ -43,7 +50,56 @@
      all 3 discs); switch back anytime under Settings -> Display -> Menu aspect.
 
 ----------------------------------------------------------------
-[Highlights in v0.4.1-switch-r3 (Latest)]
+[Highlights in v0.4.1-switch-r6 (Latest)]
+  - v0.4.1-r6 MAJOR — Tourist Trophy (DLC3 + Online), GT3 A-Spec (DLC4 Unified Host), Tegra X1 GPU/CPU/L1I Optimizations & SDL3 Audio Deadlock Fix:
+    * Optional Standalone Game Disc DLCs (100% optional & independently uninstallable):
+      - 04_GT4R_TouristTrophy_DLC3.nsp (Title ID 0100673400049003): full Tourist Trophy
+        physics, rider posture, menus, and online multiplayer support via in-game hot-switch.
+      - 05_GT4R_GT3_ASpec_DLC4.nsp (Title ID 0100673400049004): Gran Turismo 3 A-Spec
+        launched seamlessly from the same HOME icon via the built-in Unified Engine Host.
+    * Deep Switch Tegra X1 GPU / Mesa GLES & AArch64 Optimizations (verified 13+ min / 45,720 frames locked 60.0 FPS @ native 100% 720p, 2.2-3.0 ms CPU work on real Switch hardware):
+      - Mesa/Nouveau channel tuning: narrow_waits=2 (0x369 ICache preserve), light_cache
+        (armDCacheClean), 4x GPFIFO (2048->8192), KickoffPb retry, and nvGpuChannelGetErrorInfo fault forensics.
+      - GLES 3.2 hot path: short_copies 256 KiB UBO ring + inline small uploads (96.5%+ fewer UBO orphans),
+        skip_last_copy direct-to-FB0 GammaPass present (eliminating redundant full-screen blit), swap_copies O(1) swap.
+      - Toolchain & hot-code packing: GCC 16.1 redline flags (-mearly-ra=none -mno-outline-atomics -fno-math-errno)
+        across all TUs including libSDL3.a; custom order.ld packing the entire 60 Hz hot path from 30.2 MiB span down
+        to 380 KiB contiguous right after .crt0 for Cortex-A57 L1I/iTLB locality; Horizon OS worker priority 0x30
+        pinned to Cores 1 & 2 (keeping Core 0 clear for main loop, leaving Core 3 untouched for HOS); GT4R_SCISSOR_1X1=1 diagnostic.
+    * Fixed Upstream SDL_switchaudio.c Audio Thread Deadlock: moved audrenWaitFrame() out of locked
+      SWITCHAUDIO_PlayDevice into unlocked SWITCHAUDIO_WaitDevice and wait only while both double-buffers
+      are busy (Free/Done exit), eliminating permanent audio/main-thread deadlocks during >21 ms load or sleep/wake stalls.
+  - v0.4.1-r5 Hotfix — Fixed Switch 2P Controller Applet 1P Lockout & Single Horizontal Joy-Con Controls:
+    * Root cause fixed: changed `enable_single_mode` from 1 to 0 in
+      `switch_open_2p_controller_applet()` (Horizon OS treats `enable_single_mode=1`
+      as 1-Player-only mode overriding `player_count_min/max = 2`), restoring the
+      true 1P + 2P pairing screen (including SL+SR horizontal single Joy-Cons).
+    * Fixed horizontal single Joy-Con analog stick rotation (-Y left / +Y right)
+      and direct physical face/SL/SR button reads; added Player 1 / Player 2
+      switcher, 2P pairing shortcut, and real Switch pad status to Controls UI.
+    * Emulator 2P Tip (Citron / Eden / Ryujinx): switch to Docked mode and enable
+      Player 2 ("Connect Controller") in Emulator Settings -> Controls.
+  - v0.4.1-r4 NEW — Universal 60 FPS 2-Player Local Split-Screen across all 3 discs & Mods:
+    * Added "2P Split-screen" directly below Quick Race on the Home Launcher,
+      working on Retail GT4 CN, GT4 Spec II (+ PSP Cars MOD), GT4 Prologue, and
+      external Mod tracks/cars. Dual-column setup screen supports course picker,
+      laps, stacked/side-by-side layout, 0-4 AI opponents (up to 6 cars total) +
+      difficulty, 1P/2P car/paint/AT-MT selection, and a built-in Switch 2P
+      Controller Pairing Applet button.
+    * Switch 60 FPS Split Boost (default ON on Switch; 1P mode 100% untouched):
+      disables 3rd/4th mirror viewports, wet-road reflections, distant billboards,
+      sun glare, course lamp glows & secondary cast shadows; shares env_cube
+      between 1P/2P; tightens far clip/LOD; and lowers split-screen dynamic
+      resolution floor to 55% (handheld starts at 70%). Switch ARM64 benchmarks:
+      Tsukuba 2P -23% CPU / -24% GPU (5.2-5.8 ms), SS5 Night 2P + 4 AI (6 cars)
+      -28% GPU (7.9-8.5 ms), Grand Canyon 2P 9.3-9.7 ms — locked 60 FPS!
+    * Single Horizontal Joy-Con Ready: detach a pair of Joy-Cons and tap Pair 2P
+      controllers for instant analog steering + button driving (South=Gas,
+      East=Brake, West=Handbrake, North=View, SL/SR=Shift, +/-=Pause); dual
+      Pro/wireless pads keep independent HD Rumble.
+    * Native lightweight 2P Split HUD & 4-language Pause/Results fallback for
+      GT4 Prologue (and Minimal HUD), waiting for both players to finish (or 15 s)
+      before showing full-screen results.
   - v0.4.1-r3 Hotfix — Fixed immediate crash when opening the built-in Save Editor on retail GT4 / all ISOs:
     * Root cause fixed: guarded nullable `Row::cross_hint` before `std::string`
       construction in `screen_save_editor.cpp` (regression from v0.4.1-r1 4-language

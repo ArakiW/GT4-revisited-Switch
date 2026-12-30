@@ -386,7 +386,10 @@ AnimatedModels::AnimatedModels(ByteSpan set, float color_scale, const gt3r::gtm1
                 int& at = to[size_t(prim.texture)];
                 if (at < 0) {
                     scene::Texture& t = built.model.textures[size_t(prim.texture)];
-                    const auto same = [&t](const scene::Texture& have) { return have.width == t.width && have.height == t.height && have.clamp_u == t.clamp_u && have.clamp_v == t.clamp_v && have.rgba == t.rgba; };
+                    const auto same = [&t](const scene::Texture& have) {
+                        return have.width == t.width && have.height == t.height && have.clamp_u == t.clamp_u && have.clamp_v == t.clamp_v &&
+                               have.rgba == t.rgba;
+                    };
                     const auto it = std::find_if(textures_.textures.begin(), textures_.textures.end(), same);
                     at = int(it - textures_.textures.begin());
                     if (it == textures_.textures.end()) textures_.textures.push_back(std::move(t));
@@ -415,7 +418,7 @@ AnimatedModels::AnimatedModels(ByteSpan set, float color_scale, const gt3r::gtm1
                         u64 core_mask = 0;
                         if (R_SUCCEEDED(svcGetInfo(&core_mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) {
                             const s32 target = s32(1 + (k & 1u));
-                            if (core_mask & (1ull << target)) svcSetThreadCoreMask(CUR_THREAD_HANDLE, target, u32(1u << target));
+                            if (core_mask & (1ull << target)) svcSetThreadCoreMask(CUR_THREAD_HANDLE, target, u32(core_mask & 0x7u));
                         }
 #else
                         (void)k;

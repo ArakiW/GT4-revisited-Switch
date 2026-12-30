@@ -195,6 +195,8 @@ struct Copies {
     void add(const Widget& part, const std::string& above) {
         const std::string path = above.empty() ? part.name() : above + "::" + part.name();
         parts.emplace(path, &part);
+        if (const Property* al = part.find("actor_list"))
+            for (const Widget& a : al->widgets) add(a, path);
         for (const Widget& c : part.children()) add(c, path);
     }
     void resolve(Widget& w) const {

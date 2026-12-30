@@ -108,6 +108,7 @@ struct Controls {
     F spine_length{};                     // +0x2D0
     int free_hands = 0;                   // +0x2D4
     int fixed_recline = 0;                // +0x2D8
+    int tt_bike_rig = 0;                  // Tourist Trophy rider rig (e3rider/rmrider palm=-Y thumb=+Z, bike-frame flat boots)
     int raise_choice[2]{};                // +0x2DC
     int grip_kind = 0;                    // +0x2E4
     V3 gesture_offset[3]{};               // +0x2F0

@@ -79,13 +79,21 @@ constexpr KnownDisc kKnownDiscs[] = {
     {"SCKA_300.01", "1.00", Game::GT4, "Gran Turismo 4 (Korea)", "e399cfcfafd7431d"},
     {"SCCS_600.02", "1.00", Game::GT4, "Gran Turismo 4 (China, Simplified Chinese)", "facdb710614fab34"},
     {"SCAJ_300.07", "1.01", Game::GT4, "Gran Turismo 4 (Asia, Traditional Chinese)", "75a1eb8db010e435"},
+    {"SCAJ_201.70", "1.02", Game::TouristTrophy, "Tourist Trophy (Asia, Traditional Chinese)", "2e15328c03546161"},
+    {"SCUS_975.02", "1.00", Game::TouristTrophy, "Tourist Trophy (NTSC-U/C)", ""},
+    {"SCES_533.72", "1.00", Game::TouristTrophy, "Tourist Trophy (PAL)", ""},
+    {"SCPS_151.07", "1.00", Game::TouristTrophy, "Tourist Trophy (NTSC-J)", ""},
+    {"SCPS_151.09", "1.00", Game::TouristTrophy, "Tourist Trophy (Asia)", ""},
 };
 
 } // namespace
 
 std::string own_games_folder(const DiscInfo& info) { return info.mod == DiscMod::SpecII ? "spec-ii/" : ""; }
 
-const char* game_name(Game g) { return g == Game::Prologue ? "Gran Turismo 4 Prologue" : "Gran Turismo 4"; }
+const char* game_name(Game g) {
+    if (g == Game::TouristTrophy) return "Tourist Trophy";
+    return g == Game::Prologue ? "Gran Turismo 4 Prologue" : "Gran Turismo 4";
+}
 
 namespace {
 
@@ -122,13 +130,16 @@ namespace {
 
 // Populate DiscInfo region/language/product/verified/description from serial/version/digest/volumes.
 void finalize_disc_info(DiscInfo& info, const std::vector<VolumeInfo>& volumes, const std::string& custom_desc) {
-    info.game = !volumes.empty() && volumes[0].paged ? Game::GT4 : Game::Prologue;
+    bool is_tt = info.game == Game::TouristTrophy || info.volume_id.find("TOURISTTROPHY") != std::string::npos;
+    for (const VolumeInfo& v : volumes)
+        if (gt3r::to_lower(v.name) == "tt.vol") is_tt = true;
+    info.game = is_tt ? Game::TouristTrophy : (!volumes.empty() && volumes[0].paged ? Game::GT4 : Game::Prologue);
     info.description = std::string("Unverified ") + game_name(info.game) + " disc";
     for (const KnownDisc& k : kKnownDiscs)
         if (info.serial == k.serial && info.version == k.version && info.mod == k.mod) {
             info.game = k.game;
             info.description = k.description;
-            info.modified = info.digest != k.digest;
+            info.modified = k.digest[0] != '\0' && info.digest != k.digest;
             info.verified = !info.modified;
         }
     if (info.modified && info.mod == DiscMod::SpecII) info.description = "Gran Turismo 4 Spec II (not 1.10)";
@@ -323,7 +334,9 @@ std::unique_ptr<Disc> Disc::open_image(const std::string& path, std::string& pro
     }
 
     // The volumes: every *.VOL in the layers' roots with the volume magic, in layer order.
-    auto core = disc->find_file("CORE.GT4");
+    auto core = disc->find_file("CORE.TT");
+    if (core) info.game = Game::TouristTrophy;
+    else core = disc->find_file("CORE.GT4");
     gt3r::Sha256 hash;
     if (core) hash.update(core->first->read(core->second));
     // (a disc whose boot program holds the whole game, with no CORE.GT4: that program read in its place)
@@ -409,23 +422,34 @@ Bytes Disc::read_program() {
         }
         return packed_program_;
     }
-    const auto core = find_file("CORE.GT4");
+    auto core = find_file("CORE.TT");
+    if (!core) core = find_file("CORE.GT4");
     if (!core) {
         if (const auto boot = find_file(info_.serial)) {
             Bytes whole = whole_program_of(boot->first->read(boot->second));
             if (!whole.empty()) return whole;
         }
-        throw FormatError("CORE.GT4 missing");
+        throw FormatError("CORE.TT / CORE.GT4 missing");
     }
     Bytes bytes = core->first->read(core->second);
     if (program_is_plain(bytes)) return bytes;
     // Enciphered (program_cipher.h): the key is a table of the boot program SYSTEM.CNF names, found once.
     std::lock_guard lock(key_mutex_);
     if (!program_key_) {
-        const auto boot = find_file(info_.serial);
-        if (!boot) throw FormatError("CORE.GT4 is enciphered and the boot program " + info_.serial + " is missing");
-        program_key_ = find_program_key(boot->first->read(boot->second), bytes);
-        if (!program_key_) throw FormatError("CORE.GT4 is enciphered and " + info_.serial + " holds no key that opens it");
+        if (const auto boot = find_file(info_.serial))
+            program_key_ = find_program_key(boot->first->read(boot->second), bytes);
+        if (!program_key_) {
+            // Tourist Trophy standard Salsa20 key ("PolyphonyDigital").
+            ProgramKey tt_key{};
+            static constexpr char kTtKey[16] = {'P','o','l','y','p','h','o','n','y','D','i','g','i','t','a','l'};
+            std::memcpy(tt_key.data(), kTtKey, 16);
+            try {
+                const Bytes plain = decipher_program(bytes, tt_key);
+                if (program_is_plain(plain)) program_key_ = tt_key;
+            } catch (const std::exception&) {
+            }
+        }
+        if (!program_key_) throw FormatError("CORE is enciphered and no valid key was found");
     }
     return decipher_program(bytes, *program_key_);
 }

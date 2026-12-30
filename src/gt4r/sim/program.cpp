@@ -134,6 +134,7 @@ Program Program::load(Disc& disc) {
     try {
         Program p = from_core(disc.program_image(), disc.info().game == Game::Prologue);
         p.spec_ii_ = disc.info().mod == DiscMod::SpecII;
+        p.tourist_trophy_ = disc.info().game == Game::TouristTrophy;
         return p;
     } catch (const std::exception& e) {
         Program p;

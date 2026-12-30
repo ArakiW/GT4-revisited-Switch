@@ -1517,8 +1517,8 @@ public:
         if (db_ && db_->prologue()) return false;
         // The launches a resume can build again (the mode matrix, suspend.md); empty: a scripted run, the diagnostic's own.
         static const std::set<std::string> sequences = {"",           "single_race", "time_trial", "freerun",     "practice",    "solo_event",
-                                                        "championship", "license",   "license_race", "mission",   "machinetest", "photo_drive",
-                                                        "qualify"};
+                                                        "championship", "challenge", "license",    "license_race", "mission",   "machinetest",
+                                                        "photo_drive", "photo_shoot", "qualify"};
         return sequences.count(setup_.sequence) != 0;
     }
 
@@ -3689,6 +3689,7 @@ public:
         // A replay's meters: the driver's panel on the car's in-car place alone, the small panel on its other places and on the
         // course's cameras (race_display.md "The meters").
         h.driver_view = car_view() || (viewing() && !gt3_road_ && view_.ride_on() && view_.mount() == race::DriveCamera::kInCar);
+        h.roof_view = !viewing() && (mount_ == race::DriveCamera::kRoof || mount_ == race::DriveCamera::kSpecRoof);
         // Spec II's Race Gauge Mode: one kind in every view, a replay's too, or by the view: the dials in the first alone.
         if (setup_.spec_ii && !custom()) h.driver_view = setup_.spec_ii->dials(viewing() ? (view_.ride_on() ? view_.mount() : -1) : mount_);
         // A hybrid's panel in place of either (0x3A1970's layout 4), outside replays (and B-spec's own display).
@@ -4411,7 +4412,9 @@ public:
     // (SCPS-17001 v1.05's 0x3BA528: whoever drove; its cars keep no B-spec distance).
     bool aspec_race() const {
         // (the race's mode, vf42: 1, 10, 13 and 14; a championship's Free Qualify is a free practice, mode 12)
-        return world_->car_count() > 1 && !setup_.qualify && (setup_.sequence == "single_race" || setup_.sequence == "mission" || setup_.sequence == "solo_event" || setup_.sequence == "championship");
+        return world_->car_count() > 1 && !setup_.qualify &&
+               (setup_.sequence == "single_race" || setup_.sequence == "mission" || setup_.sequence == "solo_event" ||
+                setup_.sequence == "championship" || setup_.sequence == "challenge");
     }
     int aspec_taken() const {
         return aspec_race() && flow_.player_finished() && flow_.place(0) == 1 && (bspec_distance_ <= 0 || release_ == sim::Release::Japan) ? world_->aspec_points(setup_.sequence == "mission") : 0;
@@ -5406,6 +5409,10 @@ public:
     // (`env`: a race without the menus takes GT4R_RACE's set-up)
     explicit RaceScreen(App& app, const RaceStart* chosen = nullptr, bool env = true, BenchmarkSession* benchmark = nullptr)
         : setup_(chosen || !env || benchmark ? Setup{} : setup_from_env()), app_(app), benchmark_(benchmark) {
+        if (!chosen && !benchmark && !setup_.scripted && app.disc() && app.disc()->info().game == Game::TouristTrophy) {
+            setup_.course = "tt_tsukuba";
+            setup_.cars = 4;
+        }
         if (benchmark_) {
             setup_.replay_file = benchmark_->config().replay_path;
             setup_.scripted = true;
@@ -6224,7 +6231,8 @@ public:
             if (leave) {
                 result_.reset();
                 report_result();
-                race_->end_run(!demo_ && (sequence_.empty() || sequence_ == "single_race" || sequence_ == "solo_event" || sequence_ == "championship"));
+                race_->end_run(!demo_ && (sequence_.empty() || sequence_ == "single_race" || sequence_ == "solo_event" ||
+                                          sequence_ == "championship" || sequence_ == "challenge"));
                 if (!race_->replaying()) return finish_run(app);
             }
         } else if (m.pressed(PadButton::Start) && !paused_) {
@@ -7676,8 +7684,9 @@ private:
     // race's second pause, +0xE404), Select in a replay or in the photo drive's B-spec run.
     // The race's mode on a photo's record (+0xD8: the race's +0xD68; ✔ 13 in the original's photo drive).
     gt3r::s8 photo_race_mode() const {
-        if (sequence_ == "photo_drive") return 13;
-        static const std::pair<const char*, int> kModes[] = {{"single_race", 1}, {"time_trial", 2}, {"solo_event", 13}, {"championship", 14}, {"freerun", 11}, {"practice", 12}};
+        if (sequence_ == "photo_drive" || sequence_ == "photo_shoot") return 13;
+        static const std::pair<const char*, int> kModes[] = {{"single_race", 1}, {"time_trial", 2}, {"solo_event", 13},
+                                                             {"challenge", 13},  {"championship", 14}, {"freerun", 11}, {"practice", 12}};
         for (const auto& [q, m] : kModes)
             if (sequence_ == q || setup_.sequence == q) return gt3r::s8(m);
         return 0;
@@ -8495,7 +8504,7 @@ private:
             // A championship's race: the series' label and the race of it run now.
             r.kind = menu::RaceResult::Kind::Championship;
             r.series = q.race, r.race = championship_race();
-        } else if (sequence_ == "solo_event") {
+        } else if (sequence_ == "solo_event" || sequence_ == "challenge") {
             r.kind = menu::RaceResult::Kind::Event;
         } else {
             r.kind = menu::RaceResult::Kind::Course;
@@ -9785,9 +9794,14 @@ private:
     // A plain read-out until the game's own race display is drawn.
     void draw_overlay(Ui& ui) {
         const race::CarState& s = race_->player();
+        const std::string gear = s.gear < 0 ? "R" : s.gear == 0 ? "N" : std::to_string(s.gear);
         char line[160];
-        std::snprintf(line, sizeof line, "%3.0f km/h   gear %s   %4.0f rpm   lap %d", std::fabs(s.speed) * 3.6f,
-                      s.gear < 0 ? "R" : s.gear == 0 ? "N" : std::to_string(s.gear).c_str(), s.engine_rpm, s.lap + 1);
+        std::snprintf(line, sizeof line,
+                      tr("%3.0f km/h   Gear %s   %4.0f rpm   Lap %d",
+                         "%3.0f km/h   挡位 %s   %4.0f 转   第 %d 圈",
+                         "%3.0f km/h   檔位 %s   %4.0f 轉   第 %d 圈",
+                         "%3.0f km/h   ギア %s   %4.0f rpm   周回 %d"),
+                      std::fabs(s.speed) * 3.6f, gear.c_str(), s.engine_rpm, s.lap + 1);
         ui.fill(0, Ui::kHeight - 16, ui.width(), 16, Color{10, 11, 14, 150});
         ui.text(8, Ui::kHeight - 13, line, colors::kText);
         ui.text_right(ui.width() - 8, Ui::kHeight - 13, race_->car_name(0), colors::kDim);

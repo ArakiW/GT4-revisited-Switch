@@ -698,6 +698,14 @@ TEST(net_lobby_identity) {
           "The host's disc is the European release, this one the US or Korean release: only discs of one region race each other.");
     CHECK(net::refusal_text(gt3r::net::disc_mismatch(*release("jp"), *b), false) ==
           "The host's disc is the Japanese release, this one a modified or untested copy: only discs of one region race each other.");
+    // Tourist Trophy meets by its own region group and never meets GT4.
+    DiscInfo tt_tw, tt_mod;
+    tt_tw.game = Game::TouristTrophy, tt_tw.verified = true, tt_tw.region = "tw", tt_tw.digest = "0055";
+    tt_mod.game = Game::TouristTrophy, tt_mod.modified = true, tt_mod.region = "tw", tt_mod.digest = "0066";
+    const auto tt_a = net::online_disc(tt_tw), tt_b = net::online_disc(tt_mod);
+    CHECK(tt_a && tt_a->id == "tt-tw" && tt_b && tt_b->id == "tt:0066");
+    CHECK(net::refusal_text(gt3r::net::disc_mismatch(*release("us"), *tt_a), false) ==
+          "The host's disc is the US or Korean release, this one Tourist Trophy (Asia): Tourist Trophy races only Tourist Trophy.");
     // A lobby of the shared engine's other game and ours never meet, either way round, and neither message names ours.
     for (const bool we_host : {true, false}) {
         Session::set_advertise_lan(false);

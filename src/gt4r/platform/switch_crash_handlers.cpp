@@ -13,6 +13,7 @@
 #include "base/flight_recorder.h"
 #include "base/log.h"
 #include "base/log_file.h"
+#include "gt4r/platform/switch_gpu_opt.h"
 
 #include <atomic>
 #include <cstdlib>
@@ -28,6 +29,7 @@ std::terminate_handler g_old_terminate = nullptr;
 std::atomic<bool> g_dumped_flight{false};
 
 [[noreturn]] void on_terminate() {
+    gt4r::switch_gpu::poll_gpu_faults("on_terminate");
     std::string what = "Closed by an uncaught error";
     if (std::exception_ptr e = std::current_exception()) {
         try {

@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
@@ -55,6 +56,11 @@ public:
             sleeping_[w].store(false, std::memory_order_relaxed);
             workers_[w] = std::thread([this, w] { worker_loop(w); });
         }
+        // Yield until both workers have started and pinned themselves to Cores 1 and 2,
+        // preventing Horizon OS cooperative-scheduler starvation on Core 0 during the first run().
+        for (int tries = 0; tries < 200 && ready_.load(std::memory_order_acquire) < 2; ++tries) {
+            svcSleepThread(100000); // 0.1 ms
+        }
     }
     ~SimPool() {
         stop_.store(true, std::memory_order_release);
@@ -77,15 +83,13 @@ public:
             // 2-car rally races: Core 0 runs car 0, Core 1 runs car 1, leaving Core 2 untouched for audio & I/O.
             ranges_[0] = {1, 2};
             pending_.store(1, std::memory_order_release);
-            gen_[0].fetch_add(1, std::memory_order_seq_cst);
-            if (sleeping_[0].load(std::memory_order_seq_cst)) {
+            {
                 std::lock_guard lk(mu_);
+                gen_[0].fetch_add(1, std::memory_order_release);
                 cv_.notify_all();
             }
             fn(0, 1);
-            while (pending_.load(std::memory_order_acquire) > 0) {
-                __asm__ volatile("yield" ::: "memory");
-            }
+            wait_pending();
             return;
         }
         const size_t c1 = (n + 2) / 3;
@@ -93,40 +97,43 @@ public:
         ranges_[0] = {c1, c2};
         ranges_[1] = {c2, n};
         pending_.store(2, std::memory_order_release);
-        gen_[0].fetch_add(1, std::memory_order_seq_cst);
-        gen_[1].fetch_add(1, std::memory_order_seq_cst);
-        if (sleeping_[0].load(std::memory_order_seq_cst) || sleeping_[1].load(std::memory_order_seq_cst)) {
+        {
             std::lock_guard lk(mu_);
+            gen_[0].fetch_add(1, std::memory_order_release);
+            gen_[1].fetch_add(1, std::memory_order_release);
             cv_.notify_all();
         }
         fn(0, c1);
-        while (pending_.load(std::memory_order_acquire) > 0) {
-            __asm__ volatile("yield" ::: "memory");
-        }
+        wait_pending();
     }
 
 private:
+    void wait_pending() {
+        int spin = 0;
+        while (pending_.load(std::memory_order_acquire) > 0) {
+            if (++spin < 64) {
+                __asm__ volatile("yield" ::: "memory");
+            } else {
+                svcSleepThread(0); // true Horizon OS kernel yield (never starves same-core threads)
+                spin = 0;
+            }
+        }
+    }
     void worker_loop(int id) {
         u64 core_mask = 0;
         if (R_SUCCEEDED(svcGetInfo(&core_mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) {
             const s32 target = id + 1;
-            if (core_mask & (1ull << target)) svcSetThreadCoreMask(CUR_THREAD_HANDLE, target, u32(1u << target));
+            if (core_mask & (1ull << target)) svcSetThreadCoreMask(CUR_THREAD_HANDLE, target, u32(core_mask & 0x7u));
         }
+        ready_.fetch_add(1, std::memory_order_release);
         u64 seen = 0;
         for (;;) {
             u64 g = gen_[id].load(std::memory_order_acquire);
-            if (g == seen) {
-                for (int spin = 0; spin < 250; ++spin) {
-                    g = gen_[id].load(std::memory_order_acquire);
-                    if (g != seen || stop_.load(std::memory_order_acquire)) break;
-                    __asm__ volatile("yield" ::: "memory");
-                }
-            }
             if (g == seen && !stop_.load(std::memory_order_acquire)) {
                 std::unique_lock lk(mu_);
-                sleeping_[id].store(true, std::memory_order_seq_cst);
-                cv_.wait(lk, [this, id, seen] { return stop_.load(std::memory_order_acquire) || gen_[id].load(std::memory_order_seq_cst) != seen; });
-                sleeping_[id].store(false, std::memory_order_release);
+                while (!stop_.load(std::memory_order_acquire) && gen_[id].load(std::memory_order_acquire) == seen) {
+                    cv_.wait_for(lk, std::chrono::milliseconds(5));
+                }
                 g = gen_[id].load(std::memory_order_acquire);
             }
             if (stop_.load(std::memory_order_acquire)) return;
@@ -144,6 +151,7 @@ private:
     std::pair<size_t, size_t> ranges_[2]{};
     std::atomic<u64> gen_[2]{};
     std::atomic<int> pending_{0};
+    std::atomic<int> ready_{0};
     std::atomic<bool> sleeping_[2]{};
     std::atomic<bool> stop_{false};
 };
@@ -1188,6 +1196,16 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
                 if (prologue_) prologue::ai_steer_pct(c); // (0x3DDC40)
                 // (F +0x45C as the computer's path of 0x349FD0 makes it of the command 0x464F38 wrote)
                 if (gt4_rules_) gx_[i].input.steer_view = rules::steer_unit(c.steer_cmd) * F::raw(0x3F2AACD9);
+                // AI / autopilot motorcycle cornering lean: drive in_line_x65c toward equilibrium lean angle
+                // (+atan2(a_y, g) leans INTO the turn in GT4's right-handed body_axes frame where +roll = right).
+                if (gt4_rules_ && layouts_[i].kind == 1) {
+                    const float spd = std::fabs(c.speed.host());
+                    const float ay_eff = 0.60f * c.a_y.host() + 0.40f * (-c.speed.host() * c.yaw_rate.host());
+                    const float target_roll = spd > 2.5f ? std::clamp(std::atan2(ay_eff, 9.8f), -0.84f, 0.84f) : 0.0f;
+                    const float tilt = c.roll.host() - c.ground_roll.host();
+                    const float aim = std::clamp((tilt - target_roll) * 2.8f, -1.6f, 1.6f);
+                    gx_[i].body.in_line_x65c = F(aim);
+                }
             }
             if (gt4_rules_) {
                 // Gran Turismo 4's steering (0x3F7EA8): the angles, the follower, the slip angle's offset and the compliance.

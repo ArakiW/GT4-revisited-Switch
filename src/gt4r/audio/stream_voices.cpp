@@ -201,7 +201,7 @@ bool StreamVoices::play(const std::string& path, bool repeat, float level) {
         {
             u64 core_mask = 0;
             if (R_SUCCEEDED(svcGetInfo(&core_mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) && (core_mask & (1ull << 2)))
-                svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, u32(1u << 2));
+                svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, u32(core_mask & 0x7u));
         }
 #endif
         try {

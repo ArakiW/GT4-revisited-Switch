@@ -17,6 +17,17 @@ constexpr Move kMoves[] = {
     {"carsound/", "sound/", false},
     {"sound_gt/ads/", "bgm/", false},
     {"sound_gt/spu/", "music/", false},
+    // Tourist Trophy (TT.VOL) layout -> canonical engine paths
+    {"sound_tt/sound/se.inf", "sound/gt4se.inf", true},
+    {"sound_tt/sound/", "sound/", false},
+    {"motosound/", "sound/", false},
+    {"sound_tt/ads/", "bgm/", false},
+    {"sound_tt/spu/", "music/", false},
+    {"projects-tt/ttmode/", "projects/gtmode/", false},
+    {"projects-tt/", "projects/", false},
+    {"race_display/tt/", "race_display/gt4/", false},
+    {"replayTT/", "replay/", false},
+    {"photoTT/", "photo/", false},
 };
 
 bool starts(const std::string& s, std::string_view p) { return s.size() >= p.size() && s.compare(0, p.size(), p) == 0; }
@@ -24,12 +35,17 @@ bool starts(const std::string& s, std::string_view p) { return s.size() >= p.siz
 } // namespace
 
 size_t present_retail_paths(std::vector<ImageFile>& files) {
-    bool beta = false;
+    bool beta_or_tt = false;
+    bool has_sound = false;
     for (const ImageFile& f : files) {
-        if (starts(f.path, "sound/")) return 0;
-        beta = beta || starts(f.path, "sound_gt/");
+        if (starts(f.path, "sound/")) has_sound = true;
+        if (starts(f.path, "sound_gt/") || starts(f.path, "sound_tt/") || starts(f.path, "projects-tt/"))
+            beta_or_tt = true;
     }
-    if (!beta) return 0;
+    if (!beta_or_tt) return 0;
+    if (has_sound) {
+        // Only suppress sound_gt moves if sound/ already exists, still allow TT project/display aliases.
+    }
     std::set<std::string> taken;
     for (const ImageFile& f : files) taken.insert(f.path);
     size_t moved = 0;

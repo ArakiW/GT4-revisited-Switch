@@ -17,8 +17,9 @@
 namespace gt4r {
 
 enum class Game : u8 {
-    GT4,      // Gran Turismo 4
-    Prologue, // Gran Turismo 4 Prologue
+    GT4,           // Gran Turismo 4
+    Prologue,      // Gran Turismo 4 Prologue
+    TouristTrophy, // Tourist Trophy (PS2)
 };
 const char* game_name(Game g);
 

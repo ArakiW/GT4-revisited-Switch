@@ -39,6 +39,11 @@ endif()
 if(APPLE)
   enable_language(OBJCXX)
 endif()
+if(NINTENDO_SWITCH)
+  # Chapter 31 §1 GCC 16.1.0 redline: disable -mearly-ra (avoids 2-register NEON tbl
+  # self-index miscompilation) and explicitly disable ARMv8.1 outline atomics on Cortex-A57.
+  add_compile_options(-mearly-ra=none -mno-outline-atomics)
+endif()
 # SDL3, zlib and libchdr, found or fetched the way GT3 Revisited does (iOS: always SDL built from source).
 include(${GT3R_DIR}/cmake/Dependencies.cmake)
 
@@ -257,6 +262,11 @@ if(IOS)
 endif()
 
 file(GLOB GT4R_APP_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/gt4r/app/*.cpp)
+# Also link GT3 Revisited's game screens & App (namespace gt3r) so GT3 A-Spec and GT Concept discs
+# launch seamlessly inside the same binary via UnifiedHost (src/gt4r/app/main.cpp).
+file(GLOB GT3R_ALL_APP_SOURCES CONFIGURE_DEPENDS ${GT3R_DIR}/src/app/*.cpp)
+set(GT3R_EXTRA_APP_SOURCES ${GT3R_ALL_APP_SOURCES})
+list(REMOVE_ITEM GT3R_EXTRA_APP_SOURCES ${GT3R_DIR}/src/app/main.cpp ${GT3R_UI_SOURCES} ${GT3R_MENU_SOURCES})
 if(GT4R_BUILD_TESTS AND NOT IOS)
   # The app's value rows and on-screen keyboard also run on an in-memory renderer in tests.
   set(GT4R_TEST_UI_SOURCES ${GT3R_MENU_SOURCES} ${CMAKE_SOURCE_DIR}/src/gt4r/app/page.cpp ${CMAKE_SOURCE_DIR}/src/gt4r/app/ui_lang.cpp)
@@ -269,10 +279,10 @@ if(GT4R_BUILD_TESTS AND NOT IOS)
 endif()
 if(ANDROID)
   # Android (android/README.md): the game is libmain.so, which SDL's Java glue loads.
-  add_library(gt4r SHARED ${GT4R_APP_SOURCES} ${GT3R_UI_SOURCES})
+  add_library(gt4r SHARED ${GT4R_APP_SOURCES} ${GT3R_UI_SOURCES} ${GT3R_EXTRA_APP_SOURCES})
   set_target_properties(gt4r PROPERTIES OUTPUT_NAME main)
 else()
-  add_executable(gt4r ${GT4R_APP_SOURCES} ${GT3R_UI_SOURCES})
+  add_executable(gt4r ${GT4R_APP_SOURCES} ${GT3R_UI_SOURCES} ${GT3R_EXTRA_APP_SOURCES})
 endif()
 target_link_libraries(gt4r PRIVATE gt4r_engine gt3r_ui_fonts gt4r_app_icon gt4r_splash)
 gt3r_check_build_info(gt4r)
@@ -327,11 +337,50 @@ include(cmake/Packaging.cmake)
 # nx_generate_nacp and nx_create_nro.
 # ---------------------------------------------------------------------------
 if(NINTENDO_SWITCH)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  # Chapter 31 hot-function L1I/iTLB packing: generate custom gt4r_order.ld + specs from
+  # devkitPro libnx/switch.ld + gt4r/switch/config/order.txt (applies to both NSP/NSO and NRO).
+  set(GT4R_ORDER_TXT "${CMAKE_SOURCE_DIR}/switch/config/order.txt")
+  set(GT4R_ORDER_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  set(GT4R_ORDER_SPECS "${GT4R_ORDER_OUT_DIR}/gt4r_switch_order.specs")
+  set(GT4R_ORDER_LD "${GT4R_ORDER_OUT_DIR}/gt4r_order.ld")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${GT4R_ORDER_TXT}"
+    "${CMAKE_SOURCE_DIR}/switch/tools/gen_order_ld.py")
+  set(_gt4r_dkp "${DEVKITPRO}")
+  if(NOT _gt4r_dkp)
+    file(TO_CMAKE_PATH "$ENV{DEVKITPRO}" _gt4r_dkp)
+  endif()
+  execute_process(
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/switch/tools/gen_order_ld.py"
+            "${_gt4r_dkp}" "${GT4R_ORDER_TXT}" "${GT4R_ORDER_OUT_DIR}"
+    RESULT_VARIABLE _gt4r_order_rc)
+  if(NOT _gt4r_order_rc EQUAL 0 OR NOT EXISTS "${GT4R_ORDER_SPECS}")
+    message(FATAL_ERROR "gen_order_ld.py failed (rc=${_gt4r_order_rc})")
+  endif()
+  string(REGEX REPLACE "-specs=[^ ]*switch\\.specs" "-specs=${GT4R_ORDER_SPECS}"
+         CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
+  set_property(TARGET gt4r APPEND PROPERTY LINK_DEPENDS "${GT4R_ORDER_LD}" "${GT4R_ORDER_SPECS}")
+  add_custom_command(TARGET gt4r POST_BUILD
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/switch/tools/patch_armv9_unwind_gcs.py $<TARGET_FILE:gt4r>
+    COMMENT "Patching GCC 16 libgcc ARMv9 GCS unwind instructions for Switch emulator compatibility")
   nx_generate_nacp(OUTPUT gt4r.nacp NAME "GT4 Revisited" AUTHOR "GT4 Revisited" VERSION "${GT4R_VERSION}")
   nx_create_nro(gt4r NACP gt4r.nacp)
   # Ensure all Switch std::thread / std::async workers get >= 1 MiB stack (512 KiB in Applet mode)
-  # instead of libnx's 128 KB default (implemented in src/gt4r/platform/switch_memory.cpp).
-  target_link_options(gt4r PRIVATE -Wl,--wrap=pthread_create)
+  # instead of libnx's 128 KB default, route pthread_detach() to a background reaper thread
+  # (switch_memory.cpp), and wrap libdrm_nouveau / libnx GPU channel entry points for Volume 30
+  # narrow_waits=2 (0x369 ICACHE preserve), 4x GPFIFO, KickoffPb retry, and nvGpuChannelGetErrorInfo
+  # fault diagnostics (switch_gpu_opt.cpp).
+  target_link_options(gt4r PRIVATE
+    -mearly-ra=none
+    -mno-outline-atomics
+    -Wl,--wrap=pthread_create
+    -Wl,--wrap=pthread_detach
+    -Wl,--wrap=nouveau_pushbuf_new
+    -Wl,--wrap=nvGpuChannelCreate
+    -Wl,--wrap=nvGpuChannelClose
+    -Wl,--wrap=nvioctlChannel_AllocGpfifoEx2
+    -Wl,--wrap=nvioctlChannel_KickoffPb)
   # newlib (the Switch's C library) has no O_CLOEXEC: its open() takes FD_CLOEXEC instead,
   # which its descriptor handling ignores the way the flag does elsewhere.
   target_compile_definitions(gt3r_engine PUBLIC O_CLOEXEC=0)

@@ -334,9 +334,17 @@ const Database::Spec& Database::spec(const std::string& label) {
                 }
             }
     // CHASSIS: +0x0C the catalog's weight; +0x08, +0x0A its length and height.
+    // Tourist Trophy 117-byte motorcycle CHASSIS stores these at +0x50 (+0x58 length, +0x5A height, +0x5C catalog weight).
     if (const std::optional<u32> id = part(6))
         if (const db::Table* chassis = db->table("CHASSIS"))
-            if (const ByteSpan r = chassis->row(*id); r.size() >= 0x0E) sp.weight = u16at(r, 0x0C), sp.length = u16at(r, 0x08), sp.height = u16at(r, 0x0A);
+            if (const ByteSpan r = chassis->row(*id); r.size() >= 0x0E) {
+                const bool tt_ch = r.size() >= 0x75 && u16at(r, 0x00) == 0 && u16at(r, 0x50) >= 800 && u16at(r, 0x50) <= 3000;
+                const size_t base = tt_ch ? 0x50u : 0u;
+                sp.length = u16at(r, base + 0x08);
+                sp.height = u16at(r, base + 0x0A);
+                sp.weight = u16at(r, base + 0x0C);
+                if (!sp.weight && tt_ch) sp.weight = u16at(r, base + 0x06);
+            }
     if (const std::optional<u32> id = part(10))
         if (const db::Table* trains = db->table("DRIVETRAIN"))
             if (const ByteSpan r = trains->row(*id); r.size() > 0x10) sp.drive = r[0x10], sp.drivetrain = r[0x0F] == 1 ? r[0x10] : -1;
@@ -826,6 +834,21 @@ std::shared_ptr<Object> GameNatives::make_garage(GameState* s) {
     };
     garage->method("pickupCountry", distinct("GetCountry", false));
     garage->method("pickupTuner", distinct("GetTuner", true));
+    // Tourist Trophy: pickupCar(car[, color]) -> array of matching garage cars.
+    garage->method("pickupCar", [self, s](Vm&, const Value&, Args a) {
+        const std::string want_car = arg_text(a, 0);
+        const bool check_color = a.size() > 1 && !a[1].is_nil();
+        const s32 want_color = check_color ? arg_int(a, 1) : -1;
+        std::vector<Value> out;
+        for (size_t i = 0; i < s->garage.size(); ++i) {
+            const GarageEntry& e = s->garage[i];
+            if (!e.used) continue;
+            if (!want_car.empty() && e.car != want_car) continue;
+            if (check_color && e.paint != want_color) continue;
+            out.push_back(make_car_value(*self, car_from_entry(self->db(), *s, int(i), false)));
+        }
+        return Value::array(std::move(out));
+    });
     return garage;
 }
 
@@ -850,6 +873,46 @@ Value GameNatives::make_game() {
     g.property("last_menu_arg", [s] { return text(s->last_menu_arg); });
     field(g, "next_menu_arg", &s->next_menu_arg);
     field(g, "menu_result", &s->menu_result);
+    field(g, "current_rider", &s->current_rider);
+    field(g, "current_riding_form", &s->current_riding_form);
+    // Tourist Trophy rider closet & equipment profiles (RacingA/B, StreetA/B).
+    struct TTClosetState {
+        std::array<std::shared_ptr<Object>, 4> riders;
+        std::set<s32> owned_closet;
+    };
+    auto closet = std::make_shared<TTClosetState>();
+    auto make_rider_obj = []() {
+        auto r = std::make_shared<Object>("MRider");
+        for (const char* slot : {"helmetID", "suitID", "jacketID", "pantsID", "glovesID", "bootsID"}) r->set(slot, Value{});
+        r->method("clearRiderSetID", [](Vm&, const Value& self, Args) {
+            if (auto o = self.as<Object>())
+                for (const char* slot : {"helmetID", "suitID", "jacketID", "pantsID", "glovesID", "bootsID"}) o->set(slot, Value{});
+            return Value{};
+        });
+        r->method("getRiderSet", [](Vm&, const Value&, Args) { return Value{}; });
+        return r;
+    };
+    for (auto& slot : closet->riders) slot = make_rider_obj();
+    g.method("getClosetRider", [closet](Vm&, const Value&, Args a) {
+        const int idx = std::clamp(arg_int(a, 0), 0, 3);
+        return object_value(closet->riders[size_t(idx)]);
+    });
+    g.method("setClosetRider", [closet](Vm&, const Value&, Args a) {
+        const int idx = std::clamp(arg_int(a, 0), 0, 3);
+        if (a.size() > 1)
+            if (auto o = a[1].as<Object>()) closet->riders[size_t(idx)] = o;
+        return Value{};
+    });
+    g.method("setRider", [](Vm&, const Value&, Args) { return Value{}; });
+    g.method("addCloset", [closet](Vm&, const Value&, Args a) {
+        if (!a.empty() && !a[0].is_nil()) closet->owned_closet.insert(arg_int(a, 0));
+        return Value{};
+    });
+    g.method("findCloset", [closet](Vm&, const Value&, Args a) {
+        if (a.empty() || a[0].is_nil()) return number(0);
+        return number(closet->owned_closet.count(arg_int(a, 0)) > 0 ? 1 : 0);
+    });
+    g.method("clearNewCloset", [](Vm&, const Value&, Args) { return Value{}; });
     // The race being set up.
     RaceRequest* q = &s->race;
     field(g, "course_code", &q->course), field(g, "race_code", &q->race), field(g, "game_code", &q->game);
@@ -1823,6 +1886,46 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
     }
     make_class(menu, "MSound")->construct = [n](Vm&, Args) { return n->make_sound(); };
     make_class(menu, "MOption")->construct = [n](Vm&, Args) { return n->make_option(); };
+    {
+        struct EquipRegistry {
+            std::map<std::string, s32> code_to_id;
+            std::vector<std::string> id_to_code;
+        };
+        auto reg = std::make_shared<EquipRegistry>();
+        auto cls = make_class(menu, "MRider");
+        cls->construct = [](Vm&, Args) {
+            auto o = std::make_shared<Object>("MRider");
+            for (const char* slot : {"helmetID", "suitID", "jacketID", "pantsID", "glovesID", "bootsID"}) o->set(slot, Value{});
+            o->method("clearRiderSetID", [](Vm&, const Value& self, Args) {
+                if (auto obj = self.as<Object>())
+                    for (const char* slot : {"helmetID", "suitID", "jacketID", "pantsID", "glovesID", "bootsID"}) obj->set(slot, Value{});
+                return Value{};
+            });
+            o->method("getRiderSet", [](Vm&, const Value&, Args) { return Value{}; });
+            return object_value(o);
+        };
+        static_fn(*cls, "getEquipmentIDByModelCode", [reg](Vm&, const Value&, Args a) {
+            const std::string code = arg_text(a, 0);
+            if (code.empty()) return Value{};
+            auto it = reg->code_to_id.find(code);
+            if (it == reg->code_to_id.end()) {
+                const s32 id = s32(reg->id_to_code.size()) + 1;
+                reg->id_to_code.push_back(code);
+                it = reg->code_to_id.emplace(code, id).first;
+            }
+            return number(it->second);
+        });
+        static_fn(*cls, "getEquipmentModelCode", [reg](Vm&, const Value&, Args a) {
+            const s32 id = arg_int(a, 0);
+            if (id >= 1 && size_t(id - 1) < reg->id_to_code.size()) return text(reg->id_to_code[size_t(id - 1)]);
+            return text("");
+        });
+        static_fn(*cls, "getEquipmentName", [reg](Vm&, const Value&, Args a) {
+            const s32 id = arg_int(a, 0);
+            if (id >= 1 && size_t(id - 1) < reg->id_to_code.size()) return text(reg->id_to_code[size_t(id - 1)]);
+            return text("");
+        });
+    }
     make_class(menu, "MShell")->construct = [](Vm&, Args) {
         auto shell = std::make_shared<Object>("MShell");
         for (const char* nothing : {"putMessage", "execute", "getCandidates"}) shell->method(nothing, [](Vm&, const Value&, Args) { return Value{}; });
@@ -2076,24 +2179,32 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
         // +0x08 u32 price, +0x0C s16 model year, +0x0E country, +0x0F maker, +0x10 tuner,
         // +0x11 category (0 to 99; from 100 a car not shown in the lists), +0x12 flags (bit 0
         // not for sale, bit 2 not in races, bit 5 a test car), +0x14 the open-top kind.
+        // Tourist Trophy inserts u16 displacement_cc at +0x0E..+0x0F (row size 27 = 0x1B),
+        // shifting country..open_top by +2 bytes (+0x10..+0x16).
         auto row = [d, n](Args a) {
             d->get(n->config);
             return d->car_row(arg_text(a, 0));
         };
-        auto byte_at = [row](size_t at) { return [row, at](Vm&, const Value&, Args a) {
+        auto car_off = [](ByteSpan r, size_t gt4_at) -> size_t {
+            return (gt4_at >= 0x0E && r.size() >= 0x1B) ? gt4_at + 2 : gt4_at;
+        };
+        auto byte_at = [row, car_off](size_t at) { return [row, car_off, at](Vm&, const Value&, Args a) {
             const ByteSpan r = row(a);
-            return number(r.size() > at ? r[at] : 0);
+            const size_t o = car_off(r, at);
+            return number(r.size() > o ? r[o] : 0);
         }; };
-        auto flag = [row](int bit) { return [row, bit](Vm&, const Value&, Args a) {
+        auto flag = [row, car_off](int bit) { return [row, car_off, bit](Vm&, const Value&, Args a) {
             const ByteSpan r = row(a);
-            return number(r.size() > 0x12 ? (r[0x12] >> bit) & 1 : 0);
+            const size_t o = car_off(r, 0x12);
+            return number(r.size() > o ? (r[o] >> bit) & 1 : 0);
         }; };
-        auto named = [row, d](size_t at, std::map<int, std::string> ProgramTables::*list, const char* none, int modulo) {
-            return [row, d, at, list, none, modulo](Vm&, const Value&, Args a) {
+        auto named = [row, car_off, d](size_t at, std::map<int, std::string> ProgramTables::*list, const char* none, int modulo) {
+            return [row, car_off, d, at, list, none, modulo](Vm&, const Value&, Args a) {
                 const ByteSpan r = row(a);
-                if (r.size() <= at) return text(none);
+                const size_t o = car_off(r, at);
+                if (r.size() <= o) return text(none);
                 const std::map<int, std::string>& names = d->names.*list;
-                const auto it = names.find(modulo ? r[at] % modulo : r[at]);
+                const auto it = names.find(modulo ? r[o] % modulo : r[o]);
                 return text(it == names.end() ? none : it->second);
             };
         };
@@ -2110,9 +2221,10 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
         static_fn(*cls, "GetCountry", named(0x0E, &ProgramTables::countries, "none", 0));
         static_fn(*cls, "GetCategory", named(0x11, &ProgramTables::categories, "no categorised", 100));
         static_fn(*cls, "GetCarLogoName", named(0x10, &ProgramTables::tuners, "none", 0));
-        static_fn(*cls, "IsStrange", [row](Vm&, const Value&, Args a) {
+        static_fn(*cls, "IsStrange", [row, car_off](Vm&, const Value&, Args a) {
             const ByteSpan r = row(a);
-            return number(r.size() > 0x11 && r[0x11] >= 100);
+            const size_t o = car_off(r, 0x11);
+            return number(r.size() > o && r[o] >= 100);
         });
         // (Ours: a mod's car takes its type from its donor, and type 2 only keeps the driver and the open body in a full field here:
         // the menus' limits for those cars, no event halls and a grid of two, are the disc's cars' alone.)
@@ -2223,7 +2335,8 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
             opponents::PickInput in;
             in.player_label = player->label;
             const ByteSpan row = d->car_row(player->label);
-            in.player_category = row.size() > 0x11 ? row[0x11] : 0;
+            const size_t p_cat = row.size() >= 0x1B ? 0x13u : 0x11u;
+            in.player_category = row.size() > p_cat ? row[p_cat] : 0;
             in.any_category = spec_ii->any_category;
             sim::Equipment eq;
             std::memcpy(eq.bytes.data(), player->record().active(), sim::Equipment::kSize);
@@ -2239,8 +2352,9 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
             in.dirt = a.size() > 5 && arg_int(a, 5) != 0;
             in.category = [d](const std::string& label, int& c) {
                 const ByteSpan r = d->car_row(label);
-                if (r.size() <= 0x11) return false;
-                c = r[0x11];
+                const size_t o = r.size() >= 0x1B ? 0x13u : 0x11u;
+                if (r.size() <= o) return false;
+                c = r[o];
                 return true;
             };
             in.score = [d](const std::string& label) {
@@ -2261,7 +2375,8 @@ void install_game_natives(Runtime& rt, script::Module& menu) {
             // getColorNum (0x445828): the paints, less the last when the car's row hides it.
             in.paints = [d](const std::string& label) {
                 const ByteSpan r = d->car_row(label);
-                return int(d->spec(label).paints.size()) - (r.size() > 0x12 && (r[0x12] & 2) ? 1 : 0);
+                const size_t f = r.size() >= 0x1B ? 0x14u : 0x12u;
+                return int(d->spec(label).paints.size()) - (r.size() > f && (r[f] & 2) ? 1 : 0);
             };
             std::vector<Value> out;
             for (const opponents::Pick& p : opponents::pick(in, np->random)) out.push_back(Value::array({text(p.car), number(p.paint)}));

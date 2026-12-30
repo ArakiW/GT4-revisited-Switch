@@ -373,6 +373,9 @@ struct GameState {
     // diary sets it (0x42F0E0), as does setNeedSave.
     bool need_save = false;
     bool during_quick_menu = false;
+    // Tourist Trophy rider profile (0..3: RacingA, RacingB, StreetA, StreetB) and riding form index.
+    int current_rider = 0;
+    int current_riding_form = 0;
 
     // A race sequence (the menus left for a race, until they are back): what its result routines
     // keep between its runs. A sequence starts when the scripts that asked for it finish.

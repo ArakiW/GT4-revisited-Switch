@@ -7,6 +7,8 @@
 #include "sim/exact/build_math.h"
 #include "gt4r/sim/program.h"
 
+#include <cmath>
+
 
 namespace gt4r::sim::rules {
 
@@ -221,6 +223,12 @@ BodyGlobals body_globals(const Program& program) {
             g.rebound_knee[a] = gt3r::ee::int_to_f(program.b(S + 0x109 + a)) * hundredth;
             g.rebound_share[a] = gt3r::ee::int_to_f(program.b(S + 0x10B + a)) / hundred;
         }
+    if (program.tourist_trophy()) {
+        // CORE.TT 0x575944..0x575958: motorcycle roll terms (rider lean authority 2800 N*m to overcome
+        // peak cornering centrifugal torque ~1500 N*m, CG/crown arm 0.58 m, centrifugal lever 0.58 m,
+        // damped front steer-rate gyro feedback 0.14 to prevent high-speed weave/tank-slapper).
+        g.in_line = {F(2800.0f), F(0.58f), F(0.58f), F(0.14f), F(0.45f), F(0.55f)};
+    }
     g.damp = speed_damp_tables(program); // (as the race's start builds them, 0x3F2390; the image holds 0)
     return g;
 }
@@ -482,11 +490,14 @@ void attitude(ex::Car& c, BodyExtra& x, const ChassisExtra& ch, const TireExtra&
     for (int w = 0; w < n; ++w) s[l.axle[size_t(w)] & 3] = s[l.axle[size_t(w)] & 3] + c.body_force[size_t(w)];
     for (int w = 0; w < n; ++w) s[l.axle[size_t(w)] & 3] = s[l.axle[size_t(w)] & 3] + damper_of(w);
     F rate = c.pitch_rate + (((s[0] * c.p.pitch_lever[0]) - (s[1] * c.p.pitch_lever[1])) + moment) * dt;
+    if (l.kind == 1) rate = rate - rate * (F(4.0f) * dt); // chassis pitch damping for 2-wheel fork/swingarm
     if (kPitchRate < rate) rate = kPitchRate;
     else if (rate < -kPitchRate) rate = -kPitchRate;
     F angle = c.pitch + rate * dt;
-    if (angle < -kAngle) angle = -kAngle, rate = k0;
-    else if (kAngle < angle) angle = kAngle, rate = k0;
+    const F pitch_lo = l.kind == 1 ? F(-0.16f) : -kAngle;
+    const F pitch_hi = l.kind == 1 ? F(0.18f) : kAngle;
+    if (angle < pitch_lo) angle = pitch_lo, rate = k0;
+    else if (pitch_hi < angle) angle = pitch_hi, rate = k0;
     c.pitch = angle, c.pitch_rate = rate;
     // Roll: the same by side (left plus, right minus) per axle.
     s = {};
@@ -520,14 +531,24 @@ void attitude(ex::Car& c, BodyExtra& x, const ChassisExtra& ch, const TireExtra&
         lean = lean + (g.in_line[3] * spin[0]) * x.in_line_x480;
         lean = lean + (g.in_line[4] * spin[0]) * c.yaw_rate;
         lean = lean + (g.in_line[5] * spin[1]) * c.yaw_rate;
+        // Motorcycle roll-rate damping (speed-scaled steering damper stability + low-speed foot-down upright hold).
+        const float spd = std::fabs(c.speed.host());
+        const float damp = 640.0f + std::min(spd * 6.0f, 360.0f);
+        lean = lean - F(c.roll_rate.host() * damp);
+        if (c.hold != 0 || c.race_hold != 0 || spd < 4.0f) {
+            const float blend = (c.hold != 0 || c.race_hold != 0) ? 1.0f : (1.0f - spd * 0.25f);
+            const float err = c.roll.host() - c.ground_roll.host();
+            lean = lean - F((err * 3600.0f + c.roll_rate.host() * 520.0f) * blend);
+        }
         s[1] = s[1] + lean, s[0] = s[0] + lean;
     }
     rate = c.roll_rate + ((s[0] * c.p.roll_lever[0]) + (s[1] * c.p.roll_lever[1])) * dt;
     if (kRollRate < rate) rate = kRollRate;
     else if (rate < -kRollRate) rate = -kRollRate;
     angle = c.roll + rate * dt;
-    if (angle < -kAngle) angle = -kAngle, rate = k0;
-    else if (kAngle < angle) angle = kAngle, rate = k0;
+    const F roll_lim = l.kind == 1 ? F(0.94f) : kAngle; // 54 deg knee-down sportbike lean vs 45 deg car cap
+    if (angle < -roll_lim) angle = -roll_lim, rate = k0;
+    else if (roll_lim < angle) angle = roll_lim, rate = k0;
     c.roll = angle, c.roll_rate = rate;
     rules::body_axes(c);
     // Heave.

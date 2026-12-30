@@ -11,6 +11,7 @@
 #include "sim/exact/build_math.h"
 #include "sim/exact/car_fields.h"
 
+#include <algorithm>
 #include <vector>
 
 #include <cmath>
@@ -293,8 +294,8 @@ void tire(const Spec& s, const Program& program, ParamBlock& p, u32 a) {
     }
     if (const u8 pc = s.b(0x1E4 + a); pc != 0 && pc != 100) p.set_f(width, p.f(width) * (int_to_f(pc) / kHundred));
     // A special car's tires: the program's row (0x359F20, by the spec's byte +0x23): front width +0x04, radius +0x00; rear
-    // +0x0C, +0x08; the sidewall half the width.
-    if (special_car(s)) {
+    // +0x0C, +0x08; the sidewall half the width. Tourist Trophy motorcycles carry their real tire dimensions in SpecDB.
+    if (!program.tourist_trophy() && special_car(s)) {
         const u32 row = special_row(s.b(0x23));
         p.set_w(width, program.w(row + (a ? 0x0C : 0x04)));
         p.set_w(radius, program.w(row + (a ? 0x08 : 0x00)));
@@ -361,18 +362,19 @@ void driveline(Spec& s, const Program& program, ParamBlock& p, ConvertGlobals* g
         }
     }
     // (0x34ABC8: a gearbox whose ratios the converter makes, spec +0x156 and +0x157; the spec builder leaves +0x156 0.)
-    // The gearbox: its gears and kind (5 is 2, 6 is 0; at most 9 gears; a one-speed box one gear; a stepless box of kind 1
-    // with fewer than two gears is 0).
+    // The gearbox: its gears and kind (5 is 2, 6 is 0; TT 7 is stepless CVT 1; at most 9 gears; a one-speed box one gear;
+    // a stepless box of kind 1 with fewer than two gears is 0).
     p.set_b(kD + 2, s.b(0x155));
     p.set_b(kD + 0x12, s.b(0x158));
     if (s.b(0x158) == 5) p.set_b(kD + 0x12, 2);
     else if (s.b(0x158) == 6) p.set_b(kD + 0x12, 0);
+    else if (program.tourist_trophy() && s.b(0x158) == 7) p.set_b(kD + 0x12, 1);
     {
         const u8 gears = p.b(kD + 2);
         if (!(gears < 10)) p.set_b(kD + 2, 9);
         else if (p.b(kD + 0x12) == 3) {
             if (gears != 1) p.set_b(kD + 2, 1);
-        } else if (s.b(0x158) == 1 && gears < 2) p.set_b(kD + 0x12, 0);
+        } else if (p.b(kD + 0x12) == 1 && gears < 2) p.set_b(kD + 0x12, 0);
     }
     // The ratios: reverse and the forward gears' words x 0.001 (3.5 and 4.0 below 100; a later gear below 100 ends the box
     // a gear before it) x the final drive (x 0.001; 4.0 below 500), reverse negative.
@@ -516,6 +518,7 @@ void damper_fit(F v1, F f1, F v2, F f2, F& t, F& o, F& g) {
 }
 
 void suspension(const Spec& s, const Program& program, ParamBlock& p, u32 at, u32 blk, u8 ratio) {
+    if (program.tourist_trophy() && ratio == 0) ratio = 100;
     const F mr = int_to_f(ratio) * kCenti;
     p.set_f(at + 0x14, (int_to_f(s.b(blk)) * F::raw(0x4474FFFE)) * mr);
     // The online public test's converter (0x224338, called with its flag set) takes the motion ratio twice: the spring's
@@ -523,7 +526,7 @@ void suspension(const Spec& s, const Program& program, ParamBlock& p, u32 at, u3
     const bool twice = program.release() == Release::OnlineTest;
     if (twice) p.set_f(at + 0x14, p.f(at + 0x14) * mr);
     p.set_f(at + 0x14, europe_share(program, 0x151, p.f(at + 0x14)));
-    const F scale = kHundred / int_to_f(ratio);
+    const F scale = ratio ? kHundred / int_to_f(ratio) : kOne;
     const bool linear = program.b(Program::kStatic + 0x101) != 0;
     for (u32 k = 0; k < 2; ++k) {
         const u32 b = blk + 4 + 4 * k;
@@ -546,6 +549,33 @@ void suspension(const Spec& s, const Program& program, ParamBlock& p, u32 at, u3
     p.set_f(at + 0x38, int_to_f(s.b(blk + 3)) * kQuarter);
     p.set_f(at + 0x3C, (int_to_f(s.b(blk + 3)) * kQuarter) * kG);
     p.set_f(at + 0x40, (int_to_f(s.b(blk + 0x0D)) * F::raw(0x41200000)) * kG);
+    if (program.tourist_trophy()) {
+        // Motorcycle fork / monoshock spring rate (~16–24 kN/m), unsprung wheel mass (~10–14 kg),
+        // and fallback hydraulic damping if SpecDB bytes omit damper curves.
+        const float k_cur = p.f(at + 0x14).host();
+        if (!(k_cur >= 8000.0f && k_cur <= 45000.0f)) p.set_f(at + 0x14, F(at == 0x308 ? 18000.0f : 24000.0f));
+        const float wm = p.f(at + 0x38).host();
+        if (!(wm >= 6.0f && wm <= 25.0f)) {
+            const float def_wm = at == 0x308 ? 10.0f : 14.0f;
+            p.set_f(at + 0x38, F(def_wm));
+            p.set_f(at + 0x3C, F(def_wm) * kG);
+        }
+        for (u32 k = 0; k < 2; ++k) {
+            const u32 o = at + 0x18 + 0x0C * k;
+            if (p.f(o + 8) == kZero) {
+                const F v1 = F(0.05f), v2 = F(0.30f);
+                const F f1 = F(k == 0 ? 260.0f : 340.0f);
+                const F f2 = F(k == 0 ? 1100.0f : 1500.0f);
+                if (linear) {
+                    p.set_f(o, v1), p.set_f(o + 4, f1), p.set_f(o + 8, v2), p.set_f(at + 0x48 + 4 * k, f2);
+                } else {
+                    F t, oo, g;
+                    damper_fit(v1, f1, v2, f2, t, oo, g);
+                    p.set_f(o, t), p.set_f(o + 4, oo), p.set_f(o + 8, g);
+                }
+            }
+        }
+    }
 }
 
 void travel(const Spec& s, const Program& program, ParamBlock& p, u32 a) {
@@ -574,6 +604,17 @@ void travel(const Spec& s, const Program& program, ParamBlock& p, u32 a) {
     const F droop = xs + int_to_f(s.b(0x94 + a)) * kMilli;
     p.set_f(S + 0x08, droop);
     if (hang < droop) p.set_f(S + 0x08, hang);
+    if (program.tourist_trophy()) {
+        // Ensure clean motorcycle fork/shock travel around static sag (~120mm bump, ~70mm droop).
+        const float xsf = xs.host();
+        const float lim = p.f(S + 0x04).host();
+        const float drp = p.f(S + 0x08).host();
+        if (!(lim < xsf - 0.04f)) {
+            p.set_f(S + 0x04, F(xsf - 0.11f));
+            p.set_f(S + 0x00, F(xsf - 0.08f));
+        }
+        if (!(drp > xsf + 0.03f)) p.set_f(S + 0x08, F(xsf + 0.06f));
+    }
 }
 
 // ---- the tire records (0x361570 with 0x361008, 0x361220, 0x353800, 0x3613D8; 0x361798) ----
@@ -988,8 +1029,10 @@ void convert(Spec s, const Program& program, const rules::Tables& race, const Co
     F front = int_to_f(s.b(0x22)) * kCenti;
     p.set_f(0x00, int_to_f(s.sh(0x12)) * kMilli);
     p.set_f(0x04, int_to_f(s.sh(0x14)) * kMilli);
+    const bool tt = program.tourist_trophy();
+    const bool is_special = !tt && special_car(s);
     p.set_f(0x18, int_to_f(s.sh(0x1A)) * kMilli);
-    if (special_car(s)) p.set_f(0x18, sp(0x74));
+    if (is_special) p.set_f(0x18, sp(0x74));
     F yaw_extra = kZero;
     // Ballast: the mass, and the front's share and the yaw inertia moved by its place.
     if (s.b(0x05) != 0) {
@@ -1009,7 +1052,7 @@ void convert(Spec s, const Program& program, const rules::Tables& race, const Co
         const F front_d = wb - rear_d;
         p.set_f(0x10, front_d);
         p.set_f(0x50, (-(front_d - rear_d)) * kHalf);
-        if (special_car(s)) p.set_f(0x50, -((sp(0x14) * rear) + (sp(0x70) * front)));
+        if (is_special) p.set_f(0x50, -((sp(0x14) * rear) + (sp(0x70) * front)));
     }
     p.set_f(0x00, p.f(0x00) - p.f(0x50));
     p.set_f(0x04, p.f(0x04) + p.f(0x50));
@@ -1163,10 +1206,12 @@ void convert(Spec s, const Program& program, const rules::Tables& race, const Co
         const F wb = p.f(0x18), ht = p.f(0x28);
         p.set_f(0x10C, gt3r::sim::exact::atan2(b, wb, wb - ht) / F::raw(0x3F490FD9));
         p.set_f(0x110, gt3r::sim::exact::atan2(b, wb, wb + ht) / F::raw(0x3F490FD9));
-        if (s.b(0x29) == 0) p.set_w(0x1004, 0);
-        else {
+        if (s.b(0x29) == 0) {
+            if (tt) p.set_f(0x1004, gt3r::ee::sin(F(0.42f))); // ~24 deg motorcycle fork rake
+            else p.set_w(0x1004, 0);
+        } else {
             F ang = int_to_f(s.b(0x29)) * kDegree;
-            if (special_car(s)) ang = sp(0x30);
+            if (is_special) ang = sp(0x30);
             p.set_f(0x1004, gt3r::ee::sin(ang));
         }
         // Each axle's toe (atan2 of its offset over the tire's radius), camber, camber gain over travel, the camber's grip
@@ -1183,13 +1228,29 @@ void convert(Spec s, const Program& program, const rules::Tables& race, const Co
     // The inertias: yaw (the byte x 100, 6,000 when 0, with the ballast's), its inverse (of the yaw without the ballast),
     // pitch and roll (x 100; 4,000 and 2,000 when 0) and the levers.
     F yaw = s.b(0x24) ? europe_share(program, 0x14E, int_to_f(s.b(0x24)) * kHundred) : F::raw(0x45BB8000);
-    p.set_f(0x114, yaw);
-    if (s.b(0x05) != 0) p.set_f(0x114, yaw + yaw_extra);
-    p.set_f(0x118, kOne / yaw);
-    const F pitch = s.b(0x25) ? europe_share(program, 0x14F, int_to_f(s.b(0x25)) * kHundred) : F::raw(0x457A0000);
-    p.set_f(0x11C, p.f(0x10) / pitch), p.set_f(0x120, p.f(0x14) / pitch);
-    const F roll = s.b(0x26) ? europe_share(program, 0x150, int_to_f(s.b(0x26)) * kHundred) : F::raw(0x44FA0000);
-    p.set_f(0x124, p.f(0x28) / roll), p.set_f(0x128, p.f(0x2C) / roll);
+    F pitch = s.b(0x25) ? europe_share(program, 0x14F, int_to_f(s.b(0x25)) * kHundred) : F::raw(0x457A0000);
+    F roll = s.b(0x26) ? europe_share(program, 0x150, int_to_f(s.b(0x26)) * kHundred) : F::raw(0x44FA0000);
+    if (tt && p.b(0x30) == 1) {
+        // Motorcycle + rider inertias: preserve SpecDB's yaw/pitch inertia (~600 N*m^2 in GT4 units,
+        // preventing oversteer snap-spins on high-power sportbikes) while scaling roll inertia to match
+        // rider lean torque authority (roll_lever = 0.5 / I_roll so s[0]*rl + s[1]*rl = lean / I_roll).
+        const float ms = std::clamp(p.f(0x48).host() / 250.0f, 0.55f, 2.2f);
+        if (yaw.host() < 550.0f) yaw = F(600.0f * std::max(ms, 0.90f));
+        if (pitch.host() < 500.0f) pitch = F(580.0f * std::max(ms, 0.85f));
+        roll = F(220.0f * ms);
+        p.set_f(0x114, yaw);
+        if (s.b(0x05) != 0) p.set_f(0x114, yaw + yaw_extra);
+        p.set_f(0x118, kOne / yaw);
+        p.set_f(0x11C, p.f(0x10) / pitch), p.set_f(0x120, p.f(0x14) / pitch);
+        const F rlev = kHalf / roll;
+        p.set_f(0x124, rlev), p.set_f(0x128, rlev);
+    } else {
+        p.set_f(0x114, yaw);
+        if (s.b(0x05) != 0) p.set_f(0x114, yaw + yaw_extra);
+        p.set_f(0x118, kOne / yaw);
+        p.set_f(0x11C, p.f(0x10) / pitch), p.set_f(0x120, p.f(0x14) / pitch);
+        p.set_f(0x124, p.f(0x28) / roll), p.set_f(0x128, p.f(0x2C) / roll);
+    }
     // 0x360A78: the dampers' square-law table.
     if (g) {
         const u32 S = Program::kStatic;
@@ -1208,7 +1269,9 @@ void convert(Spec s, const Program& program, const rules::Tables& race, const Co
     // more than 3 cm; the center of gravity's height, the weight, the roll center and the load transfers.
     for (u32 a = 0; a < 2; ++a) {
         const s16 mm = s.sh(0x9A + 2 * a);
-        p.set_f(0x40 + 4 * a, mm != 0 ? int_to_f(mm) * kMilli : int_to_f(s.b(0x8A + a)) * kMilli);
+        F rh = mm != 0 ? int_to_f(mm) * kMilli : int_to_f(s.b(0x8A + a)) * kMilli;
+        if (tt && rh.host() < 0.25f) rh = F(0.41f);
+        p.set_f(0x40 + 4 * a, rh);
     }
     if (p.b(0x1077) == 7 && program.release() != Release::Japan) {
         F d = p.f(0x40) - p.f(0x44);
@@ -1216,14 +1279,16 @@ void convert(Spec s, const Program& program, const rules::Tables& race, const Co
         if (F::raw(0x3CF5C28F) < d) p.set_f(0x1084, kZero), p.set_b(0x1077, 0);
     }
     {
-        const F cg = p.f(0x40) * p.f(0x24) + p.f(0x44) * p.f(0x20);
+        F cg = p.f(0x40) * p.f(0x24) + p.f(0x44) * p.f(0x20);
+        if (tt) cg = F(0.54f);
         p.set_f(0x3C, cg);
         p.set_f(0x103C, p.f(0x48) * kG);
-        const F rc = int_to_f(s.b(0x27)) * kMilli;
+        F rc = int_to_f(s.b(0x27)) * kMilli;
+        if (tt && rc.host() < 0.05f) rc = F(0.20f);
         p.set_f(0x1060, rc);
         const F h = (rc + cg) * kHalf;
         p.set_f(0x38, h / p.f(0x18));
-        p.set_f(0x34, h / p.f(0x1C));
+        p.set_f(0x34, kZero < p.f(0x1C) ? h / p.f(0x1C) : kZero);
     }
     // The sprung mass; its share of the load transfers; the static loads; the axles' load shares.
     {

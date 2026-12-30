@@ -1,5 +1,5 @@
 diff --git a/cmake/Dependencies.cmake b/cmake/Dependencies.cmake
-index 07e6c86..40d88d5 100644
+index 07e6c868..40d88d5d 100644
 --- a/cmake/Dependencies.cmake
 +++ b/cmake/Dependencies.cmake
 @@ -183,7 +183,7 @@ endif()
@@ -11,8 +11,232 @@ index 07e6c86..40d88d5 100644
    set(_gt3r_shader_mods_default OFF)
  else()
    set(_gt3r_shader_mods_default ON)
+diff --git a/src/app/app.cpp b/src/app/app.cpp
+index 5e4a5926..cbd767bd 100644
+--- a/src/app/app.cpp
++++ b/src/app/app.cpp
+@@ -12,12 +12,15 @@
+ #include "app/updates.h"
+ #include "app/screen_race.h"
+ 
++#include "base/engine_handoff.h"
+ #include "base/flight_recorder.h"
+ #include "base/frame_clock.h"
+ #include "base/log.h"
+ #include "base/log_file.h"
+ #include "base/screen_stack.h"
++#if !defined(SDL_PLATFORM_SWITCH)
+ #include "platform/crash_handlers.h"
++#endif
+ #include "disc/region.h"
+ #include "gt3r_version.h"
+ #include "formats/png_reader.h"
+@@ -88,7 +91,7 @@ void set_window_icon(SDL_Window* window) {
+ 
+ #if !defined(SDL_PLATFORM_ANDROID)
+ const SDL_DialogFileFilter kDiscFilters[] = {
+-    {"PS2 disc images", "iso;chd"},
++    {"PS2 disc images", "iso;chd;gt4d"},
+     {"All files", "*"},
+ };
+ #endif
+@@ -98,6 +101,13 @@ const SDL_DialogFileFilter kDiscFilters[] = {
+ // Android's content:// are kept as they are.
+ std::string absolute_disc_path(const std::string& path) {
+     if (path.empty() || path.find("://") != std::string::npos) return path;
++    // Nintendo Switch libnx device paths ("sdmc:/...", "romfs:/...", "dlc3:/...") are already
++    // absolute; repair any legacy leading slash ("/sdmc:/...") and never let std::filesystem
++    // prepend "/" onto them.
++    if (path.size() > 2 && path[0] == '/' && path.find(":/", 1) != std::string::npos)
++        return path.substr(1);
++    if (const size_t colon = path.find(":/"); colon != std::string::npos && colon > 1)
++        return path;
+     std::error_code ec;
+     std::filesystem::path p(std::u8string(path.begin(), path.end())); // UTF-8 on every platform
+     if (p.is_absolute()) return path;
+@@ -122,7 +132,9 @@ bool App::init(int argc, char** argv) {
+         log_file::open(dir);
+     }
+     flight_recorder::record("app", "init %s", GT3R_VERSION);
++#if !defined(SDL_PLATFORM_SWITCH)
+     if (const char* c = SDL_getenv("GT3R_CRASH_TEST")) platform::crash_test(c); // platform/crash_handlers.h
++#endif
+     // gt3r [disc.iso] [--browse <path in GT3.VOL>] [--screen <name>] [--shot <out.png>]
+     // Platforms without a command line (Android) can put one argument per line
+     // in <user data>/args.txt. --env NAME=value sets the testing variables where there are none.
+@@ -261,6 +273,9 @@ bool App::init(int argc, char** argv) {
+     // [video] fullscreen = on at start), leaving no way out but F11.
+     SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_MENU_VISIBILITY, "1");
+     SDL_WindowFlags win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
++#if defined(__SWITCH__)
++    win_flags |= SDL_WINDOW_OPENGL;
++#endif
+ #if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+     win_flags |= SDL_WINDOW_FULLSCREEN; // immersive: hide system bars
+ #endif
+@@ -300,8 +315,15 @@ bool App::init(int argc, char** argv) {
+     bool use_gpu = gpu_cfg != "0" && gpu_cfg != "off";
+     gpu_opts.gles = gpu_cfg == "gles" || gpu_cfg == "gles_driver";
+     gpu_opts.angle = gpu_cfg != "gles_driver";
++#if defined(SDL_PLATFORM_SWITCH)
++    gpu_opts.gles = true;
++    gpu_opts.angle = false;
++    gpu_opts.msaa = config_.get("video", "msaa") ? render::msaa_setting(config_, true) : 1;
++    gpu_opts.anisotropy = config_.get("video", "anisotropy") ? std::atoi(config_.get("video", "anisotropy")->c_str()) : 2;
++#else
+     gpu_opts.msaa = render::msaa_setting(config_, platform::is_mobile());
+     if (auto v = config_.get("video", "anisotropy")) gpu_opts.anisotropy = std::atoi(v->c_str());
++#endif
+     gpu_opts.texture_compression = texture_compression();
+     gpu_opts.scenery_sort = render::scenery_sort_on(scenery_sort(), platform::is_mobile());
+     gpu_opts.stencil = render::wants_per_pixel(car_reflections(), platform::is_mobile()); // (the cars' reflections per pixel)
+@@ -445,6 +467,8 @@ bool App::init(int argc, char** argv) {
+     });
+ #if GT3R_XR
+     platform::set_game_file_browser_first(xr_ != nullptr);
++#elif defined(SDL_PLATFORM_SWITCH)
++    platform::set_game_file_browser_first(true);
+ #endif
+     memory_log_.startup(SDL_GetTicksNS());
+     if (device_test) { // the test's copy: its scene only
+@@ -634,6 +658,13 @@ void App::measure_disc_music() {
+ 
+ std::string App::open_disc(const std::string& path) {
+     const std::string full = absolute_disc_path(path);
++    if (probe_disc_engine(full) == DiscEngine::Gt4) {
++        LOG_INFO("Detected GT4/Tourist Trophy disc %s; requesting handoff to GT4R engine", full.c_str());
++        request_engine_handoff(DiscEngine::Gt4, full);
++        last_error_.clear();
++        failed_disc_path_.clear();
++        return "";
++    }
+     try {
+         auto disc = Disc::open(full);
+         close_disc();
+@@ -641,6 +672,9 @@ std::string App::open_disc(const std::string& path) {
+         // (the Vfs keeps its disc: readers hold the Vfs, which reads the disc's volume)
+         vfs_ = std::shared_ptr<Vfs>(new Vfs(&disc_->volume()), [disc = disc_](Vfs* v) { delete v; });
+         vfs_->scan_mods(mods_dir(), &config_);
++#if defined(SDL_PLATFORM_SWITCH)
++        if (switch_dlc_mounted(4) && host_is_directory("dlc4:/mods")) vfs_->scan_mods("dlc4:/mods", &config_, true);
++#endif
+         apply_mod_shaders(); // (compiled on a thread: the Building shaders page counts them)
+         pcsx2_relister_.start(*vfs_);
+         race::prepare_program_data(*vfs_); // on a thread, while the menus open
+@@ -668,10 +702,19 @@ std::string App::open_disc(const std::string& path) {
+ }
+ 
+ std::vector<std::string> App::recent_discs() const {
+-    std::vector<std::string> list = platform::load_recent_discs(config_);
++    std::vector<std::string> list;
++    for (const std::string& p : platform::load_recent_discs(config_))
++        if (!is_unmounted_optional_dlc_path(p)) list.push_back(p);
+     // Configs from before the recent list: the remembered disc is the first entry.
+     if (list.empty())
+-        if (auto d = config_.get("game", "disc"); d && !d->empty()) list.push_back(*d);
++        if (auto d = config_.get("game", "disc"); d && !d->empty() && !is_unmounted_optional_dlc_path(*d)) list.push_back(*d);
++    for (const std::string& shared : scan_shared_discs()) {
++        if (is_unmounted_optional_dlc_path(shared)) continue;
++        bool dup = false;
++        for (const std::string& existing : list)
++            if (platform::same_disc_path(existing, shared)) { dup = true; break; }
++        if (!dup) list.push_back(shared);
++    }
+     return list;
+ }
+ 
+@@ -779,6 +822,10 @@ double App::frame_rate_cap() const {
+ }
+ 
+ render::FrameRateTarget App::frame_rate_target() const {
++#if defined(SDL_PLATFORM_SWITCH)
++    if (!config_.get("video", "frame_rate_target") && !config_.get("video", "limit_60fps"))
++        return render::FrameRateTarget::Fps60;
++#endif
+     return render::frame_rate_target_setting(config_, platform::is_mobile());
+ }
+ 
+@@ -887,6 +934,10 @@ void App::set_aspect(platform::Aspect a) {
+ render::CarDetail App::car_detail() const {
+     if (const auto v = device_value("car_detail"))
+         if (const auto d = render::parse_car_detail(*v)) return *d;
++#if defined(SDL_PLATFORM_SWITCH)
++    if (!config_.get("video", "car_detail") && !config_.get("video", "full_car_detail"))
++        return render::CarDetail::Original;
++#endif
+     return render::car_detail_setting(config_, platform::is_mobile());
+ }
+ 
+@@ -913,7 +964,11 @@ bool App::per_pixel_reflections() const {
+ bool App::generate_mod_lods() const { return render::generate_mod_lods_setting(config_); }
+ 
+ std::string App::depth_of_field() const {
++#if defined(SDL_PLATFORM_SWITCH)
++    return to_lower(config_.get("video", "depth_of_field").value_or("off"));
++#else
+     return to_lower(config_.get("video", "depth_of_field").value_or(platform::is_mobile() ? "off" : "high"));
++#endif
+ }
+ 
+ bool App::sharp_menu_models() const {
+@@ -933,13 +988,21 @@ SDL_Point App::menu_model_size() const {
+ }
+ 
+ bool App::showroom_wheels() const {
++#if defined(SDL_PLATFORM_SWITCH)
++    return to_lower(config_.get("video", "showroom_wheels").value_or("off")) == "on";
++#else
+     return to_lower(config_.get("video", "showroom_wheels").value_or(platform::is_mobile() ? "off" : "on")) == "on";
++#endif
+ }
+ 
+ bool App::dynamic_resolution() const {
+     if (const auto v = config_.get("video", "dynamic_resolution")) return to_lower(*v) == "on";
++#if defined(SDL_PLATFORM_SWITCH)
++    return true;
++#else
+     const auto* f = device_test_result();
+     return platform::is_mobile() || (f && f->result->calibrated() && scale_auto_);
++#endif
+ }
+ 
+ void App::set_dynamic_resolution(bool on) {
+@@ -1176,6 +1239,7 @@ SDL_AppResult App::iterate() {
+     if (!chosen.empty()) {
+         const bool switching = disc_ != nullptr; // from the library: straight to the title menu
+         last_error_ = open_disc(chosen);
++        if (engine_handoff_pending()) return SDL_APP_CONTINUE;
+         if (disc_ && last_error_.empty()) { // a disc that failed leaves the open one as it was
+             clear_screens(screens_);
+             push(make_hub_screen());
+@@ -1368,7 +1432,9 @@ SDL_AppResult App::iterate() {
+         flight_recorder::record("gpu", "device lost");
+         LOG_ERROR("GPU device lost: %s", SDL_GetError());
+         memory_log_.device_lost();
++#if !defined(SDL_PLATFORM_SWITCH)
+         platform::log_recent_events();
++#endif
+         if (!windowless_)
+             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "GT3 Revisited",
+                                      "The graphics driver stopped responding (GPU device lost), so the game has to close.",
+@@ -2068,7 +2134,14 @@ void App::shutdown() {
+     else if (renderer_) SDL_DestroyRenderer(renderer_);
+     renderer_ = nullptr;
+     if (window_) SDL_DestroyWindow(window_);
+-    SDL_Quit();
++    window_ = nullptr;
++    game::close_gt_mode();
++    if (engine_handoff_in_progress()) {
++        log_file::close();
++        SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_SENSOR);
++    } else {
++        SDL_Quit();
++    }
+ }
+ 
+ } // namespace gt3r
 diff --git a/src/app/camera_editor.cpp b/src/app/camera_editor.cpp
-index c5b1c08..b04d725 100644
+index c5b1c08d..b04d7255 100644
 --- a/src/app/camera_editor.cpp
 +++ b/src/app/camera_editor.cpp
 @@ -28,7 +28,7 @@ float stick(const PadState& p, PadAxis a) {
@@ -230,7 +454,7 @@ index c5b1c08..b04d725 100644
  }
  
 diff --git a/src/app/course_pages.cpp b/src/app/course_pages.cpp
-index 90a5d79..6e0b0cc 100644
+index 90a5d797..6e0b0ccb 100644
 --- a/src/app/course_pages.cpp
 +++ b/src/app/course_pages.cpp
 @@ -60,7 +60,7 @@ CoursePages::Result CoursePages::update() {
@@ -319,7 +543,7 @@ index 90a5d79..6e0b0cc 100644
  
  } // namespace gt3r
 diff --git a/src/app/frame_rate_choices.h b/src/app/frame_rate_choices.h
-index 7171265..232eace 100644
+index 71712653..232eace9 100644
 --- a/src/app/frame_rate_choices.h
 +++ b/src/app/frame_rate_choices.h
 @@ -1,5 +1,6 @@
@@ -342,8 +566,39 @@ index 7171265..232eace 100644
          }
      }
  };
+diff --git a/src/app/gles_probe.cpp b/src/app/gles_probe.cpp
+index de12f7df..af520761 100644
+--- a/src/app/gles_probe.cpp
++++ b/src/app/gles_probe.cpp
+@@ -18,7 +18,7 @@ namespace gt3r {
+ 
+ namespace {
+ 
+-#if GT3R_GLES
++#if GT3R_GLES && !defined(SDL_PLATFORM_SWITCH)
+ constexpr Uint64 kProbeTimeoutMs = 10000; // no answer by then (a driver that hangs): it does not open
+ 
+ struct Probe {
+@@ -71,7 +71,7 @@ void poll(GlesKind kind, Probe& p) {
+ std::optional<bool> run_gles_probe(int argc, char** argv) {
+     for (int i = 1; i + 1 < argc; ++i)
+         if (std::strcmp(argv[i], "--probe-3d") == 0) {
+-#if GT3R_GLES
++#if GT3R_GLES && !defined(SDL_PLATFORM_SWITCH)
+ #ifdef SDL_PLATFORM_WINDOWS
+             // Either probe can load ANGLE (SDL falls back to EGL). Let missing DLL imports
+             // like WakeByAddressSingle on Windows 7 fail without a dialog in this child.
+@@ -86,7 +86,7 @@ std::optional<bool> run_gles_probe(int argc, char** argv) {
+ }
+ 
+ std::optional<bool> gles_opens(GlesKind kind, const render::GpuContext* gpu) {
+-#if GT3R_GLES
++#if GT3R_GLES && !defined(SDL_PLATFORM_SWITCH)
+     if (gpu && gpu->gles() && (std::strstr(render::gles::description(), "(ANGLE") != nullptr) == (kind == GlesKind::Angle))
+         return true;
+     Probe& p = g_probes[int(kind)];
 diff --git a/src/app/landscape.cpp b/src/app/landscape.cpp
-index a234c6f..e2a030b 100644
+index a234c6f0..e2a030b6 100644
 --- a/src/app/landscape.cpp
 +++ b/src/app/landscape.cpp
 @@ -292,6 +292,7 @@ void menu_header(Ui& ui, std::string_view title, std::string_view hint, UiRect*
@@ -385,7 +640,7 @@ index a234c6f..e2a030b 100644
      scroll_.layout(area, content, row);
      if (std::exchange(follow_, false)) scroll_.show_row(selected_);
 diff --git a/src/app/launcher.cpp b/src/app/launcher.cpp
-index f072289..c85fbbb 100644
+index f0722899..c85fbbb2 100644
 --- a/src/app/launcher.cpp
 +++ b/src/app/launcher.cpp
 @@ -152,7 +152,9 @@ int Launcher::update(const MenuInput& menu, std::span<const MenuAction> pointer,
@@ -584,7 +839,7 @@ index f072289..c85fbbb 100644
  }
  
 diff --git a/src/app/lobby_pickers.cpp b/src/app/lobby_pickers.cpp
-index 385cc53..ee05b15 100644
+index 385cc53c..ee05b158 100644
 --- a/src/app/lobby_pickers.cpp
 +++ b/src/app/lobby_pickers.cpp
 @@ -44,7 +44,7 @@ Color paint_color(const PaintInfo& p) {
@@ -834,7 +1089,7 @@ index 385cc53..ee05b15 100644
      if (paints_.active()) {
          std::vector<Color> chips;
 diff --git a/src/app/menu_drive.h b/src/app/menu_drive.h
-index a9a6022..0e71dd7 100644
+index a9a6022a..0e71dd71 100644
 --- a/src/app/menu_drive.h
 +++ b/src/app/menu_drive.h
 @@ -40,7 +40,7 @@ public:
@@ -909,7 +1164,7 @@ index a9a6022..0e71dd7 100644
  };
  
 diff --git a/src/app/menu_search.h b/src/app/menu_search.h
-index 7996445..69597ac 100644
+index 79964452..69597acf 100644
 --- a/src/app/menu_search.h
 +++ b/src/app/menu_search.h
 @@ -65,7 +65,7 @@ public:
@@ -933,7 +1188,7 @@ index 7996445..69597ac 100644
  private:
      using Result = TextKeyboard::Result;
 diff --git a/src/app/menu_table.h b/src/app/menu_table.h
-index 33308d4..dc04f23 100644
+index 33308d4b..dc04f23b 100644
 --- a/src/app/menu_table.h
 +++ b/src/app/menu_table.h
 @@ -178,7 +178,7 @@ public:
@@ -946,7 +1201,7 @@ index 33308d4..dc04f23 100644
  private:
      std::string title_, message_, verb_;
 diff --git a/src/app/online_lobby.cpp b/src/app/online_lobby.cpp
-index 26c7975..0ea2a1e 100644
+index 26c79755..0ea2a1e0 100644
 --- a/src/app/online_lobby.cpp
 +++ b/src/app/online_lobby.cpp
 @@ -24,7 +24,10 @@ namespace {
@@ -1743,7 +1998,7 @@ index 26c7975..0ea2a1e 100644
          if (touch) {
              // There is no touch footer. Use the stills, never the choices,
 diff --git a/src/app/online_lobby_pages.cpp b/src/app/online_lobby_pages.cpp
-index 2ce6631..de0bb8a 100644
+index 2ce66318..de0bb8a6 100644
 --- a/src/app/online_lobby_pages.cpp
 +++ b/src/app/online_lobby_pages.cpp
 @@ -47,7 +47,10 @@ void OnlineLobby::render_form(Ui& ui, const std::string& title, const std::strin
@@ -1855,7 +2110,7 @@ index 2ce6631..de0bb8a 100644
  }
  
 diff --git a/src/app/online_race_ui.cpp b/src/app/online_race_ui.cpp
-index 3e9729f..f5f5562 100644
+index 3e9729f4..f5f55623 100644
 --- a/src/app/online_race_ui.cpp
 +++ b/src/app/online_race_ui.cpp
 @@ -60,8 +60,8 @@ void draw_online_list(Ui& ui, const std::vector<OnlineRaceCar>& cars, const std:
@@ -1870,7 +2125,7 @@ index 3e9729f..f5f5562 100644
          shadowed(ui, right - Ui::text_width(line), y, line, color);
          y += kRowH;
 diff --git a/src/app/opponent_grid.cpp b/src/app/opponent_grid.cpp
-index 834dda3..f0277b9 100644
+index 834dda33..f0277b9a 100644
 --- a/src/app/opponent_grid.cpp
 +++ b/src/app/opponent_grid.cpp
 @@ -17,17 +17,33 @@ int kind(int stage) {
@@ -2064,7 +2319,7 @@ index 834dda3..f0277b9 100644
      if (pal.size() > 1) { // (a race car has its one livery)
          const PaintInfo& p = pal[size_t(std::clamp(paint, 0, int(pal.size()) - 1))];
 diff --git a/src/app/replay_scrubber.cpp b/src/app/replay_scrubber.cpp
-index 1ddaf5e..e43ae6d 100644
+index 1ddaf5e8..e43ae6de 100644
 --- a/src/app/replay_scrubber.cpp
 +++ b/src/app/replay_scrubber.cpp
 @@ -1,5 +1,7 @@
@@ -2097,7 +2352,7 @@ index 1ddaf5e..e43ae6d 100644
  }
  
 diff --git a/src/app/replay_timeline.cpp b/src/app/replay_timeline.cpp
-index ca1907b..00a6624 100644
+index ca1907be..00a66240 100644
 --- a/src/app/replay_timeline.cpp
 +++ b/src/app/replay_timeline.cpp
 @@ -62,12 +62,13 @@ void ReplayTimeline::draw(Ui& ui, const ReplayTimelineView& v) {
@@ -2143,8 +2398,34 @@ index ca1907b..00a6624 100644
      const float w = std::ceil(Ui::text_width(label)) + 16.0f, h = Ui::kChar + 10.0f;
      const float x = std::floor(safe.x + (safe.w - w) / 2.0f), y = std::floor(safe.bottom() - h - 8.0f);
      ui.fill_round(x, y, w, h, 5, kTagBg);
+diff --git a/src/app/screen_settings.cpp b/src/app/screen_settings.cpp
+index 1bbc1361..9f120f84 100644
+--- a/src/app/screen_settings.cpp
++++ b/src/app/screen_settings.cpp
+@@ -104,7 +104,7 @@ float snap(float v, float lo, float hi, float step) {
+ }
+ 
+ bool disc_available(const std::string& path) {
+-    return path.find("://") != std::string::npos || host_path_exists(path);
++    return path.find("://") != std::string::npos || disc_image_exists(path);
+ }
+ 
+ class SettingsScreen : public Screen {
+diff --git a/src/app/screen_setup.cpp b/src/app/screen_setup.cpp
+index 2dae2703..5f3fefde 100644
+--- a/src/app/screen_setup.cpp
++++ b/src/app/screen_setup.cpp
+@@ -33,7 +33,7 @@ constexpr bool kCanQuit = true;
+ #endif
+ 
+ bool disc_available(const std::string& path) {
+-    return path.find("://") != std::string::npos || host_path_exists(path); // URIs can't be checked cheaply
++    return path.find("://") != std::string::npos || disc_image_exists(path); // URIs can't be checked cheaply
+ }
+ 
+ constexpr const char* kVersion = "v" GT3R_VERSION;
 diff --git a/src/app/shader_wait.cpp b/src/app/shader_wait.cpp
-index 212f451..2493879 100644
+index 212f451d..24938790 100644
 --- a/src/app/shader_wait.cpp
 +++ b/src/app/shader_wait.cpp
 @@ -72,13 +72,16 @@ void ShaderWait::render(Ui& ui) {
@@ -2167,7 +2448,7 @@ index 212f451..2493879 100644
  
  } // namespace gt3r
 diff --git a/src/app/text_keyboard.cpp b/src/app/text_keyboard.cpp
-index 416844f..d416618 100644
+index 416844f3..d416618a 100644
 --- a/src/app/text_keyboard.cpp
 +++ b/src/app/text_keyboard.cpp
 @@ -170,18 +170,22 @@ void TextKeyboard::draw(Ui& ui, const std::string& text) {
@@ -2200,7 +2481,7 @@ index 416844f..d416618 100644
  
  TextKeyboard::Result text_field_event(const SDL_Event& e, std::string& s, bool pad_typing) {
 diff --git a/src/app/ui.cpp b/src/app/ui.cpp
-index 225a259..706e5c9 100644
+index 225a2595..706e5c9a 100644
 --- a/src/app/ui.cpp
 +++ b/src/app/ui.cpp
 @@ -242,6 +242,18 @@ std::vector<std::string> Ui::wrap(std::string_view raw, float width) {
@@ -2238,7 +2519,7 @@ index 225a259..706e5c9 100644
 +
  } // namespace gt3r
 diff --git a/src/app/ui.h b/src/app/ui.h
-index 062ccc9..d843d29 100644
+index 062ccc93..d843d29e 100644
 --- a/src/app/ui.h
 +++ b/src/app/ui.h
 @@ -394,4 +394,16 @@ private:
@@ -2259,7 +2540,7 @@ index 062ccc9..d843d29 100644
 +
  } // namespace gt3r
 diff --git a/src/app/ui_font.cpp b/src/app/ui_font.cpp
-index af3ab2a..767b891 100644
+index af3ab2ac..767b8918 100644
 --- a/src/app/ui_font.cpp
 +++ b/src/app/ui_font.cpp
 @@ -32,6 +32,8 @@ extern const unsigned char kTitle[];
@@ -2350,7 +2631,7 @@ index af3ab2a..767b891 100644
      Atlas& atlas(FontFace f, int px) {
          ++tick;
 diff --git a/src/app/ui_font.h b/src/app/ui_font.h
-index 719d441..462062a 100644
+index 719d441b..462062a7 100644
 --- a/src/app/ui_font.h
 +++ b/src/app/ui_font.h
 @@ -18,9 +18,10 @@ namespace gt3r {
@@ -2368,7 +2649,7 @@ index 719d441..462062a 100644
      System,   // the system's fonts, see set_system_letters(); not for draw() or width()
  };
 diff --git a/src/app/vehicle_catalog.cpp b/src/app/vehicle_catalog.cpp
-index 5dae9a2..235dc33 100644
+index 5dae9a22..235dc33d 100644
 --- a/src/app/vehicle_catalog.cpp
 +++ b/src/app/vehicle_catalog.cpp
 @@ -11,7 +11,14 @@ namespace gt3r {
@@ -2567,7 +2848,7 @@ index 5dae9a2..235dc33 100644
      keyboard_.draw(ui, edit_);
  }
 diff --git a/src/app/video_export.cpp b/src/app/video_export.cpp
-index 4456f92..0eba59e 100644
+index 4456f929..0eba59e8 100644
 --- a/src/app/video_export.cpp
 +++ b/src/app/video_export.cpp
 @@ -147,7 +147,10 @@ void VideoExportSetup::step(VideoExportHost& host, int row, int dir) {
@@ -2734,7 +3015,7 @@ index 4456f92..0eba59e 100644
      ui.fill(x + 10, y + kPanelH - 14, (w - 20) * frac, 6, p.edge);
      ui.fill(x + 10, y + kPanelH - 6, (w - 20) * float(std::min(plan_.frame_renders(), s_.samples)) / float(std::max(s_.samples, 1)), 2, p.ink);
 diff --git a/src/audio/audio_engine.cpp b/src/audio/audio_engine.cpp
-index 800d280..995bc04 100644
+index 800d280a..995bc04e 100644
 --- a/src/audio/audio_engine.cpp
 +++ b/src/audio/audio_engine.cpp
 @@ -12,6 +12,10 @@
@@ -2813,7 +3094,7 @@ index 800d280..995bc04 100644
          LOG_ERROR("Music stream error: %s", ex.what());
          self->music_finished_ = true;
 diff --git a/src/audio/audio_engine.h b/src/audio/audio_engine.h
-index ecb924a..7db81b8 100644
+index ecb924ac..7db81b84 100644
 --- a/src/audio/audio_engine.h
 +++ b/src/audio/audio_engine.h
 @@ -209,6 +209,8 @@ private:
@@ -2826,7 +3107,7 @@ index ecb924a..7db81b8 100644
  
  } // namespace gt3r
 diff --git a/src/audio/spu_reverb.cpp b/src/audio/spu_reverb.cpp
-index 0a4a1f6..4b060eb 100644
+index 0a4a1f60..4b060eb0 100644
 --- a/src/audio/spu_reverb.cpp
 +++ b/src/audio/spu_reverb.cpp
 @@ -51,11 +51,9 @@ constexpr Preset kPresets[SpuReverb::ModeCount] = {
@@ -2990,7 +3271,7 @@ index 0a4a1f6..4b060eb 100644
      out_r = s32((s64(r) * depth_r_) >> 15);
  }
 diff --git a/src/audio/spu_reverb.h b/src/audio/spu_reverb.h
-index 3cb1e36..e7e8bc4 100644
+index 3cb1e361..e7e8bc4f 100644
 --- a/src/audio/spu_reverb.h
 +++ b/src/audio/spu_reverb.h
 @@ -49,6 +49,8 @@ private:
@@ -3010,8 +3291,260 @@ index 3cb1e36..e7e8bc4 100644
      u32 pos_ = 0;
      u32 phase_ = 0;
      std::array<std::array<s32, kHist>, 2> down_{}; // 48 kHz input history
+diff --git a/src/base/engine_handoff.cpp b/src/base/engine_handoff.cpp
+new file mode 100644
+index 00000000..4f5c8a56
+--- /dev/null
++++ b/src/base/engine_handoff.cpp
+@@ -0,0 +1,189 @@
++#include "base/engine_handoff.h"
++
++#include "base/config.h"
++#include "base/file.h"
++#include "disc/chd_image.h"
++#include "disc/iso9660.h"
++#include "platform/recent_discs.h"
++
++#include <array>
++#include <cstring>
++#include <mutex>
++
++namespace gt3r {
++
++namespace {
++
++std::mutex g_mutex;
++EngineHandoff g_handoff;
++bool g_handoff_in_progress = false;
++std::string g_unified_root;
++bool g_switch_platform_active = false;
++std::array<bool, 8> g_switch_dlc{};
++
++void add_unique_disc(std::vector<std::string>& out, std::string path) {
++    if (path.empty() || !disc_image_exists(path)) return;
++    for (const std::string& existing : out)
++        if (platform::same_disc_path(existing, path)) return;
++    out.push_back(std::move(path));
++}
++
++void scan_disc_dir(std::vector<std::string>& out, const std::string& dir, bool descend) {
++    if (dir.empty()) return;
++    std::string base = dir;
++    if (base.back() != '/' && base.back() != '\\') base += '/';
++    for (const HostDirEntry& e : host_dir_entries(base)) {
++        if (e.name.empty() || e.name[0] == '.') continue;
++        const std::string lower = to_lower(e.name);
++        const std::string full = base + e.name;
++        if (e.dir) {
++            if (host_path_exists(full + "/00") && !host_is_directory(full + "/00")) {
++                add_unique_disc(out, full);
++                continue;
++            }
++            if (descend && lower != "mods" && lower != "music" && lower != "saves" &&
++                lower != "screenshots" && lower != "textures" && lower != "mods-staging" &&
++                lower != "exports" && lower != "gt3" && lower != "cache") {
++                for (const HostDirEntry& sub : host_dir_entries(full)) {
++                    if (sub.name.empty() || sub.name[0] == '.') continue;
++                    const std::string sub_lower = to_lower(sub.name);
++                    const std::string sub_full = full + "/" + sub.name;
++                    if (sub.dir) {
++                        if (host_path_exists(sub_full + "/00") && !host_is_directory(sub_full + "/00"))
++                            add_unique_disc(out, sub_full);
++                    } else if (sub_lower.size() > 7 && (sub_lower.ends_with(".iso.00") || sub_lower.ends_with(".chd.00"))) {
++                        add_unique_disc(out, full + "/" + sub.name.substr(0, sub.name.size() - 3));
++                    } else if (sub_lower.size() > 5 && sub_lower.ends_with(".gt4d")) {
++                        add_unique_disc(out, sub_full);
++                    } else if (sub_lower.size() > 4 && (sub_lower.ends_with(".iso") || sub_lower.ends_with(".chd"))) {
++                        add_unique_disc(out, sub_full);
++                    }
++                }
++            }
++            continue;
++        }
++        if (lower.size() > 7 && (lower.ends_with(".iso.00") || lower.ends_with(".chd.00"))) {
++            add_unique_disc(out, base + e.name.substr(0, e.name.size() - 3));
++        } else if (lower.size() > 5 && lower.ends_with(".gt4d")) {
++            add_unique_disc(out, full);
++        } else if (lower.size() > 4 && (lower.ends_with(".iso") || lower.ends_with(".chd"))) {
++            add_unique_disc(out, full);
++        }
++    }
++}
++
++} // namespace
++
++DiscEngine probe_disc_engine(const std::string& path) {
++    if (path.empty() || !disc_image_exists(path)) return DiscEngine::Unknown;
++    try {
++        auto file = File::open(path);
++        if (!file) return DiscEngine::Unknown;
++        if (file->size() >= 8) {
++            u8 magic[8]{};
++            file->read_at(0, magic, 8);
++            if (std::memcmp(magic, "GT4D", 4) == 0) return DiscEngine::Gt4;
++        }
++        std::unique_ptr<Reader> reader;
++        if (ChdImage::is_chd(*file)) reader = ChdImage::open(std::move(file));
++        else reader = std::move(file);
++        const auto layers = iso_layers(*reader);
++        for (const auto& iso : layers) {
++            if (iso->find("GT3.VOL") || iso->find("CORE.GT3")) return DiscEngine::Gt3;
++            if (iso->find("GT4.VOL") || iso->find("GT4L1.VOL") || iso->find("TT.VOL") || iso->find("CORE.GT4"))
++                return DiscEngine::Gt4;
++        }
++    } catch (...) {
++    }
++    return DiscEngine::Unknown;
++}
++
++void request_engine_handoff(DiscEngine target, std::string disc_path) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    g_handoff.target = target;
++    g_handoff.disc_path = std::move(disc_path);
++}
++
++bool engine_handoff_pending() {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    return g_handoff.target != DiscEngine::Unknown;
++}
++
++EngineHandoff take_engine_handoff() {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    EngineHandoff out = std::move(g_handoff);
++    g_handoff = {};
++    return out;
++}
++
++void set_engine_handoff_in_progress(bool in_progress) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    g_handoff_in_progress = in_progress;
++}
++
++bool engine_handoff_in_progress() {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    return g_handoff_in_progress;
++}
++
++void set_unified_disc_root(std::string dir) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    g_unified_root = std::move(dir);
++}
++
++std::string unified_disc_root() {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    return g_unified_root;
++}
++
++void set_unified_switch_platform_active(bool active) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    g_switch_platform_active = active;
++}
++
++bool unified_switch_platform_active() {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    return g_switch_platform_active;
++}
++
++void set_switch_dlc_mounted(int index, bool mounted) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    if (index >= 0 && size_t(index) < g_switch_dlc.size()) g_switch_dlc[size_t(index)] = mounted;
++}
++
++bool switch_dlc_mounted(int index) {
++    std::lock_guard<std::mutex> lock(g_mutex);
++    return index >= 0 && size_t(index) < g_switch_dlc.size() ? g_switch_dlc[size_t(index)] : false;
++}
++
++bool is_unmounted_optional_dlc_path(const std::string& path) {
++#if defined(SDL_PLATFORM_SWITCH) || defined(__SWITCH__)
++    if (path.rfind("dlc3:/", 0) == 0 && !switch_dlc_mounted(3)) return true;
++    if (path.rfind("dlc4:/", 0) == 0 && !switch_dlc_mounted(4)) return true;
++#else
++    (void)path;
++#endif
++    return false;
++}
++
++std::vector<std::string> scan_shared_discs() {
++    std::vector<std::string> out;
++#if defined(SDL_PLATFORM_SWITCH) || defined(__SWITCH__)
++    scan_disc_dir(out, "romfs:/discs/", false);
++    if (switch_dlc_mounted(3)) scan_disc_dir(out, "dlc3:/discs/", false);
++    if (switch_dlc_mounted(4)) scan_disc_dir(out, "dlc4:/discs/", false);
++#endif
++    const std::string root = unified_disc_root();
++    if (!root.empty()) {
++        scan_disc_dir(out, root, true);
++        if (const auto cfg = IniDocument::load(root + "config.ini")) {
++            for (const std::string& p : platform::load_recent_discs(*cfg))
++                if (!is_unmounted_optional_dlc_path(p)) add_unique_disc(out, p);
++            if (const auto d = cfg->get("game", "disc"); d && !d->empty() && !is_unmounted_optional_dlc_path(*d))
++                add_unique_disc(out, *d);
++        }
++    }
++    return out;
++}
++
++} // namespace gt3r
+diff --git a/src/base/engine_handoff.h b/src/base/engine_handoff.h
+new file mode 100644
+index 00000000..56a1f89b
+--- /dev/null
++++ b/src/base/engine_handoff.h
+@@ -0,0 +1,51 @@
++#pragma once
++
++#include <string>
++#include <vector>
++
++namespace gt3r {
++
++enum class DiscEngine {
++    Unknown,
++    Gt4, // Gran Turismo 4, Spec II, GT4 Prologue, Tourist Trophy (.gt4d / GT4.VOL / TT.VOL)
++    Gt3, // Gran Turismo 3 A-Spec, Gran Turismo Concept (GT3.VOL / CORE.GT3)
++};
++
++struct EngineHandoff {
++    DiscEngine target = DiscEngine::Unknown;
++    std::string disc_path;
++};
++
++// Fast (<1 ms) disc image probe: distinguishes GT4/Tourist Trophy images from GT3/Concept images.
++DiscEngine probe_disc_engine(const std::string& path);
++
++// Cross-engine hot-switch mailbox used by gt4r::App and gt3r::App under UnifiedHost.
++void request_engine_handoff(DiscEngine target, std::string disc_path);
++bool engine_handoff_pending();
++EngineHandoff take_engine_handoff();
++
++// Set true by UnifiedHost while shutting down one engine before launching the other in-process
++// (keeps SDL main-loop state and Switch OS mounts alive across the transition).
++void set_engine_handoff_in_progress(bool in_progress);
++bool engine_handoff_in_progress();
++
++// Root data directory shared by UnifiedHost (e.g. "sdmc:/switch/gt4r/" on Switch) so both
++// engines can discover all installed discs and switch back and forth seamlessly.
++void set_unified_disc_root(std::string dir);
++std::string unified_disc_root();
++
++// Switch hardware/DLC lifecycle state managed once at process level by UnifiedHost.
++void set_unified_switch_platform_active(bool active);
++bool unified_switch_platform_active();
++void set_switch_dlc_mounted(int index, bool mounted);
++bool switch_dlc_mounted(int index);
++
++// True if `path` points inside an optional Switch DLC (dlc3:/ or dlc4:/) that is currently
++// not installed/mounted, so uninstalled optional DLCs disappear cleanly without ghost errors.
++bool is_unmounted_optional_dlc_path(const std::string& path);
++
++// Lists all available disc images across the shared Switch/unified locations (romfs:/discs/,
++// mounted DLC disc folders, unified root folder, and GT4's remembered recent discs).
++std::vector<std::string> scan_shared_discs();
++
++} // namespace gt3r
 diff --git a/src/base/file.cpp b/src/base/file.cpp
-index eb54837..7337875 100644
+index eb548378..7337875e 100644
 --- a/src/base/file.cpp
 +++ b/src/base/file.cpp
 @@ -6,6 +6,10 @@
@@ -3328,7 +3861,7 @@ index eb54837..7337875 100644
      if (!b) return false;
      return write_host_file(to, *b);
 diff --git a/src/base/file.h b/src/base/file.h
-index 7efc41d..a798b67 100644
+index 7efc41dc..a798b67a 100644
 --- a/src/base/file.h
 +++ b/src/base/file.h
 @@ -29,8 +29,13 @@ public:
@@ -3367,7 +3900,7 @@ index 7efc41d..a798b67 100644
  // Folders and files of the save folder (game/save_folder.h). These and the functions above
  // also take the paths of a folder picked on Android (platform/document_tree.h); failures set
 diff --git a/src/disc/core_image.cpp b/src/disc/core_image.cpp
-index 1ad3caa..61cb54a 100644
+index 1ad3caae..61cb54a7 100644
 --- a/src/disc/core_image.cpp
 +++ b/src/disc/core_image.cpp
 @@ -8,6 +8,43 @@
@@ -3415,7 +3948,7 @@ index 1ad3caa..61cb54a 100644
      u32 unpacked_size = rd32(core_gt3, 2);
      Bytes raw = inflate_raw(core_gt3.subspan(6), unpacked_size);
 diff --git a/src/formats/clut_animation.cpp b/src/formats/clut_animation.cpp
-index 4337073..05e530a 100644
+index 43370738..05e530a1 100644
 --- a/src/formats/clut_animation.cpp
 +++ b/src/formats/clut_animation.cpp
 @@ -157,8 +157,9 @@ ClutTextures::ClutTextures(ByteSpan tex1, bool region_crop) {
@@ -3539,7 +4072,7 @@ index 4337073..05e530a 100644
          recolour(r);
          out.push_back(r.index);
 diff --git a/src/formats/clut_animation.h b/src/formats/clut_animation.h
-index 1286d13..63bfe67 100644
+index 1286d13d..63bfe675 100644
 --- a/src/formats/clut_animation.h
 +++ b/src/formats/clut_animation.h
 @@ -75,8 +75,12 @@ public:
@@ -3571,7 +4104,7 @@ index 1286d13..63bfe67 100644
      void erase(u32 index);
  
 diff --git a/src/formats/model/gtm1.cpp b/src/formats/model/gtm1.cpp
-index 0cff61f..7e3dba7 100644
+index 0cff61f9..7e3dba7d 100644
 --- a/src/formats/model/gtm1.cpp
 +++ b/src/formats/model/gtm1.cpp
 @@ -344,7 +344,7 @@ void Gtm1::run_at(u32 node, const RunParams& p, std::vector<Matrix>& stack, std:
@@ -3605,7 +4138,7 @@ index 0cff61f..7e3dba7 100644
              }
          }
 diff --git a/src/input/input_manager.cpp b/src/input/input_manager.cpp
-index 90164ea..d56cddf 100644
+index 90164eae..d56cddf3 100644
 --- a/src/input/input_manager.cpp
 +++ b/src/input/input_manager.cpp
 @@ -1267,6 +1267,31 @@ void InputManager::set_rumble(int player, const PadRumble& r) {
@@ -3641,7 +4174,7 @@ index 90164ea..d56cddf 100644
  #if defined(SDL_PLATFORM_ANDROID)
      return true;
 diff --git a/src/input/input_manager.h b/src/input/input_manager.h
-index efda6dc..bc766ba 100644
+index efda6dc3..bc766bac 100644
 --- a/src/input/input_manager.h
 +++ b/src/input/input_manager.h
 @@ -142,6 +142,15 @@ public:
@@ -3661,7 +4194,7 @@ index efda6dc..bc766ba 100644
      // device's vibrator as a haptic device.
      static bool phone_vibration_available();
 diff --git a/src/net/discovery.cpp b/src/net/discovery.cpp
-index e157b76..9e5bdce 100644
+index e157b765..9e5bdcea 100644
 --- a/src/net/discovery.cpp
 +++ b/src/net/discovery.cpp
 @@ -15,7 +15,10 @@
@@ -3690,7 +4223,7 @@ index e157b76..9e5bdce 100644
      return out;
  }
 diff --git a/src/net/socket.cpp b/src/net/socket.cpp
-index 89e0467..f3f1a39 100644
+index 89e04677..f3f1a39e 100644
 --- a/src/net/socket.cpp
 +++ b/src/net/socket.cpp
 @@ -2,6 +2,7 @@
@@ -3808,7 +4341,7 @@ index 89e0467..f3f1a39 100644
      if (getifaddrs(&list) != 0) return out;
      for (ifaddrs* i = list; i; i = i->ifa_next) {
 diff --git a/src/platform/device_test_process.cpp b/src/platform/device_test_process.cpp
-index 3819fea..5d93825 100644
+index 3819feac..5d938254 100644
 --- a/src/platform/device_test_process.cpp
 +++ b/src/platform/device_test_process.cpp
 @@ -53,7 +53,7 @@ std::string own_executable_path() {
@@ -3821,7 +4354,7 @@ index 3819fea..5d93825 100644
  #else
      return true;
 diff --git a/src/platform/file_window.cpp b/src/platform/file_window.cpp
-index 5b390de..38bcf79 100644
+index 5b390def..38bcf795 100644
 --- a/src/platform/file_window.cpp
 +++ b/src/platform/file_window.cpp
 @@ -122,9 +122,13 @@ void set_game_file_browser_first(bool first) { g_first = first; }
@@ -3867,7 +4400,7 @@ index 5b390de..38bcf79 100644
      return cut == std::string::npos ? std::string() : d.substr(0, cut + 1);
  }
 diff --git a/src/race/billboards.cpp b/src/race/billboards.cpp
-index 41e4ea9..95065ee 100644
+index 41e4ea93..95065ee3 100644
 --- a/src/race/billboards.cpp
 +++ b/src/race/billboards.cpp
 @@ -68,6 +68,7 @@ scene::Model Billboards::build(ByteSpan b, const std::string& name, std::vector<
@@ -3902,7 +4435,7 @@ index 41e4ea9..95065ee 100644
          for (size_t i = 0; i < sprites_.size(); ++i) {
              const Sprite& s = sprites_[i];
 diff --git a/src/race/clut_animations.cpp b/src/race/clut_animations.cpp
-index 2f232f9..ab51c66 100644
+index 2f232f9c..ab51c66d 100644
 --- a/src/race/clut_animations.cpp
 +++ b/src/race/clut_animations.cpp
 @@ -7,6 +7,10 @@ void ClutAnimations::add(render::GpuModel* model, std::vector<gtm1::ClutSet>&& s
@@ -3965,7 +4498,7 @@ index 2f232f9..ab51c66 100644
  }
  
 diff --git a/src/race/clut_animations.h b/src/race/clut_animations.h
-index c7837d4..9c73d27 100644
+index c7837d49..9c73d274 100644
 --- a/src/race/clut_animations.h
 +++ b/src/race/clut_animations.h
 @@ -35,6 +35,11 @@ private:
@@ -3981,7 +4514,7 @@ index c7837d4..9c73d27 100644
  
  } // namespace gt3r::race
 diff --git a/src/race/lamp_glows.cpp b/src/race/lamp_glows.cpp
-index 625638f..297caa9 100644
+index 625638fc..297caa9e 100644
 --- a/src/race/lamp_glows.cpp
 +++ b/src/race/lamp_glows.cpp
 @@ -77,14 +77,24 @@ float box_visibility(float px, float py, float z, const SDL_FRect& rect, const r
@@ -4131,7 +4664,7 @@ index 625638f..297caa9 100644
                  const float f = zp / z;
                  flare_.add(b, fr, rect, k.v.x * f, k.v.y * f, zp, ty.glow, {ty.rgb[0] * c, ty.rgb[1] * c, ty.rgb[2] * c},
 diff --git a/src/race/lamp_glows.h b/src/race/lamp_glows.h
-index a170e49..d311194 100644
+index a170e49a..d3111949 100644
 --- a/src/race/lamp_glows.h
 +++ b/src/race/lamp_glows.h
 @@ -93,6 +93,9 @@ struct Lamp {
@@ -4169,7 +4702,7 @@ index a170e49..d311194 100644
  
  // Car lamp glows (GT3's car lamp pass; on courses with Env0 flag 0x8000,
 diff --git a/src/race/leaves.cpp b/src/race/leaves.cpp
-index e7cdddf..c813b7a 100644
+index e7cdddf0..c813b7a6 100644
 --- a/src/race/leaves.cpp
 +++ b/src/race/leaves.cpp
 @@ -91,7 +91,7 @@ bool LeafDraw::load(render::GpuContext& ctx, const std::optional<Bytes>& img) {
@@ -4202,7 +4735,7 @@ index e7cdddf..c813b7a 100644
      it.helper = true; // never culled (positions change every frame)
      items.push_back(it);
 diff --git a/src/race/occluder.h b/src/race/occluder.h
-index b977a33..0337348 100644
+index b977a337..0337348a 100644
 --- a/src/race/occluder.h
 +++ b/src/race/occluder.h
 @@ -38,6 +38,15 @@ public:
@@ -4222,7 +4755,7 @@ index b977a33..0337348 100644
  private:
      struct Tri {
 diff --git a/src/race/sparks.cpp b/src/race/sparks.cpp
-index 3940517..24940a7 100644
+index 3940517d..24940a7f 100644
 --- a/src/race/sparks.cpp
 +++ b/src/race/sparks.cpp
 @@ -177,12 +177,8 @@ void SparkDraw::add_items(std::vector<render::DrawItem>& items, const sim::exact
@@ -4241,7 +4774,7 @@ index 3940517..24940a7 100644
      it.helper = true; // never culled (positions change every frame); unfogged, as GT3's
      items.push_back(it);
 diff --git a/src/race/tyre_smoke.cpp b/src/race/tyre_smoke.cpp
-index 190f8d1..cec3b0e 100644
+index 190f8d15..cec3b0ea 100644
 --- a/src/race/tyre_smoke.cpp
 +++ b/src/race/tyre_smoke.cpp
 @@ -103,6 +103,7 @@ bool TyreSmoke::load(render::GpuContext& ctx, ByteSpan e, ByteSpan tex, const Lo
@@ -4352,7 +4885,7 @@ index 190f8d1..cec3b0e 100644
      it.helper = true; // never culled (positions change every frame)
      it.late = true;   // after the whole scene and the heat haze (presentation §L6)
 diff --git a/src/race/tyre_smoke.h b/src/race/tyre_smoke.h
-index 5af3677..f4a90ba 100644
+index 5af36771..f4a90ba3 100644
 --- a/src/race/tyre_smoke.h
 +++ b/src/race/tyre_smoke.h
 @@ -100,6 +100,7 @@ private:
@@ -4364,7 +4897,7 @@ index 5af3677..f4a90ba 100644
      std::unique_ptr<render::GpuModel> gpu_;
      std::unique_ptr<render::GpuModel> gpu_blend_; // additive courses: the mirror's alpha-blended copy
 diff --git a/src/race/weather.cpp b/src/race/weather.cpp
-index cfe6a2f..45e5c3d 100644
+index cfe6a2f4..45e5c3df 100644
 --- a/src/race/weather.cpp
 +++ b/src/race/weather.cpp
 @@ -132,7 +132,6 @@ void Rain::add_items(std::vector<render::DrawItem>& items, const View& v, double
@@ -4395,7 +4928,7 @@ index cfe6a2f..45e5c3d 100644
      it.helper = true; // (never culled: the streaks move every frame)
      it.late = true;   // (after the scene, with its depth)
 diff --git a/src/race/wet_road.cpp b/src/race/wet_road.cpp
-index 7efaf99..a638c6a 100644
+index 7efaf99d..a638c6a5 100644
 --- a/src/race/wet_road.cpp
 +++ b/src/race/wet_road.cpp
 @@ -106,6 +106,22 @@ bool WetRoad::load(render::GpuContext& ctx, const Vfs& vfs, const scene::Model&
@@ -4477,7 +5010,7 @@ index 7efaf99..a638c6a 100644
  }
  
 diff --git a/src/race/wet_road.h b/src/race/wet_road.h
-index cc73b56..6dfe5c8 100644
+index cc73b56b..6dfe5c8f 100644
 --- a/src/race/wet_road.h
 +++ b/src/race/wet_road.h
 @@ -108,6 +108,11 @@ private:
@@ -4493,7 +5026,7 @@ index cc73b56..6dfe5c8 100644
      FrameQuads quads_[2];                       // the frame's alpha clear and composite, per view frustum
      u64 quad_uses_ = 0;
 diff --git a/src/render/dynamic_scale.cpp b/src/render/dynamic_scale.cpp
-index 8e19326..3d5fd70 100644
+index 8e193262..3d5fd70e 100644
 --- a/src/render/dynamic_scale.cpp
 +++ b/src/render/dynamic_scale.cpp
 @@ -10,7 +10,11 @@ namespace gt3r::render {
@@ -4636,8 +5169,71 @@ index 8e19326..3d5fd70 100644
  }
  
  } // namespace gt3r::render
+diff --git a/src/render/gamma_pass.cpp b/src/render/gamma_pass.cpp
+index cd3f3fdb..6951269b 100644
+--- a/src/render/gamma_pass.cpp
++++ b/src/render/gamma_pass.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "base/log.h"
+ #include "render/gpu_context.h"
++#include "render/gpu_gles.h"
+ #include "render/graphics_pipeline.h"
+ #include "render/shaders/generated/gamma_frag.h"
+ #include "render/shaders/generated/gamma_vert.h"
+@@ -52,7 +53,12 @@ bool GammaPass::create_shaders() {
+ #endif
+         return state_ != nullptr;
+     }
+-    // OpenGL ES: a pipeline drawing gamma.vert's one triangle over the output.
++    // OpenGL ES: when skip_last_copy is enabled, GammaPass::end() renders frame_ directly onto
++    // FB 0 via gles::draw_present_shader(), skipping both the intermediate out_ target and final copy.
++#if GT3R_GLES
++    if (gles::skip_last_copy_enabled()) return true;
++#endif
++    // Fallback OpenGL ES path: a pipeline drawing gamma.vert's one triangle into out_.
+     vs_ = ctx_.create_shader(GT3R_SHADER_CODE(gamma_vert), true, 0, 0);
+     if (!vs_) return false;
+     SDL_GPUColorTargetDescription target{};
+@@ -95,11 +101,16 @@ bool GammaPass::ensure_targets(int w, int h) {
+     ti.num_levels = 1;
+     frame_ = SDL_CreateGPUTexture(ctx_.device(), &ti);
+     if (frame_) frame_tex_ = wrap_texture(renderer_, frame_, w, h, SDL_TEXTUREACCESS_TARGET);
+-    if (ctx_.gles()) {
++#if GT3R_GLES
++    const bool need_out = ctx_.gles() && !gles::skip_last_copy_enabled();
++#else
++    const bool need_out = ctx_.gles();
++#endif
++    if (need_out) {
+         out_ = SDL_CreateGPUTexture(ctx_.device(), &ti);
+         if (out_) out_tex_ = wrap_texture(renderer_, out_, w, h);
+     }
+-    if (!frame_tex_ || (ctx_.gles() && !out_tex_)) {
++    if (!frame_tex_ || (need_out && !out_tex_)) {
+         LOG_WARN("Gamma: no %dx%d frame target: %s", w, h, SDL_GetError());
+         release_targets();
+         failed_w_ = w, failed_h_ = h; // tried again at another size
+@@ -138,7 +149,16 @@ void GammaPass::end(float gamma) {
+     SDL_SetRenderClipRect(renderer_, &whole);
+     const float uniforms[4] = {1.0f / gamma, 0, 0, 0};
+     if (ctx_.gles()) {
+-        // The 2D renderer's frame (flushed when the pass runs) into out_, then out_ to the window.
++#if GT3R_GLES
++        if (gles::skip_last_copy_enabled() &&
++            gles::draw_present_shader(ctx_.device(), renderer_, fs_, frame_, ctx_.sampler(true, true, true), nullptr,
++                                      nullptr, uniforms, sizeof(uniforms), nullptr, nullptr, false)) {
++            SDL_SetRenderClipRect(renderer_, nullptr);
++            SDL_SetRenderLogicalPresentation(renderer_, lw, lh, mode);
++            return;
++        }
++#endif
++        // Fallback: the 2D renderer's frame (flushed when the pass runs) into out_, then out_ to the window.
+         SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(ctx_.device());
+         SDL_GPUColorTargetInfo ct{};
+         ct.texture = out_;
 diff --git a/src/render/gpu_context.cpp b/src/render/gpu_context.cpp
-index fb8358a..21e5a9c 100644
+index fb8358a9..21e5a9c6 100644
 --- a/src/render/gpu_context.cpp
 +++ b/src/render/gpu_context.cpp
 @@ -171,6 +171,7 @@ bool GpuContext::open_gles(SDL_Window* window, const GpuOptions& options) {
@@ -5583,7 +6179,7 @@ index fb8358a..21e5a9c 100644
                      dst.h = p.height;
                      dst.d = 1;
 diff --git a/src/render/gpu_context.h b/src/render/gpu_context.h
-index 9cb9b74..7bcb14f 100644
+index 9cb9b749..7bcb14fa 100644
 --- a/src/render/gpu_context.h
 +++ b/src/render/gpu_context.h
 @@ -110,6 +110,12 @@ struct PipelineKey {
@@ -5744,10 +6340,10 @@ index 9cb9b74..7bcb14f 100644
          bool compressed;
      };
 diff --git a/src/render/gpu_gles.cpp b/src/render/gpu_gles.cpp
-index 035d254..211aa9b 100644
+index 035d254b..1ba7e65e 100644
 --- a/src/render/gpu_gles.cpp
 +++ b/src/render/gpu_gles.cpp
-@@ -68,6 +68,7 @@ namespace {
+@@ -68,11 +68,13 @@ namespace {
      X(PFNGLDELETESAMPLERSPROC, glDeleteSamplers) \
      X(PFNGLDELETESHADERPROC, glDeleteShader) \
      X(PFNGLDELETETEXTURESPROC, glDeleteTextures) \
@@ -5755,7 +6351,21 @@ index 035d254..211aa9b 100644
      X(PFNGLDEPTHFUNCPROC, glDepthFunc) \
      X(PFNGLPOLYGONOFFSETPROC, glPolygonOffset) \
      X(PFNGLDEPTHMASKPROC, glDepthMask) \
-@@ -113,7 +114,9 @@ namespace {
+     X(PFNGLDISABLEPROC, glDisable) \
+     X(PFNGLDISABLEVERTEXATTRIBARRAYPROC, glDisableVertexAttribArray) \
++    X(PFNGLDRAWARRAYSPROC, glDrawArrays) \
+     X(PFNGLDRAWELEMENTSPROC, glDrawElements) \
+     X(PFNGLDRAWELEMENTSINSTANCEDPROC, glDrawElementsInstanced) \
+     X(PFNGLENABLEPROC, glEnable) \
+@@ -102,6 +104,7 @@ namespace {
+     X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation) \
+     X(PFNGLINVALIDATEFRAMEBUFFERPROC, glInvalidateFramebuffer) \
+     X(PFNGLLINKPROGRAMPROC, glLinkProgram) \
++    X(PFNGLMAPBUFFERRANGEPROC, glMapBufferRange) \
+     X(PFNGLPIXELSTOREIPROC, glPixelStorei) \
+     X(PFNGLREADPIXELSPROC, glReadPixels) \
+     X(PFNGLRENDERBUFFERSTORAGEPROC, glRenderbufferStorage) \
+@@ -113,9 +116,12 @@ namespace {
      X(PFNGLTEXIMAGE2DPROC, glTexImage2D) \
      X(PFNGLTEXPARAMETERIPROC, glTexParameteri) \
      X(PFNGLTEXSTORAGE2DPROC, glTexStorage2D) \
@@ -5764,8 +6374,11 @@ index 035d254..211aa9b 100644
 +    X(PFNGLTEXSUBIMAGE3DPROC, glTexSubImage3D) \
      X(PFNGLUNIFORM1IPROC, glUniform1i) \
      X(PFNGLUNIFORMBLOCKBINDINGPROC, glUniformBlockBinding) \
++    X(PFNGLUNMAPBUFFERPROC, glUnmapBuffer) \
      X(PFNGLUSEPROGRAMPROC, glUseProgram) \
-@@ -275,10 +278,21 @@ struct SDL_GPUTexture {
+     X(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer) \
+     X(PFNGLVIEWPORTPROC, glViewport)
+@@ -275,10 +281,21 @@ struct SDL_GPUTexture {
      GLenum target = 0; // GL_TEXTURE_2D or GL_TEXTURE_CUBE_MAP (textures)
  };
  
@@ -5787,7 +6400,7 @@ index 035d254..211aa9b 100644
  };
  
  struct SDL_GPUTransferBuffer {
-@@ -312,6 +326,13 @@ struct VertexAttr {
+@@ -312,6 +329,13 @@ struct VertexAttr {
      }
  };
  
@@ -5801,7 +6414,7 @@ index 035d254..211aa9b 100644
  } // namespace
  
  struct SDL_GPUGraphicsPipeline {
-@@ -329,8 +350,10 @@ struct SDL_GPUGraphicsPipeline {
+@@ -329,8 +353,10 @@ struct SDL_GPUGraphicsPipeline {
      GLenum eq_rgb = GL_FUNC_ADD, eq_a = GL_FUNC_ADD;
      GLboolean mask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
      Uint32 pitch = 0;
@@ -5813,7 +6426,7 @@ index 035d254..211aa9b 100644
  };
  
  struct SDL_GPUDevice {
-@@ -340,6 +363,7 @@ struct SDL_GPUDevice {
+@@ -340,6 +366,7 @@ struct SDL_GPUDevice {
      bool angle = true;                // Windows: ANGLE when bundled (off: the driver's OpenGL ES)
      std::string description;          // gles::description()
      GLint ubo_align = 256;
@@ -5821,9 +6434,14 @@ index 035d254..211aa9b 100644
      bool aniso = false;
      bool half_float_target = false; // RGBA16F renders and blends (EXT_color_buffer_half_float / _float)
      bool astc_4x4 = false;          // GL_KHR_texture_compression_astc_ldr
-@@ -353,11 +377,16 @@ struct SDL_GPUDevice {
+@@ -352,18 +379,75 @@ struct SDL_GPUDevice {
+     void(GL_APIENTRYP draw_base_vertex)(GLenum mode, GLsizei count, GLenum type, const void* indices,
                                          GLsizei instances, GLint base_vertex) = nullptr;
      GLuint vao = 0, ubo = 0;
++    size_t ubo_cap = 0, ubo_cursor = 0;
++    GLuint present_vao = 0, present_vb = 0;
++    size_t present_vb_cap = 0, present_vb_cursor = 0;
++    SDL_GPUShader* present_vs = nullptr;
      GLuint scratch_read = 0, scratch_draw = 0; // frame buffers for resolves and copies
 -    std::map<std::pair<GLuint, GLuint>, GLuint> programs;
 +    std::map<std::pair<GLuint, GLuint>, ProgramInfo> programs;
@@ -5835,11 +6453,65 @@ index 035d254..211aa9b 100644
      std::map<std::pair<GLenum, int>, bool> sample_support;
 +    Uint64 prof_replay_ns = 0, prof_ubo_ns = 0;
 +    int prof_passes = 0;
++    Uint64 opt_ubo_ring_hits = 0, opt_ubo_orphans = 0, opt_short_copies = 0;
++    Uint64 opt_direct_presents = 0, opt_skipped_self_copies = 0;
 +    Uint64 next_buf_gen = 1;
  };
  
  namespace {
-@@ -447,9 +476,11 @@ namespace {
+ 
+ SDL_GPUDevice* g_device = nullptr; // while the OpenGL ES device is in use (gles::create_device)
+ 
++bool env_opt_enabled(const char* name) {
++    const char* v = SDL_getenv(name);
++    if (!v || !*v) return true;
++    return std::strcmp(v, "0") != 0 && std::strcmp(v, "off") != 0 && std::strcmp(v, "false") != 0;
++}
++
++constexpr size_t kShortCopyLimit = 144;         // Volume 30 short_copies inline threshold (bytes)
++constexpr size_t kUboRingInitialCap = 256 * 1024;
++constexpr size_t kPresentVbCap = 4096;
++
++Uint32 upload_ubo_slice(SDL_GPUDevice* dev, const void* data, size_t size) {
++    const size_t need = std::max<size_t>(size, 16);
++    glBindBuffer(GL_UNIFORM_BUFFER, dev->ubo);
++    if (!gt3r::render::gles::short_copies_enabled()) {
++        glBufferData(GL_UNIFORM_BUFFER, GLsizeiptr(need), (data && size > 0) ? data : nullptr, GL_STREAM_DRAW);
++        dev->ubo_cap = need;
++        dev->ubo_cursor = need;
++        ++dev->opt_ubo_orphans;
++        return 0;
++    }
++    const size_t align = size_t(std::max(dev->ubo_align, 16));
++    const size_t step = (need + align - 1) / align * align;
++    if (dev->ubo_cap < step || dev->ubo_cursor + step > dev->ubo_cap) {
++        dev->ubo_cap = std::max<size_t>(std::max<size_t>(dev->ubo_cap, kUboRingInitialCap), step * 2);
++        glBufferData(GL_UNIFORM_BUFFER, GLsizeiptr(dev->ubo_cap), nullptr, GL_STREAM_DRAW);
++        dev->ubo_cursor = 0;
++        ++dev->opt_ubo_orphans;
++    } else {
++        ++dev->opt_ubo_ring_hits;
++    }
++    const Uint32 base = Uint32(dev->ubo_cursor);
++    if (size <= kShortCopyLimit) ++dev->opt_short_copies;
++    if (data && size > 0) {
++        if (void* mapped = glMapBufferRange(GL_UNIFORM_BUFFER, GLintptr(base), GLsizeiptr(need),
++                                            GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT)) {
++            std::memcpy(mapped, data, size);
++            if (need > size) std::memset(static_cast<Uint8*>(mapped) + size, 0, need - size);
++            glUnmapBuffer(GL_UNIFORM_BUFFER);
++        } else {
++            glBufferSubData(GL_UNIFORM_BUFFER, GLintptr(base), GLsizeiptr(size), data);
++        }
++    }
++    dev->ubo_cursor += step;
++    return base;
++}
++
+ } // namespace
+ 
+ namespace {
+@@ -447,9 +531,11 @@ namespace {
  
  struct DrawRec {
      SDL_GPUGraphicsPipeline* pipe;
@@ -5851,7 +6523,7 @@ index 035d254..211aa9b 100644
      Uint32 ib_offset;
      GLenum ib_type;
      GLuint tex[kSlots];
-@@ -474,9 +505,11 @@ struct SDL_GPURenderPass {
+@@ -474,9 +560,11 @@ struct SDL_GPURenderPass {
      SDL_GPUDepthStencilTargetInfo depth{};
      // Bindings while recording.
      SDL_GPUGraphicsPipeline* pipe = nullptr;
@@ -5863,7 +6535,7 @@ index 035d254..211aa9b 100644
      Uint32 ib_offset = 0;
      GLenum ib_type = GL_UNSIGNED_INT;
      GLuint tex[kSlots] = {};
-@@ -502,36 +535,82 @@ struct SDL_GPUCommandBuffer {
+@@ -502,36 +590,82 @@ struct SDL_GPUCommandBuffer {
          bool in_arena = false;
      } uniforms[2][kSlots];
      std::vector<Uint8> arena;
@@ -5950,7 +6622,7 @@ index 035d254..211aa9b 100644
      GLuint program = ~0u;
      int cull = -1;
      GLenum cull_face = 0, front_face = 0;
-@@ -543,12 +622,14 @@ struct ReplayState {
+@@ -543,12 +677,14 @@ struct ReplayState {
      int alpha_coverage = -1;
      GLenum blend_f[4] = {}, blend_eq[2] = {};
      int mask = -1;
@@ -5967,9 +6639,12 @@ index 035d254..211aa9b 100644
      GLuint tex[kSlots] = {~0u, ~0u, ~0u, ~0u};
      GLuint smp[kSlots] = {~0u, ~0u, ~0u, ~0u};
      Uint32 ubo_offset[2][kSlots], ubo_size[2][kSlots];
-@@ -571,69 +652,126 @@ void set_cap(GLenum cap, bool on, int& cur) {
+@@ -569,74 +705,131 @@ void set_cap(GLenum cap, bool on, int& cur) {
+     cur = int(on);
+ }
  
- void replay(SDL_GPUDevice* dev, const std::vector<DrawRec>& draws, GLsizei w, GLsizei h) {
+-void replay(SDL_GPUDevice* dev, const std::vector<DrawRec>& draws, GLsizei w, GLsizei h) {
++void replay(SDL_GPUDevice* dev, const std::vector<DrawRec>& draws, GLsizei w, GLsizei h, Uint32 ubo_base) {
      ReplayState s;
 -    glBindVertexArray(dev->vao);
      for (const DrawRec& d : draws) {
@@ -6051,7 +6726,11 @@ index 035d254..211aa9b 100644
 +                    cached_vao = &vc;
 +                    break;
 +                }
-+            }
+             }
+-            for (GLuint i = 0; i < 16; ++i) {
+-                const Uint32 bit = 1u << i;
+-                if ((want & bit) && !(s.enabled_attribs & bit)) glEnableVertexAttribArray(i);
+-                if (!(want & bit) && (s.enabled_attribs & bit)) glDisableVertexAttribArray(i);
 +            if (!cached_vao) {
 +                for (VaoCache& vc : d.vb_obj->vaos) {
 +                    if (!vc.vao) {
@@ -6073,11 +6752,10 @@ index 035d254..211aa9b 100644
 +                    }
 +                }
              }
--            for (GLuint i = 0; i < 16; ++i) {
--                const Uint32 bit = 1u << i;
--                if ((want & bit) && !(s.enabled_attribs & bit)) glEnableVertexAttribArray(i);
--                if (!(want & bit) && (s.enabled_attribs & bit)) glDisableVertexAttribArray(i);
-+        }
+-            s.enabled_attribs = want;
+-            s.vb = d.vb, s.vb_base = base, s.attrs = &p->attrs, s.pitch = p->pitch;
+         }
+-        if (s.ib != d.ib) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s.ib = d.ib);
 +        if (cached_vao) {
 +            if (s.cur_vao != cached_vao->vao) glBindVertexArray(s.cur_vao = cached_vao->vao);
 +            if (cached_vao->ib != d.ib || cached_vao->ib_gen != d.ib_gen) {
@@ -6089,9 +6767,7 @@ index 035d254..211aa9b 100644
 +            if (s.cur_vao != dev->vao) {
 +                glBindVertexArray(s.cur_vao = dev->vao);
 +                s.dev_vao_used = true;
-             }
--            s.enabled_attribs = want;
--            s.vb = d.vb, s.vb_base = base, s.attrs = &p->attrs, s.pitch = p->pitch;
++            }
 +            const Sint64 moved = dev->draw_base_vertex ? 0 : Sint64(d.base_vertex) * Sint64(p->pitch);
 +            const Uint64 base = Uint64(d.vb_offset) + Uint64(moved);
 +            if (s.vb != d.vb || s.vb_base != base || s.layout_id != p->layout_id) {
@@ -6111,8 +6787,7 @@ index 035d254..211aa9b 100644
 +                s.vb = d.vb, s.vb_base = base, s.layout_id = p->layout_id;
 +            }
 +            if (s.ib != d.ib) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s.ib = d.ib);
-         }
--        if (s.ib != d.ib) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s.ib = d.ib);
++        }
  
 -        for (Uint32 i = 0; i < p->fs_samplers && i < kSlots; ++i) {
 -            if (s.tex[i] != d.tex[i]) {
@@ -6143,8 +6818,31 @@ index 035d254..211aa9b 100644
 +                if (!(umask & 1u)) continue;
                  if (s.ubo_offset[st][k] == d.ubo_offset[st][k] && s.ubo_size[st][k] == d.ubo_size[st][k]) continue;
                  glBindBufferRange(GL_UNIFORM_BUFFER, (st == 0 ? 0 : kFragmentUboBase) + k, dev->ubo,
-                                   GLintptr(d.ubo_offset[st][k]), GLsizeiptr(d.ubo_size[st][k]));
-@@ -653,7 +791,9 @@ void replay(SDL_GPUDevice* dev, const std::vector<DrawRec>& draws, GLsizei w, GL
+-                                  GLintptr(d.ubo_offset[st][k]), GLsizeiptr(d.ubo_size[st][k]));
++                                  GLintptr(ubo_base + d.ubo_offset[st][k]), GLsizeiptr(d.ubo_size[st][k]));
+                 s.ubo_offset[st][k] = d.ubo_offset[st][k];
+                 s.ubo_size[st][k] = d.ubo_size[st][k];
+             }
+@@ -646,14 +839,24 @@ void replay(SDL_GPUDevice* dev, const std::vector<DrawRec>& draws, GLsizei w, GL
+             glViewport(vp[0], vp[1], vp[2], vp[3]);
+             for (int i = 0; i < 4; ++i) s.vp[i] = vp[i];
+         }
+-        set_cap(GL_SCISSOR_TEST, d.sc[2] >= 0, s.scissor);
+-        if (d.sc[2] >= 0 && (d.sc[0] != s.sc[0] || d.sc[1] != s.sc[1] || d.sc[2] != s.sc[2] || d.sc[3] != s.sc[3])) {
+-            glScissor(d.sc[0], d.sc[1], d.sc[2], d.sc[3]);
+-            for (int i = 0; i < 4; ++i) s.sc[i] = d.sc[i];
++        if (gt3r::render::gles::scissor_1x1_enabled()) {
++            set_cap(GL_SCISSOR_TEST, true, s.scissor);
++            if (s.sc[0] != 0 || s.sc[1] != 0 || s.sc[2] != 1 || s.sc[3] != 1) {
++                glScissor(0, 0, 1, 1);
++                s.sc[0] = 0, s.sc[1] = 0, s.sc[2] = 1, s.sc[3] = 1;
++            }
++        } else {
++            set_cap(GL_SCISSOR_TEST, d.sc[2] >= 0, s.scissor);
++            if (d.sc[2] >= 0 && (d.sc[0] != s.sc[0] || d.sc[1] != s.sc[1] || d.sc[2] != s.sc[2] || d.sc[3] != s.sc[3])) {
++                glScissor(d.sc[0], d.sc[1], d.sc[2], d.sc[3]);
++                for (int i = 0; i < 4; ++i) s.sc[i] = d.sc[i];
++            }
          }
          const Uint32 index_size = d.ib_type == GL_UNSIGNED_INT ? 4 : 2;
          const void* first = reinterpret_cast<const void*>(uintptr_t(d.ib_offset + d.first_index * index_size));
@@ -6155,7 +6853,7 @@ index 035d254..211aa9b 100644
              dev->draw_base_vertex(p->mode, GLsizei(d.count), d.ib_type, first, GLsizei(std::max<Uint32>(1, d.instances)),
                                    d.base_vertex);
          else if (d.instances > 1)
-@@ -664,20 +804,26 @@ void replay(SDL_GPUDevice* dev, const std::vector<DrawRec>& draws, GLsizei w, GL
+@@ -664,20 +867,26 @@ void replay(SDL_GPUDevice* dev, const std::vector<DrawRec>& draws, GLsizei w, GL
      // test applies to blits).
      set_cap(GL_SCISSOR_TEST, false, s.scissor);
      if (s.vp[0] != 0 || s.vp[1] != 0 || s.vp[2] != w || s.vp[3] != h) glViewport(0, 0, w, h);
@@ -6189,17 +6887,20 @@ index 035d254..211aa9b 100644
  }
  
  void restore_defaults() {
-@@ -722,11 +868,23 @@ void run_pass(SDL_GPURenderPass* pass) {
+@@ -722,11 +931,22 @@ void run_pass(SDL_GPURenderPass* pass) {
      }
  
      if (!pass->draws.empty()) {
+-        glBindBuffer(GL_UNIFORM_BUFFER, dev->ubo);
+-        glBufferData(GL_UNIFORM_BUFFER, GLsizeiptr(std::max<size_t>(cmd->arena.size(), 16)),
+-                     cmd->arena.empty() ? nullptr : cmd->arena.data(), GL_STREAM_DRAW);
+-        replay(dev, pass->draws, w, h);
 +        static const bool prof = SDL_getenv("GT4R_PROFILE") != nullptr;
 +        const Uint64 t_u0 = prof ? SDL_GetTicksNS() : 0;
-         glBindBuffer(GL_UNIFORM_BUFFER, dev->ubo);
-         glBufferData(GL_UNIFORM_BUFFER, GLsizeiptr(std::max<size_t>(cmd->arena.size(), 16)),
-                      cmd->arena.empty() ? nullptr : cmd->arena.data(), GL_STREAM_DRAW);
++        const Uint32 ubo_base = upload_ubo_slice(dev, cmd->arena.empty() ? nullptr : cmd->arena.data(),
++                                                 cmd->arena.size());
 +        const Uint64 t_u1 = prof ? SDL_GetTicksNS() : 0;
-         replay(dev, pass->draws, w, h);
++        replay(dev, pass->draws, w, h, ubo_base);
 +        if (prof) {
 +            const Uint64 t_u2 = SDL_GetTicksNS();
 +            dev->prof_ubo_ns += t_u1 - t_u0;
@@ -6213,7 +6914,7 @@ index 035d254..211aa9b 100644
  
      // Multisample resolve into the resolve texture (a cube face, for cube resolves).
      const SDL_GPUStoreOp store = pass->color.store_op;
-@@ -773,9 +931,144 @@ bool active() { return g_device != nullptr; }
+@@ -773,9 +993,178 @@ bool active() { return g_device != nullptr; }
  bool angle() { return g_device && g_device->angle; }
  
  float max_anisotropy() { return g_device && g_device->aniso ? std::max(g_device->max_aniso, 1.0f) : 1.0f; }
@@ -6229,6 +6930,40 @@ index 035d254..211aa9b 100644
 +    s.passes = g_device->prof_passes;
 +    g_device->prof_replay_ns = g_device->prof_ubo_ns = 0;
 +    g_device->prof_passes = 0;
++    return s;
++}
++
++bool short_copies_enabled() {
++    static const bool enabled = env_opt_enabled("GT4R_SWITCH_SHORT_COPIES");
++    return enabled;
++}
++
++bool skip_last_copy_enabled() {
++    static const bool enabled = env_opt_enabled("GT4R_SWITCH_SKIP_LAST_COPY");
++    return enabled;
++}
++
++bool swap_copies_enabled() {
++    static const bool enabled = env_opt_enabled("GT4R_SWITCH_SWAP_COPIES");
++    return enabled;
++}
++
++bool scissor_1x1_enabled() {
++    static const bool enabled = [] {
++        const char* v = SDL_getenv("GT4R_SCISSOR_1X1");
++        return v && *v && std::strcmp(v, "0") != 0 && std::strcmp(v, "off") != 0 && std::strcmp(v, "false") != 0;
++    }();
++    return enabled;
++}
++
++OptStats opt_stats() {
++    OptStats s;
++    if (!g_device) return s;
++    s.ubo_ring_hits = g_device->opt_ubo_ring_hits;
++    s.ubo_orphans = g_device->opt_ubo_orphans;
++    s.short_copies = g_device->opt_short_copies;
++    s.direct_presents = g_device->opt_direct_presents;
++    s.skipped_self_copies = g_device->opt_skipped_self_copies;
 +    return s;
 +}
 +
@@ -6358,16 +7093,18 @@ index 035d254..211aa9b 100644
  } // namespace gt3r::render::gles
  
  SDL_WindowFlags gt3r_gl_window_flags() {
-@@ -792,6 +1085,8 @@ SDL_WindowFlags gt3r_gl_window_flags() {
+@@ -792,6 +1181,10 @@ SDL_WindowFlags gt3r_gl_window_flags() {
  
  void gt3r_gl_DestroyGPUDevice(SDL_GPUDevice* device) {
      if (!device || device != g_device) return SDL_DestroyGPUDevice(device);
 +    for (SDL_GPUCommandBuffer* c : device->cmd_pool) delete c;
 +    device->cmd_pool.clear();
++    delete device->present_vs;
++    device->present_vs = nullptr;
      // The GL objects went with the context (the renderer is destroyed first).
      delete device;
      g_device = nullptr;
-@@ -890,6 +1185,7 @@ SDL_Renderer* gt3r_gl_CreateGPURenderer(SDL_GPUDevice* device, SDL_Window* windo
+@@ -890,6 +1283,7 @@ SDL_Renderer* gt3r_gl_CreateGPURenderer(SDL_GPUDevice* device, SDL_Window* windo
      device->renderer = r;
      SDL_FlushRenderer(r);
      glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &device->ubo_align);
@@ -6375,7 +7112,7 @@ index 035d254..211aa9b 100644
      device->aniso = has_extension("GL_EXT_texture_filter_anisotropic");
      device->half_float_target = has_extension("GL_EXT_color_buffer_half_float") || has_extension("GL_EXT_color_buffer_float");
      device->astc_4x4 = has_extension("GL_KHR_texture_compression_astc_ldr");
-@@ -1018,7 +1314,7 @@ void gt3r_gl_ReleaseGPUShader(SDL_GPUDevice* device, SDL_GPUShader* shader) {
+@@ -1018,7 +1412,7 @@ void gt3r_gl_ReleaseGPUShader(SDL_GPUDevice* device, SDL_GPUShader* shader) {
  
  namespace {
  
@@ -6384,7 +7121,7 @@ index 035d254..211aa9b 100644
      const auto key = std::make_pair(vs->shader, fs->shader);
      if (auto it = dev->programs.find(key); it != dev->programs.end()) return it->second;
      GLuint prog = glCreateProgram();
-@@ -1032,38 +1328,59 @@ GLuint program_for(SDL_GPUDevice* dev, const SDL_GPUShader* vs, const SDL_GPUSha
+@@ -1032,38 +1426,202 @@ GLuint program_for(SDL_GPUDevice* dev, const SDL_GPUShader* vs, const SDL_GPUSha
          glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
          SDL_SetError("GLSL ES link: %s", log);
          glDeleteProgram(prog);
@@ -6439,6 +7176,149 @@ index 035d254..211aa9b 100644
 +    return program_for(device, vs, fs).prog != 0;
 +}
 +
++bool draw_present_shader(SDL_GPUDevice* device, SDL_Renderer* renderer, SDL_GPUShader* fs,
++                         SDL_GPUTexture* src_tex, SDL_GPUSampler* src_smp,
++                         SDL_GPUTexture* extra_tex, SDL_GPUSampler* extra_smp,
++                         const void* frag_uniforms, Uint32 frag_uniforms_size,
++                         const SDL_FRect* src_uv, const SDL_FRect* dst_pixels,
++                         bool color_only_alpha) {
++    if (!g_device || !device || device != g_device || !renderer || !fs || !src_tex || !src_tex->tex) return false;
++    begin_gl(device);
++    int out_w = 0, out_h = 0;
++    if (!SDL_GetCurrentRenderOutputSize(renderer, &out_w, &out_h) || out_w <= 0 || out_h <= 0) return false;
++
++    // Lazily compile the minimal direct-present quad vertex shader and VAO/VB.
++    if (!device->present_vs) {
++        static constexpr const char kPresentQuadVs[] =
++            "#version 300 es\n"
++            "layout(location = 0) in vec4 a_pos_uv;\n"
++            "out vec4 v_color;\n"
++            "out vec2 v_uv;\n"
++            "void main() {\n"
++            "    v_color = vec4(1.0);\n"
++            "    v_uv = a_pos_uv.zw;\n"
++            "    gl_Position = vec4(a_pos_uv.xy, 0.0, 1.0);\n"
++            "}\n";
++        SDL_GPUShaderCreateInfo vi{};
++        vi.code = reinterpret_cast<const Uint8*>(kPresentQuadVs);
++        vi.code_size = sizeof(kPresentQuadVs) - 1;
++        vi.format = SDL_GPU_SHADERFORMAT_PRIVATE;
++        vi.stage = SDL_GPU_SHADERSTAGE_VERTEX;
++        device->present_vs = gt3r_gl_CreateGPUShader(device, &vi);
++        if (!device->present_vs) return false;
++    }
++    const ProgramInfo prog = program_for(device, device->present_vs, fs);
++    if (!prog.prog) return false;
++
++    if (!device->present_vao) {
++        glGenVertexArrays(1, &device->present_vao);
++        glGenBuffers(1, &device->present_vb);
++        glBindBuffer(GL_ARRAY_BUFFER, device->present_vb);
++        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(kPresentVbCap), nullptr, GL_STREAM_DRAW);
++        device->present_vb_cap = kPresentVbCap;
++        device->present_vb_cursor = 0;
++        glBindBuffer(GL_ARRAY_BUFFER, 0);
++    }
++
++    const GLint saved_fb = current_framebuffer();
++    const bool is_window = (saved_fb == 0);
++    const float dx0 = dst_pixels ? dst_pixels->x : 0.0f;
++    const float dy0 = dst_pixels ? dst_pixels->y : 0.0f;
++    const float dx1 = dst_pixels ? (dst_pixels->x + dst_pixels->w) : float(out_w);
++    const float dy1 = dst_pixels ? (dst_pixels->y + dst_pixels->h) : float(out_h);
++    const float u0 = src_uv ? src_uv->x : 0.0f;
++    const float v0 = src_uv ? src_uv->y : 0.0f;
++    const float u1 = src_uv ? (src_uv->x + src_uv->w) : 1.0f;
++    const float v1 = src_uv ? (src_uv->y + src_uv->h) : 1.0f;
++
++    const float nx0 = (dx0 / float(out_w)) * 2.0f - 1.0f;
++    const float nx1 = (dx1 / float(out_w)) * 2.0f - 1.0f;
++    // Window default framebuffer (FB 0) has +Y at top; offscreen FBOs store row 0 at -Y.
++    const float ny0 = is_window ? (1.0f - (dy0 / float(out_h)) * 2.0f) : ((dy0 / float(out_h)) * 2.0f - 1.0f);
++    const float ny1 = is_window ? (1.0f - (dy1 / float(out_h)) * 2.0f) : ((dy1 / float(out_h)) * 2.0f - 1.0f);
++
++    const float verts[16] = {
++        nx0, ny0, u0, v0,
++        nx1, ny0, u1, v0,
++        nx0, ny1, u0, v1,
++        nx1, ny1, u1, v1,
++    };
++    constexpr size_t kVertBytes = sizeof(verts); // 64 bytes (<= kShortCopyLimit)
++    glBindBuffer(GL_ARRAY_BUFFER, device->present_vb);
++    if (device->present_vb_cursor + kVertBytes > device->present_vb_cap) {
++        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(device->present_vb_cap), nullptr, GL_STREAM_DRAW);
++        device->present_vb_cursor = 0;
++    }
++    const size_t vb_off = device->present_vb_cursor;
++    if (void* mapped = glMapBufferRange(GL_ARRAY_BUFFER, GLintptr(vb_off), GLsizeiptr(kVertBytes),
++                                        GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT)) {
++        std::memcpy(mapped, verts, kVertBytes);
++        glUnmapBuffer(GL_ARRAY_BUFFER);
++    } else {
++        glBufferSubData(GL_ARRAY_BUFFER, GLintptr(vb_off), GLsizeiptr(kVertBytes), verts);
++    }
++    device->present_vb_cursor += kVertBytes;
++    ++device->opt_short_copies;
++
++    Uint32 ubo_base = 0;
++    Uint32 ubo_size = 0;
++    if (frag_uniforms && frag_uniforms_size > 0 && (prog.fs_ubo_mask & 1u)) {
++        ubo_size = Uint32((size_t(frag_uniforms_size) + 15) / 16 * 16);
++        ubo_base = upload_ubo_slice(device, frag_uniforms, frag_uniforms_size);
++    }
++
++    glViewport(0, 0, GLsizei(out_w), GLsizei(out_h));
++    if (scissor_1x1_enabled()) {
++        glEnable(GL_SCISSOR_TEST);
++        glScissor(0, 0, 1, 1);
++    } else {
++        glDisable(GL_SCISSOR_TEST);
++    }
++    glDisable(GL_DEPTH_TEST);
++    glDisable(GL_CULL_FACE);
++    glDisable(GL_BLEND);
++    glDepthMask(GL_FALSE);
++    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, color_only_alpha ? GL_FALSE : GL_TRUE);
++
++    glUseProgram(prog.prog);
++    glBindVertexArray(device->present_vao);
++    glBindBuffer(GL_ARRAY_BUFFER, device->present_vb);
++    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 4 * sizeof(float), reinterpret_cast<const void*>(uintptr_t(vb_off)));
++    glEnableVertexAttribArray(0);
++
++    glActiveTexture(GL_TEXTURE0);
++    glBindTexture(src_tex->target ? src_tex->target : GL_TEXTURE_2D, src_tex->tex);
++    glBindSampler(0, src_smp ? src_smp->smp : 0);
++    if (extra_tex && extra_tex->tex && (prog.fs_sampler_mask & 2u)) {
++        glActiveTexture(GL_TEXTURE1);
++        glBindTexture(extra_tex->target ? extra_tex->target : GL_TEXTURE_2D, extra_tex->tex);
++        glBindSampler(1, extra_smp ? extra_smp->smp : 0);
++    }
++    if (ubo_size > 0) {
++        glBindBufferRange(GL_UNIFORM_BUFFER, kFragmentUboBase, device->ubo, GLintptr(ubo_base), GLsizeiptr(ubo_size));
++    }
++
++    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++
++    // Restore GL state expected by SDL's 2D GLES2 renderer.
++    glDisableVertexAttribArray(0);
++    glBindVertexArray(0);
++    glBindBuffer(GL_ARRAY_BUFFER, 0);
++    glBindSampler(0, 0);
++    if (extra_tex && extra_tex->tex && (prog.fs_sampler_mask & 2u)) {
++        glBindSampler(1, 0);
++        glActiveTexture(GL_TEXTURE1);
++        glBindTexture(GL_TEXTURE_2D, 0);
++    }
++    glActiveTexture(GL_TEXTURE0);
++    if (scissor_1x1_enabled()) glDisable(GL_SCISSOR_TEST);
++    restore_defaults();
++    glBindFramebuffer(GL_FRAMEBUFFER, GLuint(saved_fb));
++    check_gl(device, "draw_present_shader");
++    ++device->opt_direct_presents;
++    return true;
++}
++
 +} // namespace gt3r::render::gles
 +
  SDL_GPUGraphicsPipeline* gt3r_gl_CreateGPUGraphicsPipeline(SDL_GPUDevice* device,
@@ -6456,7 +7336,7 @@ index 035d254..211aa9b 100644
      switch (info->primitive_type) {
      case SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP: p->mode = GL_TRIANGLE_STRIP; break;
      case SDL_GPU_PRIMITIVETYPE_LINELIST: p->mode = GL_LINES; break;
-@@ -1111,10 +1428,27 @@ SDL_GPUGraphicsPipeline* gt3r_gl_CreateGPUGraphicsPipeline(SDL_GPUDevice* device
+@@ -1111,10 +1669,27 @@ SDL_GPUGraphicsPipeline* gt3r_gl_CreateGPUGraphicsPipeline(SDL_GPUDevice* device
              return nullptr;
          }
          p->attrs.push_back({a.location, f, a.offset});
@@ -6487,7 +7367,7 @@ index 035d254..211aa9b 100644
      return p;
  }
  
-@@ -1164,7 +1498,8 @@ SDL_GPUTexture* gt3r_gl_CreateGPUTexture(SDL_GPUDevice* device, const SDL_GPUTex
+@@ -1164,7 +1739,8 @@ SDL_GPUTexture* gt3r_gl_CreateGPUTexture(SDL_GPUDevice* device, const SDL_GPUTex
          SDL_SetError("OpenGL ES: unsupported texture");
          return nullptr;
      }
@@ -6497,7 +7377,7 @@ index 035d254..211aa9b 100644
          SDL_SetError("OpenGL ES: unsupported texture type");
          return nullptr;
      }
-@@ -1184,12 +1519,17 @@ SDL_GPUTexture* gt3r_gl_CreateGPUTexture(SDL_GPUDevice* device, const SDL_GPUTex
+@@ -1184,12 +1760,17 @@ SDL_GPUTexture* gt3r_gl_CreateGPUTexture(SDL_GPUDevice* device, const SDL_GPUTex
              glRenderbufferStorage(GL_RENDERBUFFER, f.internal, GLsizei(info->width), GLsizei(info->height));
          glBindRenderbuffer(GL_RENDERBUFFER, 0);
      } else {
@@ -6517,7 +7397,7 @@ index 035d254..211aa9b 100644
              // Mutable: SDL's 2D renderer re-specifies the textures it wraps (View3D targets)
              // with glTexImage2D, which immutable storage rejects.
              glTexImage2D(GL_TEXTURE_2D, 0, GLint(f.internal), GLsizei(info->width), GLsizei(info->height), 0, f.format,
-@@ -1227,6 +1567,8 @@ SDL_GPUBuffer* gt3r_gl_CreateGPUBuffer(SDL_GPUDevice* device, const SDL_GPUBuffe
+@@ -1227,6 +1808,8 @@ SDL_GPUBuffer* gt3r_gl_CreateGPUBuffer(SDL_GPUDevice* device, const SDL_GPUBuffe
      auto* b = new SDL_GPUBuffer();
      b->target = (info->usage & SDL_GPU_BUFFERUSAGE_INDEX) ? GL_ELEMENT_ARRAY_BUFFER : GL_ARRAY_BUFFER;
      b->size = info->size;
@@ -6526,7 +7406,7 @@ index 035d254..211aa9b 100644
      glGenBuffers(1, &b->buf);
      glBindBuffer(b->target, b->buf);
      glBufferData(b->target, GLsizeiptr(info->size), nullptr, GL_STATIC_DRAW);
-@@ -1238,6 +1580,8 @@ void gt3r_gl_ReleaseGPUBuffer(SDL_GPUDevice* device, SDL_GPUBuffer* buffer) {
+@@ -1238,6 +1821,8 @@ void gt3r_gl_ReleaseGPUBuffer(SDL_GPUDevice* device, SDL_GPUBuffer* buffer) {
      if (!g_device) return SDL_ReleaseGPUBuffer(device, buffer);
      if (!buffer) return;
      begin_gl(device);
@@ -6535,7 +7415,7 @@ index 035d254..211aa9b 100644
      glDeleteBuffers(1, &buffer->buf);
      delete buffer;
  }
-@@ -1272,7 +1616,18 @@ void gt3r_gl_UnmapGPUTransferBuffer(SDL_GPUDevice* device, SDL_GPUTransferBuffer
+@@ -1272,7 +1857,18 @@ void gt3r_gl_UnmapGPUTransferBuffer(SDL_GPUDevice* device, SDL_GPUTransferBuffer
  SDL_GPUCommandBuffer* gt3r_gl_AcquireGPUCommandBuffer(SDL_GPUDevice* device) {
      if (!g_device) return SDL_AcquireGPUCommandBuffer(device);
      if (!device || !device->renderer) return nullptr;
@@ -6555,7 +7435,7 @@ index 035d254..211aa9b 100644
      c->dev = device;
      c->pass.cmd = c;
      c->copy.cmd = c;
-@@ -1283,7 +1638,12 @@ bool gt3r_gl_SubmitGPUCommandBuffer(SDL_GPUCommandBuffer* cmd) {
+@@ -1283,7 +1879,12 @@ bool gt3r_gl_SubmitGPUCommandBuffer(SDL_GPUCommandBuffer* cmd) {
      if (!g_device) return SDL_SubmitGPUCommandBuffer(cmd);
      if (!cmd) return false;
      if (cmd->pass.open) run_pass(&cmd->pass); // not ended: SDL_GPU would reject it; draw what was recorded
@@ -6569,12 +7449,18 @@ index 035d254..211aa9b 100644
      return true;
  }
  
-@@ -1329,10 +1689,22 @@ void gt3r_gl_UploadToGPUBuffer(SDL_GPUCopyPass* copy, const SDL_GPUTransferBuffe
+@@ -1329,10 +1930,28 @@ void gt3r_gl_UploadToGPUBuffer(SDL_GPUCopyPass* copy, const SDL_GPUTransferBuffe
      begin_gl(copy->cmd->dev);
      glBindBuffer(b->target, b->buf);
      const Uint8* data = src->transfer_buffer->data.data() + src->offset;
 -    if (dst->offset == 0 && dst->size == b->size) // whole buffer: new storage, no wait on draws using the old
-+    if (cycle && dst->offset == 0) {
++    if (dst->size <= kShortCopyLimit && gt3r::render::gles::short_copies_enabled() &&
++        dst->offset + dst->size <= b->gl_size && !cycle) {
++        // Volume 30 short_copies: inline small sub-updates via glBufferSubData (Mesa nvc0 PUSH_DATA)
++        // without reallocating buffer storage.
++        glBufferSubData(b->target, GLintptr(dst->offset), GLsizeiptr(dst->size), data);
++        ++copy->cmd->dev->opt_short_copies;
++    } else if (cycle && dst->offset == 0) {
 +        // Orphan the buffer with fresh GL storage sized to this upload so Mesa/Nouveau never
 +        // stalls waiting on draws from earlier passes or frames still reading the old storage.
 +        glBufferData(b->target, GLsizeiptr(dst->size), data, GL_STREAM_DRAW);
@@ -6594,7 +7480,7 @@ index 035d254..211aa9b 100644
      glBindBuffer(b->target, 0);
  }
  
-@@ -1363,9 +1735,15 @@ void gt3r_gl_UploadToGPUTexture(SDL_GPUCopyPass* copy, const SDL_GPUTextureTrans
+@@ -1363,9 +1982,15 @@ void gt3r_gl_UploadToGPUTexture(SDL_GPUCopyPass* copy, const SDL_GPUTextureTrans
      glActiveTexture(GL_TEXTURE0);
      glBindTexture(t->target, t->tex);
      if (row != dst->w) glPixelStorei(GL_UNPACK_ROW_LENGTH, GLint(row));
@@ -6613,7 +7499,19 @@ index 035d254..211aa9b 100644
      if (row != dst->w) glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
      glBindTexture(t->target, 0);
  }
-@@ -1450,14 +1828,14 @@ SDL_GPURenderPass* gt3r_gl_BeginGPURenderPass(SDL_GPUCommandBuffer* cmd, const S
+@@ -1390,6 +2015,11 @@ void gt3r_gl_CopyGPUTextureToTexture(SDL_GPUCopyPass* copy, const SDL_GPUTexture
+                                      const SDL_GPUTextureLocation* dst, Uint32 w, Uint32 h, Uint32 d, bool cycle) {
+     if (!g_device) return SDL_CopyGPUTextureToTexture(copy, src, dst, w, h, d, cycle);
+     if (!copy || !src || !dst || !src->texture || !dst->texture) return;
++    if (src->texture == dst->texture && src->layer == dst->layer && src->mip_level == dst->mip_level &&
++        src->x == dst->x && src->y == dst->y) {
++        ++copy->cmd->dev->opt_skipped_self_copies;
++        return;
++    }
+     SDL_GPUDevice* dev = copy->cmd->dev;
+     begin_gl(dev);
+     const GLint saved = current_framebuffer();
+@@ -1450,14 +2080,14 @@ SDL_GPURenderPass* gt3r_gl_BeginGPURenderPass(SDL_GPUCommandBuffer* cmd, const S
      p.has_depth = depth && depth->texture;
      if (p.has_depth) p.depth = *depth;
      p.pipe = nullptr;
@@ -6631,7 +7529,7 @@ index 035d254..211aa9b 100644
      return &p;
  }
  
-@@ -1477,6 +1855,7 @@ void gt3r_gl_BindGPUGraphicsPipeline(SDL_GPURenderPass* pass, SDL_GPUGraphicsPip
+@@ -1477,6 +2107,7 @@ void gt3r_gl_BindGPUGraphicsPipeline(SDL_GPURenderPass* pass, SDL_GPUGraphicsPip
  void gt3r_gl_BindGPUVertexBuffers(SDL_GPURenderPass* pass, Uint32 first_slot, const SDL_GPUBufferBinding* b, Uint32 n) {
      if (!g_device) return SDL_BindGPUVertexBuffers(pass, first_slot, b, n);
      if (!pass || !b || n == 0 || first_slot != 0) return; // one vertex buffer (slot 0)
@@ -6639,7 +7537,7 @@ index 035d254..211aa9b 100644
      pass->vb = b[0].buffer ? b[0].buffer->buf : 0;
      pass->vb_offset = b[0].offset;
  }
-@@ -1485,6 +1864,7 @@ void gt3r_gl_BindGPUIndexBuffer(SDL_GPURenderPass* pass, const SDL_GPUBufferBind
+@@ -1485,6 +2116,7 @@ void gt3r_gl_BindGPUIndexBuffer(SDL_GPURenderPass* pass, const SDL_GPUBufferBind
      if (!g_device) return SDL_BindGPUIndexBuffer(pass, b, size);
      if (!pass || !b) return;
      pass->ib = b->buffer ? b->buffer->buf : 0;
@@ -6647,7 +7545,7 @@ index 035d254..211aa9b 100644
      pass->ib_offset = b->offset;
      pass->ib_type = size == SDL_GPU_INDEXELEMENTSIZE_32BIT ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
  }
-@@ -1536,15 +1916,21 @@ void gt3r_gl_DrawGPUIndexedPrimitives(SDL_GPURenderPass* pass, Uint32 num_indice
+@@ -1536,15 +2168,21 @@ void gt3r_gl_DrawGPUIndexedPrimitives(SDL_GPURenderPass* pass, Uint32 num_indice
      SDL_GPUCommandBuffer* cmd = pass->cmd;
      DrawRec d{};
      d.pipe = pass->pipe;
@@ -6673,7 +7571,7 @@ index 035d254..211aa9b 100644
              d.ubo_size[st][k] = Uint32(std::max<size_t>(16, (cmd->uniforms[st][k].data.size() + 15) / 16 * 16));
          }
 diff --git a/src/render/gpu_gles.h b/src/render/gpu_gles.h
-index 5590963..8d250dd 100644
+index 5590963e..ca1b562d 100644
 --- a/src/render/gpu_gles.h
 +++ b/src/render/gpu_gles.h
 @@ -40,6 +40,8 @@ bool angle();
@@ -6685,7 +7583,7 @@ index 5590963..8d250dd 100644
  // GL_VERSION and GL_RENDERER of the context, e.g. "OpenGL ES 3.0.0 (ANGLE ...); ANGLE (NVIDIA
  // GeForce GT 520M Direct3D11 ...)"; empty before SDL_CreateGPURenderer.
  const char* description();
-@@ -47,6 +49,29 @@ const char* description();
+@@ -47,6 +49,52 @@ const char* description();
  // would, through ANGLE (angle) or the graphics driver's own OpenGL ES. False also when SDL turned
  // to ANGLE for the driver's (a driver without OpenGL ES 3.0 contexts).
  bool probe(bool angle);
@@ -6695,6 +7593,29 @@ index 5590963..8d250dd 100644
 +    int passes = 0;
 +};
 +ProfileStats take_profile();
++// Volume 30 GPU optimization runtime toggles (default ON; set env var to "0" for A/B).
++bool short_copies_enabled();
++bool skip_last_copy_enabled();
++bool swap_copies_enabled();
++// Volume 31 §4.1.1 pixel-vs-vertex bottleneck diagnostic (default OFF; set GT4R_SCISSOR_1X1=1).
++bool scissor_1x1_enabled();
++struct OptStats {
++    Uint64 ubo_ring_hits = 0;
++    Uint64 ubo_orphans = 0;
++    Uint64 short_copies = 0;
++    Uint64 direct_presents = 0;
++    Uint64 skipped_self_copies = 0;
++};
++OptStats opt_stats();
++// Volume 30 skip_last_copy: draws a textured quad with a custom GLSL ES fragment shader directly
++// onto SDL's currently bound framebuffer (FB 0 window or active render target), handling Y-flip
++// automatically and eliminating intermediate full-screen FBO + SDL_RenderTexture copy passes.
++bool draw_present_shader(SDL_GPUDevice* device, SDL_Renderer* renderer, SDL_GPUShader* fs,
++                         SDL_GPUTexture* src_tex, SDL_GPUSampler* src_smp,
++                         SDL_GPUTexture* extra_tex, SDL_GPUSampler* extra_smp,
++                         const void* frag_uniforms, Uint32 frag_uniforms_size,
++                         const SDL_FRect* src_uv, const SDL_FRect* dst_pixels,
++                         bool color_only_alpha = false);
 +// Direct mip-0 upload + optional CPU SWAR mip generation for dynamic textures (zero staging/command buffers).
 +struct LayerUpload {
 +    Uint32 layer = 0;
@@ -6716,7 +7637,7 @@ index 5590963..8d250dd 100644
  } // namespace gt3r::render::gles
  
 diff --git a/src/render/gpu_model.cpp b/src/render/gpu_model.cpp
-index 7f5bae1..3645e5a 100644
+index 7f5bae15..3645e5a1 100644
 --- a/src/render/gpu_model.cpp
 +++ b/src/render/gpu_model.cpp
 @@ -7,6 +7,7 @@
@@ -8181,7 +9102,7 @@ index 7f5bae1..3645e5a 100644
  
  u8 texture_min_alpha(const u32* rgba, size_t count) {
 diff --git a/src/render/gpu_model.h b/src/render/gpu_model.h
-index aa7fd5b..bb49cb3 100644
+index aa7fd5b3..bb49cb38 100644
 --- a/src/render/gpu_model.h
 +++ b/src/render/gpu_model.h
 @@ -30,7 +30,14 @@ public:
@@ -8412,10 +9333,18 @@ index aa7fd5b..bb49cb3 100644
      // The ray tracing tree's build (rt_blas), shared with the worker building it.
      std::shared_ptr<RtBlasBuild> rt_build_;
 diff --git a/src/render/view3d.cpp b/src/render/view3d.cpp
-index 0a9bfdd..b4b32e4 100644
+index 0a9bfddf..dea36c4c 100644
 --- a/src/render/view3d.cpp
 +++ b/src/render/view3d.cpp
-@@ -117,15 +117,15 @@ void frustum_planes(const Mat4& vp, float planes[6][4]) {
+@@ -4,6 +4,7 @@
+ #include "base/log.h"
+ #include "formats/png_writer.h"
+ #include "platform/render_scale.h"
++#include "render/gpu_gles.h"
+ #include "render/guard_band.h"
+ #include "render/mod_shaders.h"
+ 
+@@ -117,15 +118,15 @@ void frustum_planes(const Mat4& vp, float planes[6][4]) {
      }
  }
  
@@ -8438,7 +9367,7 @@ index 0a9bfdd..b4b32e4 100644
  inline bool sphere_outside_frustum(const float planes[6][4], const Vec3& c, float r) {
      const float nr = -(r + 1e-3f);
      for (int k = 0; k < 6; ++k) {
-@@ -135,33 +135,91 @@ inline bool sphere_outside_frustum(const float planes[6][4], const Vec3& c, floa
+@@ -135,33 +136,91 @@ inline bool sphere_outside_frustum(const float planes[6][4], const Vec3& c, floa
      return false;
  }
  
@@ -8545,7 +9474,7 @@ index 0a9bfdd..b4b32e4 100644
  
  int item_lod(const DrawItem& item, const DrawOptions& opt) { return item.lod == -2 ? opt.lod : item.lod; }
  
-@@ -192,7 +250,24 @@ bool has_depth_reset(const std::vector<DrawItem>& items) {
+@@ -192,7 +251,24 @@ bool has_depth_reset(const std::vector<DrawItem>& items) {
  float clip_scale(const DrawItem& item) { return std::max(item.modelview_scale * item.depth_scale, 1e-6f); }
  
  // The draw distance and frustum culling of encode, and GT3's far plane: its VU culls what lies
@@ -8571,7 +9500,7 @@ index 0a9bfdd..b4b32e4 100644
  bool culled(const DrawItem& item, const Placed& m, const DrawOptions& opt, const float planes[6][4], const Mat4& view) {
      if (item.background || item.helper) return false;
      const float max_dist = item.draw_distance >= 0 ? item.draw_distance : opt.draw_distance;
-@@ -220,15 +295,15 @@ void for_each_mesh(const DrawItem& item, F&& f) {
+@@ -220,15 +296,15 @@ void for_each_mesh(const DrawItem& item, F&& f) {
  }
  
  // DrawItem::far_whole: whether any of the item's meshes reaches past GT3's far plane.
@@ -8590,7 +9519,7 @@ index 0a9bfdd..b4b32e4 100644
          past = eye_depth(view, m.center) + m.radius > far;
      });
      return past;
-@@ -306,6 +381,49 @@ float item_far(const DrawItem& item, const DrawOptions& opt) {
+@@ -306,6 +382,49 @@ float item_far(const DrawItem& item, const DrawOptions& opt) {
      return opt.far_clip / clip_scale(item);
  }
  
@@ -8640,7 +9569,7 @@ index 0a9bfdd..b4b32e4 100644
  void View3D::Streamed::release(SDL_GPUDevice* dev) {
      if (vb) SDL_ReleaseGPUBuffer(dev, vb);
      if (ib) SDL_ReleaseGPUBuffer(dev, ib);
-@@ -568,6 +686,7 @@ View3D::~View3D() {
+@@ -568,6 +687,7 @@ View3D::~View3D() {
      if (quad_ib_) SDL_ReleaseGPUBuffer(ctx_.device(), quad_ib_);
      screen_.release(ctx_.device());
      clip_.release(ctx_.device());
@@ -8648,7 +9577,29 @@ index 0a9bfdd..b4b32e4 100644
      release_cube();
      release_offscreen();
      release_grade_state();
-@@ -782,8 +901,16 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
+@@ -576,7 +696,7 @@ View3D::~View3D() {
+ }
+ 
+ void View3D::release_target() {
+-    for (SDL_Texture** w : {&wrapper_, &half_wrapper_, &mod_a_wrapper_, &mod_b_wrapper_}) {
++    for (SDL_Texture** w : {&wrapper_, &last_wrapper_, &half_wrapper_, &mod_a_wrapper_, &mod_b_wrapper_}) {
+         if (*w) SDL_DestroyTexture(*w);
+         *w = nullptr;
+     }
+@@ -759,9 +879,9 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
+         }
+         accum_count_ = 0;
+     }
+-    // The last picture is copied only when this frame reads it (the snapshot below, the trail pass) or, a quiet
+-    // draw not being kept as the last one, before this one writes color_.
+-    if (opt.snapshot || opt.trail > 0 || opt.accumulate_quiet) flush_last(cmd);
++    // The last picture is copied (or swapped in O(1) via Volume 30 swap_copies when color_ is about to be cleared)
++    // only when this frame reads it (the snapshot below, the trail pass) or before an accumulate_quiet draw.
++    if (opt.snapshot || opt.trail > 0 || opt.accumulate_quiet) flush_last(cmd, !opt.accumulate_quiet);
+     // The dissolve's frozen picture: the last one shown.
+     if (opt.snapshot) {
+         snap_valid_ = last_valid_ && ensure_post(&snap_);
+@@ -782,8 +902,16 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
      if (const int div = offscreen_division(opt);
          div > 0 && opt.offscreen_far != 0 && std::any_of(items.begin(), items.end(), [](const DrawItem& i) { return i.late; }))
          osp_ready_ = ensure_quad() && ensure_osp(div) && encode_offscreen_particles(cmd, view, proj, eye, items, opt, cycle);
@@ -8666,7 +9617,34 @@ index 0a9bfdd..b4b32e4 100644
      if (has_depth_reset(items)) ensure_quad();
      // Cinema's auxiliary pass already draws a sampleable depth, even with MSAA. Otherwise keep
      // the scene depth at 1x, or draw it once at one sample for the entire chain.
-@@ -879,46 +1006,106 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
+@@ -804,12 +932,20 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
+     const bool vignette = screen.ok && opt.vignette && !opt.vignette->empty();
+     const bool want_grade_only = !cinema_hdr && opt.post_grade.on && !vignette &&
+                                  !(opt.dissolve > 0 && snap_valid_) && !(opt.trail > 0 && last_valid_);
+-    const bool fused_grade = want_grade_only && !ctx_.gles() && !opt.cinema.any() && !mods_this_draw_ &&
+-                             opt.accumulate == DrawOptions::Accumulate::Off && !opt.keep_last &&
+-                             !opt.transmission && opt.clear[3] >= 1.0f && opt.composite_alpha >= 1.0f &&
+-                             opt.fixed_width <= 0 && capture_.count == 0 &&
+-                             ensure_grade_state(renderer, cmd, opt.post_grade);
+-    const bool post = !cinema_hdr && !fused_grade && (post_wanted(opt) || vignette) && ensure_post(&scene_);
++    const bool common_fused_ok = want_grade_only && !opt.cinema.any() && !mods_this_draw_ &&
++                                 opt.accumulate == DrawOptions::Accumulate::Off && !opt.keep_last &&
++                                 !opt.transmission && opt.clear[3] >= 1.0f && opt.composite_alpha >= 1.0f &&
++                                 opt.fixed_width <= 0 && capture_.count == 0;
++    const bool fused_grade = common_fused_ok && !ctx_.gles() && ensure_grade_state(renderer, cmd, opt.post_grade);
++#if GT3R_GLES
++    const bool gles_fused_grade = common_fused_ok && ctx_.gles() && gles::skip_last_copy_enabled() &&
++                                  ctx_.present_grade_shader() && !SDL_RenderClipEnabled(renderer);
++#else
++    const bool gles_fused_grade = false;
++#endif
++    SDL_GPUTexture* gles_grade_table =
++        (gles_fused_grade && opt.post_grade.own_table) ? grade_table_texture(cmd, opt.post_grade) : nullptr;
++    const bool post = !cinema_hdr && !fused_grade && !gles_fused_grade && (post_wanted(opt) || vignette) && ensure_post(&scene_);
+     const bool hdr_overlay_post = cinema_hdr && (vignette || (opt.dissolve > 0 && snap_valid_) ||
+                                                  (opt.trail > 0 && last_valid_ && !(opt.cinema.tier2 && opt.cinema.motion_blur)));
+     // The depth of field reads the picture and its depth, then writes the post passes' picture
+@@ -879,46 +1015,106 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
      dt.stencil_load_op = ctx_.stencil() ? dt.load_op : SDL_GPU_LOADOP_DONT_CARE; // (the frame alpha's full bit: PipelineKey::stencil)
      dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
      dt.cycle = cycle && !opt.repeated;
@@ -8800,7 +9778,7 @@ index 0a9bfdd..b4b32e4 100644
          }
          if (lenses) copy_picture(cmd, staged, haze_src_, pw, ph, cycle);
          if (haze_low_valid_) { // the copy at the field's size: the mean of the texels under each texel
-@@ -1049,6 +1236,9 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
+@@ -1049,6 +1245,9 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
              encode_post(cmd, pass, last_, last_w_, last_h_, std::min(opt.trail, 1.0f), nullptr, nullptr, true);
          SDL_EndGPURenderPass(pass);
      }
@@ -8810,7 +9788,118 @@ index 0a9bfdd..b4b32e4 100644
      if (opt.accumulate == DrawOptions::Accumulate::Add && opt.accumulate_quiet) {
          add_accumulated(cmd, pw, ph, false); // (into the mean only: the frame's last render shows it)
          ctx_.note_submit();
-@@ -1150,6 +1340,18 @@ void View3D::present(SDL_Renderer* renderer, const SDL_FRect& rect, const DrawOp
+@@ -1057,6 +1256,7 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
+     }
+     if (opt.accumulate == DrawOptions::Accumulate::Add) add_accumulated(cmd, pw, ph); // (color_ then holds the mean)
+     if (opt.keep_last && ensure_post(&last_)) {
++        if (!last_wrapper_) last_wrapper_ = wrap_texture(renderer, last_, width_, height_);
+         // Not copied yet: color_ keeps this picture until the next draw writes it (flush_last).
+         last_valid_ = true;
+         last_pending_ = true;
+@@ -1068,17 +1268,18 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
+         last_pending_ = false;
+         last_valid_ = false;
+     }
+-    color_ungraded_ = fused_grade;
+-    if (fused_grade) color_grade_ = opt.post_grade;
+-    present(renderer, rect, opt, cmd, pw, ph, out_w, out_h, cycle, fused_grade);
++    color_ungraded_ = fused_grade || gles_fused_grade;
++    if (color_ungraded_) color_grade_ = opt.post_grade;
++    present(renderer, rect, opt, cmd, pw, ph, out_w, out_h, cycle, fused_grade, gles_fused_grade, gles_grade_table);
+ }
+ 
+ void View3D::present(SDL_Renderer* renderer, const SDL_FRect& rect, const DrawOptions& opt, SDL_GPUCommandBuffer* cmd,
+-                     int pw, int ph, float out_w, float out_h, bool cycle, bool fused_grade) {
++                     int pw, int ph, float out_w, float out_h, bool cycle, bool fused_grade,
++                     bool gles_fused_grade, SDL_GPUTexture* gles_grade_table) {
+     // The shader mods' passes over the finished picture: their last picture is the one shown.
+     SDL_GPUTexture* picture = color_;
+     SDL_Texture* shown = wrapper_;
+-    if (mods_this_draw_ && !fused_grade) {
++    if (mods_this_draw_ && !fused_grade && !gles_fused_grade) {
+         ModShaders& mods = *ctx_.mod_shaders();
+         const auto alpha = opt.transmission ? ModShaders::Alpha::Transmission
+                          : opt.clear[3] < 1 ? ModShaders::Alpha::Coverage : ModShaders::Alpha::Ignore;
+@@ -1138,6 +1339,78 @@ void View3D::present(SDL_Renderer* renderer, const SDL_FRect& rect, const DrawOp
+     // bottom edges (unused, the clear colour) into the last pixels: stop half a texel short.
+     const float inset = opt.nearest ? 0.0f : 0.5f;
+     const SDL_FRect src{0, 0, float(sw) - (sw < tw ? inset : 0.0f), float(sh) - (sh < th ? inset : 0.0f)};
++#if GT3R_GLES
++    if (gles_fused_grade && !over) {
++        SDL_GPUTexture* src_gpu_tex = (shown == half_wrapper_ && half_) ? half_ : picture;
++        SDL_GPUTexture* bound_table = gles_grade_table ? gles_grade_table : ctx_.white_texture();
++        struct PresentGradeUniforms {
++            float grade[4];
++            float levels[4];
++            float diag[4];
++            float off[4];
++        } pgu{};
++        const DrawOptions::PostGrade& g = opt.post_grade;
++        const float d = g.white - g.black;
++        pgu.grade[0] = std::clamp(g.curve[0], 0.0f, 1.0f);
++        pgu.grade[1] = std::clamp(g.curve[1], 0.0f, 1.0f);
++        pgu.grade[2] = std::clamp(g.curve[2], 0.0f, 1.0f);
++        pgu.grade[3] = d == 0.0f ? 0.0f : 1.0f / d;
++        pgu.levels[0] = g.black;
++        pgu.levels[1] = gles_grade_table ? 2.0f : 1.0f;
++        const float sp = std::min(128.0f * g.saturation, 255.0f);
++        const float m = std::max(128.0f - sp, 0.0f);
++        const float w[3] = {0.30f, 0.59f, 0.11f};
++        for (int i = 0; i < 3; ++i) {
++            pgu.off[i] = std::floor(m * w[i]);
++            pgu.diag[i] = std::floor(std::clamp(sp + m * w[i], 0.0f, 255.0f));
++        }
++        const SDL_FRect src_uv{0.0f, 0.0f, src.w / float(std::max(tw, 1)), src.h / float(std::max(th, 1))};
++        SDL_FRect dst_px{};
++        if (!SDL_GetRenderTarget(renderer)) {
++            float wx0 = 0, wy0 = 0, wx1 = 0, wy1 = 0;
++            SDL_RenderCoordinatesToWindow(renderer, rect.x, rect.y, &wx0, &wy0);
++            SDL_RenderCoordinatesToWindow(renderer, rect.x + rect.w, rect.y + rect.h, &wx1, &wy1);
++            float density = 1.0f;
++            if (SDL_Window* win = SDL_GetRenderWindow(renderer)) {
++                const float pd = SDL_GetWindowPixelDensity(win);
++                if (pd > 0.0f) density = pd;
++            }
++            dst_px = {wx0 * density, wy0 * density, (wx1 - wx0) * density, (wy1 - wy0) * density};
++        } else {
++            auto map_target = [&](float x, float y, float& px, float& py) {
++                SDL_Rect vp{};
++                float sx = 1.0f, sy = 1.0f;
++                SDL_GetRenderViewport(renderer, &vp);
++                SDL_GetRenderScale(renderer, &sx, &sy);
++                px = (float(vp.x) + x) * sx;
++                py = (float(vp.y) + y) * sy;
++                int lw = 0, lh = 0;
++                SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
++                SDL_FRect ldst{};
++                if (SDL_GetRenderLogicalPresentation(renderer, &lw, &lh, &mode) &&
++                    mode != SDL_LOGICAL_PRESENTATION_DISABLED && lw > 0 && lh > 0 &&
++                    SDL_GetRenderLogicalPresentationRect(renderer, &ldst)) {
++                    px = ldst.x + px * ldst.w / float(lw);
++                    py = ldst.y + py * ldst.h / float(lh);
++                }
++            };
++            float px0 = 0, py0 = 0, px1 = 0, py1 = 0;
++            map_target(rect.x, rect.y, px0, py0);
++            map_target(rect.x + rect.w, rect.y + rect.h, px1, py1);
++            dst_px = {px0, py0, px1 - px0, py1 - py0};
++        }
++        if (gles::draw_present_shader(ctx_.device(), renderer, ctx_.present_grade_shader(), src_gpu_tex,
++                                      ctx_.sampler(!opt.nearest, true, true), bound_table,
++                                      ctx_.sampler(true, true, true), &pgu, sizeof(pgu), &src_uv, &dst_px,
++                                      frame_alpha_written_)) {
++            SDL_SetTextureAlphaModFloat(shown, 1.0f);
++            return;
++        }
++    }
++#else
++    (void)gles_fused_grade;
++    (void)gles_grade_table;
++#endif
+ #if SDL_VERSION_ATLEAST(3, 4, 0)
+     if (fused_grade && grade_state_) SDL_SetGPURenderState(renderer, grade_state_);
+ #else
+@@ -1150,6 +1423,18 @@ void View3D::present(SDL_Renderer* renderer, const SDL_FRect& rect, const DrawOp
      SDL_SetTextureAlphaModFloat(shown, 1.0f);
  }
  
@@ -8829,7 +9918,37 @@ index 0a9bfdd..b4b32e4 100644
  void View3D::release_grade_state() {
  #if SDL_VERSION_ATLEAST(3, 4, 0)
      if (grade_state_) SDL_DestroyGPURenderState(grade_state_);
-@@ -1923,6 +2125,8 @@ void View3D::encode_after_scene(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pa
+@@ -1372,12 +1657,25 @@ bool View3D::show_accumulated(SDL_GPUCommandBuffer* cmd, int pw, int ph) {
+     return true;
+ }
+ 
+-// The last picture shown still sits in color_ (draw did not copy it): copy it to last_ before color_ is
+-// written again. Every writer of color_ that does not replace or invalidate last_ calls this first.
+-void View3D::flush_last(SDL_GPUCommandBuffer* cmd) {
++// The last picture shown still sits in color_ (draw did not copy it): swap (color_, wrapper_) with
++// (last_, last_wrapper_) in O(1) when color_ is about to be cleared (Volume 30 swap_copies), else
++// copy it to last_ before color_ is written again.
++void View3D::flush_last(SDL_GPUCommandBuffer* cmd, bool allow_swap) {
+     if (!last_pending_) return;
+     last_pending_ = false;
+-    if (last_valid_ && last_ && color_) copy_picture(cmd, color_, last_, last_w_, last_h_, last_cycle_);
++    if (last_valid_ && last_ && color_) {
++#if GT3R_GLES
++        const bool can_swap = allow_swap && last_wrapper_ && wrapper_ && gles::swap_copies_enabled();
++#else
++        const bool can_swap = allow_swap && last_wrapper_ && wrapper_;
++#endif
++        if (can_swap) {
++            std::swap(color_, last_);
++            std::swap(wrapper_, last_wrapper_);
++            return;
++        }
++        copy_picture(cmd, color_, last_, last_w_, last_h_, last_cycle_);
++    }
+ }
+ 
+ void View3D::copy_picture(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* from, SDL_GPUTexture* to, int w, int h,
+@@ -1923,6 +2221,8 @@ void View3D::encode_after_scene(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pa
      osp_rest_ = false;
      stats_.meshes_drawn += early.meshes_drawn, stats_.meshes_culled += early.meshes_culled;
      stats_.draw_calls += early.draw_calls, stats_.triangles += early.triangles;
@@ -8838,7 +9957,7 @@ index 0a9bfdd..b4b32e4 100644
      if (up.ok && o.overlay && !o.overlay->empty()) encode_screen(cmd, pass, *o.overlay, up.overlay, false);
  }
  
-@@ -1946,7 +2150,7 @@ bool View3D::ensure_quad() {
+@@ -1946,7 +2246,7 @@ bool View3D::ensure_quad() {
  }
  
  void View3D::release_dof_levels() {
@@ -8847,7 +9966,7 @@ index 0a9bfdd..b4b32e4 100644
          for (int k = 0; k < (set == dof_level_ ? 5 : set == dof_tmp_ ? 2 : 1); ++k) {
              if (set[k].tex) SDL_ReleaseGPUTexture(ctx_.device(), set[k].tex);
              set[k] = {};
-@@ -2354,20 +2558,23 @@ bool View3D::draw_to(SDL_GPUTexture* target, int w, int h, const Mat4& view, con
+@@ -2354,20 +2654,23 @@ bool View3D::draw_to(SDL_GPUTexture* target, int w, int h, const Mat4& view, con
      dt.stencil_load_op = ctx_.stencil() ? dt.load_op : SDL_GPU_LOADOP_DONT_CARE; // (the frame alpha's full bit: PipelineKey::stencil)
      dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
      dt.cycle = true;
@@ -8873,7 +9992,7 @@ index 0a9bfdd..b4b32e4 100644
      SDL_EndGPURenderPass(pass);
      if (!batch_cmd) ctx_.note_submit(); // (render/gpu_context.h: the frame's GPU time)
      return batch_cmd ? true : SDL_SubmitGPUCommandBuffer(cmd);
-@@ -2433,56 +2640,14 @@ bool View3D::blur_to(SDL_GPUTexture* src, int sw, int sh, SDL_GPUTexture* tmp, S
+@@ -2433,56 +2736,14 @@ bool View3D::blur_to(SDL_GPUTexture* src, int sw, int sh, SDL_GPUTexture* tmp, S
      return batch_cmd ? true : SDL_SubmitGPUCommandBuffer(cmd);
  }
  
@@ -8937,7 +10056,7 @@ index 0a9bfdd..b4b32e4 100644
      auto no_clip_ok = [&](const DrawItem& it, const Vec3& center, float radius) {
          if (it.background || it.helper) return true;
          const float far = item_far(it, opt);
-@@ -2501,94 +2666,111 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2501,94 +2762,111 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              const DrawItem& item = *pp.item;
              if (&item != far_item) {
                  far_item = &item;
@@ -9090,7 +10209,7 @@ index 0a9bfdd..b4b32e4 100644
                  SpinRect s{&item, cc.x / cw - rx, cc.y / cw - ry, cc.x / cw + rx, cc.y / cw + ry, spread_px,
                             spin_copy_period(cells)};
                  if (!spin_rects_.empty() && spin_rects_.back().item == &item) {
-@@ -2602,6 +2784,509 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2602,6 +2880,509 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              }
          });
      }
@@ -9600,7 +10719,7 @@ index 0a9bfdd..b4b32e4 100644
  
      // A draw waits until the next one: while nothing changes in between (pipeline, buffers,
      // uniforms, textures) and the next primitive's indices continue its own in the same mesh,
-@@ -2694,49 +3379,70 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2694,49 +3475,70 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          std::memcpy(&pushed_ffu, &u, sz);
          fu_kind = kind;
      };
@@ -9706,7 +10825,7 @@ index 0a9bfdd..b4b32e4 100644
          for (int i = 0; i < 4; ++i) vu.view_z[i] = view.at(2, i);
          vu.fog[0] = opt.fog_start, vu.fog[1] = opt.fog_max, vu.fog[2] = opt.fog_gt3 ? 1.0f : 0.0f;
          if (v.copies > 0) { // the item's x axis through its origin, in the mesh's frame
-@@ -2746,19 +3452,21 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2746,19 +3548,21 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              vu.spin_axis[3] = v.item->spin_turn / float(v.copies);
              vu.spin_pivot[0] = o.x, vu.spin_pivot[1] = o.y, vu.spin_pivot[2] = o.z;
          }
@@ -9740,7 +10859,7 @@ index 0a9bfdd..b4b32e4 100644
      };
      // half: kAlphaFailBlend primitives are drawn in two halves: 1 = fragments passing the
      // alpha test (with depth write, in the opaque phase), 2 = the failing ones (blended,
-@@ -2766,7 +3474,6 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2766,7 +3570,6 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
      // cut-out (hole_split) too: 3 = the cut-out's hole, in the opaque phase, 4 = the rest.
      // Per-vertex lighting off until a primitive needs it (slot 1 of the vertex uniforms).
      sync_pipeline_cache();
@@ -9748,7 +10867,7 @@ index 0a9bfdd..b4b32e4 100644
      // The lights' directions (and the fills' on flags), once per encode: items without lights of their own take them.
      float def_light_dir[4] = {opt_light_dir.x, opt_light_dir.y, opt_light_dir.z, 0.0f};
      float def_fill_dir[3][4]{};
-@@ -2777,11 +3484,18 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2777,11 +3580,18 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
      push_lighting(VertexLighting{});
      bool vl_on = false;
      const bool spin_mask = which == Items::SpinMask;
@@ -9768,7 +10887,7 @@ index 0a9bfdd..b4b32e4 100644
          if (v.item->hide_glass && (p.flags & scene::kGlass)) return;
          // The mask: what covers the picture (not the depth-only, alpha-only or added passes).
          if (spin_mask && (p.flags & (scene::kDepthOnly | scene::kAlphaOnly | scene::kAdditive | scene::kMultiplyDest)))
-@@ -2807,13 +3521,22 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2807,13 +3617,22 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
                                (opt.clear[3] < 1.0f || opt.transmission) && !spin_mask;
          if (cover_fa && !((p.flags & scene::kAlphaBlend) && !(p.flags & scene::kAdditive))) key.coverage = false;
          key.spin_copy = v.copies > 0;
@@ -9791,7 +10910,7 @@ index 0a9bfdd..b4b32e4 100644
          if (p.flags & scene::kDepthOnly) {
              key.blend = BlendMode::Opaque, key.depth_only = true;
          } else if (p.flags & scene::kAlphaOnly) {
-@@ -2858,7 +3581,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2858,7 +3677,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          key.transmission = opt.transmission && !key.depth_only && !(glass && (half == 0 || half == 2));
          // DrawItem::half_samples: every pass of the item (its depth-only ones too) in model.frag's HALF_SAMPLES
          // variant, which covers the plain and rare sampling paths; without sample masks the fade's dither instead.
@@ -9800,7 +10919,7 @@ index 0a9bfdd..b4b32e4 100644
          if (half_samples) key.half_samples = true, key.plain = key.gs_filter = key.fx = false;
          // The mask's shapes are no copies (one instance, spin_axis.w 0: model.vert turns them by
          // nothing), but take the copies' mask pipeline: no cells, so spin_copy_samples writes every
-@@ -2870,8 +3593,12 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2870,8 +3689,12 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          }
          if (half == 5) { // the depth pre-pass (DrawItem::depth_prepass)
              const CullMode cull = key.cull;
@@ -9813,7 +10932,7 @@ index 0a9bfdd..b4b32e4 100644
          }
          // The off-screen particles' passes (encode_offscreen_particles): the scene's depth from every pass that writes it,
          // blended or not (the car glass writes its depth as the view's own pass does: what lies behind it stays hidden),
-@@ -2963,10 +3690,10 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2963,10 +3786,10 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              !key.depth_only && !key.depth_reset && !hdr_active_ && key.alpha != AlphaWrite::Only && !key.alpha_fill &&
              !key.alpha_zero && prim_no_clip && v.item->fade >= 1.0f && !alpha_test_active && half <= 1)
              key.no_discard = true;
@@ -9828,7 +10947,7 @@ index 0a9bfdd..b4b32e4 100644
                                             (p.uv_region[2] > p.uv_region[0] || p.uv_region[3] > p.uv_region[1]);
                  const bool is_sheen = p.material.valid && p.material.specular_local && !(p.flags & scene::kUnlit);
                  const bool full_cut = (p.flags & (scene::kFrameAlpha | scene::kAlphaTest | scene::kFullAlphaAll)) ==
-@@ -2979,7 +3706,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -2979,7 +3802,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
                      key.fast_plain = true;
                      key.fast_uvr = has_uv_region;
                  }
@@ -9837,7 +10956,7 @@ index 0a9bfdd..b4b32e4 100644
                  const bool env_add = (p.flags & scene::kAdditive) && (p.flags & scene::kEnvironmentMap);
                  const bool reflection = env_add && ((p.flags & scene::kUnlit) || !textured_p);
                  if (reflection && v.item->fade >= 1.0f && !opt.quantize_rgb5 && (!opt.fog || opt.fog_gt3) &&
-@@ -3003,23 +3730,39 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3003,23 +3826,39 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
                               key.alpha != AlphaWrite::Only && !key.accum && !key.single && !key.offscreen && !osp_pass_ &&
                               !one_sample_pass_ && ctx_.sample_count() != SDL_GPU_SAMPLECOUNT_1;
          if (!bind(key)) return;
@@ -9884,7 +11003,7 @@ index 0a9bfdd..b4b32e4 100644
          bool textured = false;
          bool base_only = false; // (sampled without mips: GpuModel::TextureInfo::no_mips)
          u32 tex_w = 1, tex_h = 1;
-@@ -3029,7 +3772,8 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3029,7 +3868,8 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          } else if (p.texture >= 0) {
              const GpuModel::TextureInfo& t = model->textures()[size_t(p.texture)];
              if (t.texture) {
@@ -9894,7 +11013,7 @@ index 0a9bfdd..b4b32e4 100644
                                                t.no_mips)};
                  tex_w = std::max(t.width, 1u), tex_h = std::max(t.height, 1u);
              }
-@@ -3041,10 +3785,12 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3041,10 +3881,12 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              bind_sampler0(sb);
              const bool unlit_p = (p.flags & scene::kUnlit) != 0;
              const bool vertex_lit = p.material.valid && !unlit_p && !vertex_env_p;
@@ -9907,7 +11026,7 @@ index 0a9bfdd..b4b32e4 100644
                  if (vertex_env_p) {
                      const float s = v.item->modelview_scale;
                      for (int i = 0; i < 3; ++i) vl.eye_dir[i] = s * s * fu.camera_pos[i];
-@@ -3101,15 +3847,17 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3101,15 +3943,17 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
                              vl.light_dir[k + 1][3] = def_fill_dir[k][3];
                          }
                      }
@@ -9933,7 +11052,7 @@ index 0a9bfdd..b4b32e4 100644
                  }
                  push_lighting(vl);
                  vl_on = vertex_lit || vertex_env_p || color_2x;
-@@ -3136,25 +3884,26 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3136,25 +3980,26 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              picture_coefficients(pre, fix, adds, pic_x, pic_y);
              ffu.picture[0] = (1.0f + pic_x) * (1.0f / 255.0f);
              ffu.picture[1] = pic_y;
@@ -9966,7 +11085,7 @@ index 0a9bfdd..b4b32e4 100644
              if (!guard || clipped_.empty()) return;
              const auto it = clip_it != clipped_.end() ? clip_it : clipped_.find({v.item, v.mesh, pi});
              if (it == clipped_.end() || it->second.count == 0) return;
-@@ -3168,7 +3917,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3168,7 +4013,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
              SDL_GPUBufferBinding ib{clip_.ib, 0};
              SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
@@ -9975,7 +11094,7 @@ index 0a9bfdd..b4b32e4 100644
              SDL_DrawGPUIndexedPrimitives(pass, it->second.count, 1, it->second.first, 0, 0);
              ++stats_.draw_calls;
              return;
-@@ -3223,50 +3972,56 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3223,50 +4068,56 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              // buffer alpha the base pass wrote (1.0 on these models), not by the texel alpha.
              fu.params[2] = (p.flags & scene::kAdditive) ? 1.0f : 0.0f;
          }
@@ -10074,7 +11193,7 @@ index 0a9bfdd..b4b32e4 100644
                  }
              }
          }
-@@ -3279,10 +4034,13 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3279,10 +4130,13 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              fu.params[0] = p.under_ref, fu.env_c1[3] = p.under_alpha;
              if (half == 3) fu.params[0] += 2.0f; // the failing texels only
              if (half == 4) fu.env_c1[3] = 0;     // the passing ones only (the failing ones add nothing)
@@ -10090,7 +11209,7 @@ index 0a9bfdd..b4b32e4 100644
              for (int i = 0; i < 3; ++i) {
                  fu.mat_ambient[i] = mt.ambient[i], fu.mat_diffuse[i] = mt.diffuse[i];
                  fu.mat_specular[i] = mt.specular[i], fu.mat_emission[i] = mt.emission[i] + mt.lamp_emission[i] * v.item->lamp;
-@@ -3296,6 +4054,9 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3296,6 +4150,9 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              // Ms = 0 and a shininess of ~0: p 4, adding nothing).
              bool spec = mt.specular[0] > 0 || mt.specular[1] > 0 || mt.specular[2] > 0;
              fu.mat_specular[3] = !spec && !sheen ? 0.0f : mt.shininess < 6 ? 4.0f : mt.shininess < 12 ? 8.0f : 16.0f;
@@ -10100,7 +11219,7 @@ index 0a9bfdd..b4b32e4 100644
          }
          fu.fog_color[3] = opt.fog && !background && !v.item->helper && !v.item->no_fog ? 1.0f : 0.0f;
          for (int i = 0; i < 3; ++i) fu.fog_color[i] = p.fog_own ? p.fog_rgb[i] : opt.fog_color[i];
-@@ -3320,10 +4081,10 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3320,10 +4177,10 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          const int pre = multiplied ? std::clamp(v.item->pre_fix, 0, 255) : 128;
          const bool adds = key.blend == BlendMode::Additive || key.blend == BlendMode::DestAlphaAdd;
          picture_coefficients(pre, fix, adds, fu.picture[0], fu.picture[1]);
@@ -10113,7 +11232,7 @@ index 0a9bfdd..b4b32e4 100644
          // The HDR target (hdr_active_): 1 the color unclamped and emissive car lamps lifted above 1, 2 also the cars'
          // additive glows (brake rotors, exhaust flames) brightened. (encode_screen's lamp bulbs and sun disc: 3.)
          fu.picture[3] = hdr_active_
-@@ -3332,11 +4093,12 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3332,11 +4189,12 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          // GT3's lighting runs per vertex (the VU), with the infinite viewer: the lights and
          // material go to the vertex shader. The sheen's program has a local viewer instead:
          // GT3's light model viewer (0, 2, 0) in eye space, 2 m along the camera's up axis.
@@ -10127,7 +11246,7 @@ index 0a9bfdd..b4b32e4 100644
              if (vertex_env) {
                  // The VU's environment programs read the camera's position in object space
                  // through a rigid inverse of the modelview (the backdrop: scale s, so s^2 x camera).
-@@ -3393,18 +4155,35 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3393,18 +4251,35 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              push_lighting(vl);
              vl_on = vertex_lit || vertex_env || color_2x;
          }
@@ -10169,7 +11288,7 @@ index 0a9bfdd..b4b32e4 100644
          // The triangles GT3 clips at the guard band: their pieces (upload_clipped), in place of the
          // ones the draw above leaves out (model.vert).
          if (!guard || clipped_.empty()) return;
-@@ -3420,7 +4199,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3420,7 +4295,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
          SDL_GPUBufferBinding ib{clip_.ib, 0};
          SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
@@ -10178,7 +11297,7 @@ index 0a9bfdd..b4b32e4 100644
          SDL_DrawGPUIndexedPrimitives(pass, it->second.count, 1, it->second.first, 0, 0);
          ++stats_.draw_calls;
      };
-@@ -3444,21 +4223,20 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3444,21 +4319,20 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          SDL_GPUBufferBinding vb{quad_vb_, 0}, ib{quad_ib_, 0};
          SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
          SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
@@ -10209,7 +11328,7 @@ index 0a9bfdd..b4b32e4 100644
              const size_t pi = size_t(&p - v.mesh->primitives.data());
              if (pi < v.mesh->primitive_spheres.size()) {
                  const GpuModel::MeshInfo::Sphere& ps = v.mesh->primitive_spheres[pi];
-@@ -3476,30 +4254,14 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3476,30 +4350,14 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          if (!alpha_filled && half != 5 && ctx_.stencil() && (p.flags & scene::kFrameAlpha) && !spin_mask &&
              opt.clear[3] >= 1.0f && !opt.transmission)
              alpha_filled = true, alpha_quad(2);
@@ -10242,7 +11361,7 @@ index 0a9bfdd..b4b32e4 100644
      };
      // DrawItem::model_order: every pass of the item in model order, at its place in the list.
      auto model_order = [](const Visible& v) { return v.item->model_order && v.item->alpha >= 1.0f; };
-@@ -3512,7 +4274,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3512,7 +4370,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
      auto draw_blended = [&](const Visible& v) {
          for (const scene::Primitive& p : v.mesh->primitives)
              if ((prim_blended(p) || v.item->alpha < 1.0f) && !model_order(v))
@@ -10251,7 +11370,7 @@ index 0a9bfdd..b4b32e4 100644
      };
      // Opaque and alpha-tested, item by item; an in-order item's blended primitives follow its
      // opaque ones, in model order, before the next item's opaque ones (DrawItem::in_order_join
-@@ -3530,24 +4292,16 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3530,24 +4388,16 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          SDL_GPUBufferBinding vb{quad_vb_, 0}, ib{quad_ib_, 0};
          SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
          SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
@@ -10281,7 +11400,7 @@ index 0a9bfdd..b4b32e4 100644
      // DrawItem::depth_prepass: the items' opaque passes, depth only, nearest item first (the list
      // has them far to near), before the first model_order item.
      auto depth_prepass = [&] {
-@@ -3557,7 +4311,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3557,7 +4407,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
              const Visible& v = vis[i];
              if (!v.prepass || v.copies > 0 || !model_order(v)) continue;
              for (const scene::Primitive& p : v.mesh->primitives)
@@ -10290,7 +11409,7 @@ index 0a9bfdd..b4b32e4 100644
          }
      };
      bool prepassed = !solid;
-@@ -3567,166 +4321,222 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3567,166 +4417,222 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
          for (size_t i = 0; i < vis.size(); ++i)
              if (vis[i].item->depth_reset && vis[i].item->in_order && !vis[i].item->background) prepass_at = i + 1;
      }
@@ -10528,7 +11647,7 @@ index 0a9bfdd..b4b32e4 100644
 +                                const float r = ps.radius * vk.scale;
 +                                if (opt.frustum_cull && prims.size() > 1 && sphere_outside_frustum(planes, c, r)) continue;
 +                                if (far_w > 0 && eye_depth(view, c) - r > far_w) continue;
-+                            }
+                             }
 +                            if (!item_sortable || (p.flags & kUnsortable)) {
 +                                ordered.push_back({0, u32(k), u16(pi), 0});
 +                                continue;
@@ -10551,7 +11670,7 @@ index 0a9bfdd..b4b32e4 100644
 +                                }
 +                                const u8 vmin = pi < vk.mesh->primitive_min_alpha.size() ? vk.mesh->primitive_min_alpha[pi] : u8(0);
 +                                if ((float(tmin) * float(vmin)) * (1.0f / 65025.0f) > aref + 0.004f) atest = false;
-                             }
++                            }
 +                            u64 sk = 0;
 +                            if (do_sort) {
 +                                const u64 disc_bit = (p_no_clip && !atest) ? 0ull : 1ull;
@@ -10662,7 +11781,7 @@ index 0a9bfdd..b4b32e4 100644
      // The glasses' coverage where nothing covers the picture (the frame alpha the reflections were weighed by
      // there: what is behind shows through the glass), then the cover pass: the alpha 1 (or 0 in transmission
      // pictures) where a car on the frame alpha covers the picture (PipelineKey::cover).
-@@ -3738,9 +4548,26 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
+@@ -3738,9 +4644,26 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
      if (opt.wire != WireMode::Off)
          for (const Visible& v : vis) {
              if (v.item->helper || v.item->background || !v.mesh->line_count) continue;
@@ -10691,7 +11810,7 @@ index 0a9bfdd..b4b32e4 100644
                                                     {env_tex, ctx_.sampler(true, true)}, sphere_sb};
              bind_samplers(sbs);
              fu.params[0] = -1, fu.params[1] = 1, fu.params[2] = 0, fu.params[3] = 1;
-@@ -4019,6 +4846,7 @@ SDL_GPUTexture* View3D::render_offscreen(int slot, int w, int h, const Mat4& vie
+@@ -4019,6 +4942,7 @@ SDL_GPUTexture* View3D::render_offscreen(int slot, int w, int h, const Mat4& vie
      dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
      dt.cycle = true;
      DrawStats keep = stats_;
@@ -10699,7 +11818,7 @@ index 0a9bfdd..b4b32e4 100644
      SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
      if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
      encode(cmd, pass, view, proj, eye, items, opt);
-@@ -4029,6 +4857,90 @@ SDL_GPUTexture* View3D::render_offscreen(int slot, int w, int h, const Mat4& vie
+@@ -4029,6 +4953,90 @@ SDL_GPUTexture* View3D::render_offscreen(int slot, int w, int h, const Mat4& vie
      return o.color;
  }
  
@@ -10790,7 +11909,7 @@ index 0a9bfdd..b4b32e4 100644
  void View3D::release_cube() {
      SDL_GPUDevice* dev = ctx_.device();
      for (SDL_GPUTexture** t : {&cube_, &cube_depth_}) {
-@@ -4097,10 +5009,10 @@ SDL_GPUTexture* View3D::render_env_cube(const Vec3& pos, const std::vector<DrawI
+@@ -4097,10 +5105,10 @@ SDL_GPUTexture* View3D::render_env_cube(const Vec3& pos, const std::vector<DrawI
          const float max_dist = item.draw_distance >= 0 ? item.draw_distance : o.draw_distance;
          for_each_mesh(item, [&](size_t mi) {
              const GpuModel::MeshInfo& mesh = model->meshes()[mi];
@@ -10803,7 +11922,7 @@ index 0a9bfdd..b4b32e4 100644
          });
      }
      // The previous frame's command buffer may still be sampling the cube: a full refresh cycles
-@@ -4127,9 +5039,11 @@ SDL_GPUTexture* View3D::render_env_cube(const Vec3& pos, const std::vector<DrawI
+@@ -4127,9 +5135,11 @@ SDL_GPUTexture* View3D::render_env_cube(const Vec3& pos, const std::vector<DrawI
          dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
          dt.cycle = first;
          cycle = first = false;
@@ -10817,7 +11936,7 @@ index 0a9bfdd..b4b32e4 100644
      }
      one_sample_pass_ = false;
 diff --git a/src/render/view3d.h b/src/render/view3d.h
-index 2dc4ac9..4ffc23e 100644
+index 2dc4ac98..29c75444 100644
 --- a/src/render/view3d.h
 +++ b/src/render/view3d.h
 @@ -333,6 +333,8 @@ int spin_copy_period(int cells);
@@ -10957,7 +12076,31 @@ index 2dc4ac9..4ffc23e 100644
      struct FastPipeSlot {
          u64 key = ~0ull;
          SDL_GPUGraphicsPipeline* pipe = nullptr;
-@@ -886,7 +953,8 @@ private:
+@@ -845,11 +912,12 @@ private:
+     // The post-process passes: the scene before them, the last picture shown, the frozen one;
+     // a quad over the target.
+     SDL_GPUTexture *scene_ = nullptr, *last_ = nullptr, *snap_ = nullptr;
++    SDL_Texture* last_wrapper_ = nullptr; // Volume 30 swap_copies: enables O(1) swap(color_, last_) without GPU blit
+     bool last_valid_ = false, snap_valid_ = false;
+     // last_ is valid but not written yet: the picture is still in color_ (kept by `keep_last`, copied by
+     // flush_last when a draw reads last_ or is about to overwrite color_); last_cycle_ is that draw's.
+     bool last_pending_ = false, last_cycle_ = true;
+-    void flush_last(SDL_GPUCommandBuffer* cmd);
++    void flush_last(SDL_GPUCommandBuffer* cmd, bool allow_swap = false);
+     // Photo mode's running mean (DrawOptions::accumulate): accum_count_ pictures of
+     // accum_w_ x accum_h_ in the corner of a target-sized texture.
+     SDL_GPUTexture* accum_ = nullptr;
+@@ -864,7 +932,8 @@ private:
+     // The end of a draw: the shader mods' passes, the capture, the halving blit, the submit and the composite into the
+     // 2D frame.
+     void present(SDL_Renderer* renderer, const SDL_FRect& rect, const DrawOptions& opt, SDL_GPUCommandBuffer* cmd, int pw,
+-                 int ph, float out_w, float out_h, bool cycle, bool fused_grade = false);
++                 int ph, float out_w, float out_h, bool cycle, bool fused_grade = false,
++                 bool gles_fused_grade = false, SDL_GPUTexture* gles_grade_table = nullptr);
+     bool ensure_grade_state(SDL_Renderer* renderer, SDL_GPUCommandBuffer* cmd, const DrawOptions::PostGrade& g);
+     void release_grade_state();
+     int last_w_ = 0, last_h_ = 0, snap_w_ = 0, snap_h_ = 0; // their pictures' sizes
+@@ -886,7 +955,8 @@ private:
      // display field (640 x 224, as wide as the picture at its spacing) for the haze lenses, which
      // displace that picture and keep this one's finer detail (encode_screen).
      DofLevel haze_low_;
@@ -10967,7 +12110,7 @@ index 2dc4ac9..4ffc23e 100644
      bool haze_low_valid_ = false;
      // Off-screen particles (DrawOptions::offscreen_particles): the particles' colour (from black) and transmittance
      // (from white) and the scene's depth, each 1 / osp_div_ of the targets' size; the passes into them
-@@ -907,6 +975,16 @@ private:
+@@ -907,6 +977,16 @@ private:
      SDL_GPUTexture* dof_ = nullptr;
      void release_dof_levels();
      DrawStats stats_;
@@ -10985,7 +12128,7 @@ index 2dc4ac9..4ffc23e 100644
      SDL_GPUTexture* cube_depth_ = nullptr;
      int cube_size_ = 0;
 diff --git a/src/scene/model.h b/src/scene/model.h
-index 3fe5dfb..d9c92e3 100644
+index 3fe5dfbd..d9c92e35 100644
 --- a/src/scene/model.h
 +++ b/src/scene/model.h
 @@ -170,6 +170,7 @@ struct Texture {
@@ -10997,7 +12140,7 @@ index 3fe5dfb..d9c92e3 100644
      // spreads into its neighbours there (gtm1 cut-out copies rely on it). Texture pack pictures: false.
      bool nearest = false;
 diff --git a/src/vfs/vfs.cpp b/src/vfs/vfs.cpp
-index 28af2eb..53d9488 100644
+index 28af2eba..53d94889 100644
 --- a/src/vfs/vfs.cpp
 +++ b/src/vfs/vfs.cpp
 @@ -9,6 +9,7 @@
@@ -11142,7 +12285,7 @@ index 28af2eb..53d9488 100644
 +
  } // namespace gt3r
 diff --git a/src/vfs/vfs.h b/src/vfs/vfs.h
-index a5b7337..7d13d11 100644
+index a5b73374..7d13d11f 100644
 --- a/src/vfs/vfs.h
 +++ b/src/vfs/vfs.h
 @@ -105,8 +105,9 @@ public:

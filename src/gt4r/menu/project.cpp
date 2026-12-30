@@ -13,25 +13,40 @@ std::vector<std::string> list_projects(const FolderLister& list) {
         if (e.empty() || e.back() != '/') continue;
         const std::string name = e.substr(0, e.size() - 1);
         const std::vector<std::string> inside = list("projects/" + e);
-        if (std::find(inside.begin(), inside.end(), name + ".mproject") != inside.end()) out.push_back(name);
+        if (std::find(inside.begin(), inside.end(), name + ".mproject") != inside.end()) {
+            out.push_back(name);
+        } else {
+            // Tourist Trophy stores ttmode.mproject inside projects/gtmode/.
+            for (const std::string& f : inside)
+                if (f.size() > 9 && f.compare(f.size() - 9, 9, ".mproject") == 0) out.push_back(f.substr(0, f.size() - 9));
+        }
     }
     return out;
 }
 
 std::vector<std::string> project_languages(const FolderLister& list, const std::string& project) {
     std::vector<std::string> out;
-    for (const std::string& e : list("projects/" + project + "/"))
-        if (!e.empty() && e.back() == '/') out.push_back(e.substr(0, e.size() - 1));
+    auto scan = [&](const std::string& dir) {
+        for (const std::string& e : list("projects/" + dir + "/"))
+            if (!e.empty() && e.back() == '/') out.push_back(e.substr(0, e.size() - 1));
+    };
+    scan(project);
+    if (out.empty() && project == "ttmode") scan("gtmode");
     return out;
 }
 
 Project::Project(FileReader read, std::string name, std::string language)
-    : read_(std::move(read)), name_(std::move(name)), language_(std::move(language)) {
-    const std::optional<Bytes> layout = read_("projects/" + name_ + "/" + name_ + ".mproject");
+    : read_(std::move(read)), name_(std::move(name)), folder_(name_), language_(std::move(language)) {
+    std::optional<Bytes> layout = read_("projects/" + folder_ + "/" + name_ + ".mproject");
+    if (!layout && name_ == "ttmode") {
+        // Tourist Trophy stores ttmode.mproject / ttmode.adc / TW/rtext.rt2 under projects/gtmode/.
+        folder_ = "gtmode";
+        layout = read_("projects/" + folder_ + "/" + name_ + ".mproject");
+    }
     if (!layout) throw FormatError("no layout for project " + name_);
     layout_ = parse_layout(*layout);
     // The common text, then the project's own over it.
-    for (const std::string& path : {"rtext/" + language_ + ".rt2", "projects/" + name_ + "/" + language_ + "/rtext.rt2"})
+    for (const std::string& path : {"rtext/" + language_ + ".rt2", "projects/" + folder_ + "/" + language_ + "/rtext.rt2"})
         if (const std::optional<Bytes> file = read_(path); file && TextTable::is_table(*file)) text_.merge(TextTable::parse(*file));
 }
 
@@ -44,7 +59,7 @@ Project::Pack& Project::pack_of(const std::string& page) {
     const auto it = packs_.find(page);
     if (it != packs_.end()) return it->second;
     Pack& p = packs_[page];
-    if (std::optional<Bytes> file = read_("projects/" + name_ + "/" + language_ + "/" + page + ".gpb"); file && ImagePack::is_pack(*file)) {
+    if (std::optional<Bytes> file = read_("projects/" + folder_ + "/" + language_ + "/" + page + ".gpb"); file && ImagePack::is_pack(*file)) {
         p.file = std::move(*file);
         p.pack = ImagePack::parse(p.file);
     }

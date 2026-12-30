@@ -1,5 +1,8 @@
 #include "gt4r/race/driver_state.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace gt4r::race::posture {
 
 namespace ee = gt3r::ee;
@@ -44,7 +47,13 @@ void DriverState::reset(const Cockpit& c, const GearLayout& layout, int gear) {
     const bool lying = c.style == 1;
     r.at(0x6C) = lying ? f(kHalfPi) : f(0);
     r.at(0xBC) = lying ? f(0.5f) : f(1);
-    r.at(0xE4) = r.at(0xE8) = f(0.099999994f);
+    r.at(0xE4) = r.at(0xE8) = f(c.is_tt_bike ? 0.18f : 0.099999994f);
+    if (c.is_tt_bike) {
+        r.at(0x58) = c.seat.x;
+        r.at(0x5C) = f(c.seat.y.host() + 0.55f);
+        r.at(0x60) = f(c.seat.z.host() - 12.0f);
+        r.at(0x64) = f(0.70f);
+    }
     before = after = r;
     for (int h = 0; h < 2; ++h) hand[h] = r.at(0x48 + 4 * u32(h)), way[h] = f(0), state[h] = was[h] = 0;
     idle = f(0);
@@ -337,6 +346,52 @@ void DriverState::body_step(const Cockpit& c, const DriverMotion& m, F dt) {
 
 void DriverState::step(const Cockpit& c, F follow, F dt, const HandSpeeds& speeds, const DriverMotion* motion) {
     before = after;
+    if (c.is_tt_bike) {
+        // Dynamic Tourist Trophy motorcycle rider kinematics:
+        // live steering-coupled grips, speed-driven aero tuck, cornering hang-off (hip slide,
+        // upper-body lean, inside knee flare), and apex-tracking horizon-leveled helmet.
+        const float fdt = std::clamp(dt.host(), 1e-4f, 0.1f);
+        auto smooth = [&](float cur, float tgt, float rate) {
+            const float a = 1.0f - std::exp(-rate * fdt);
+            return cur + (tgt - cur) * a;
+        };
+        const float steer_tgt = motion ? -motion->front_wheels.host() : 0.0f;
+        const float roll = motion ? motion->roll.host() : 0.0f; // + = leaning right
+        const float vx = motion ? motion->velocity.x.host() : 0.0f;
+        const float vy = motion ? motion->velocity.y.host() : 0.0f;
+        const float vz = motion ? motion->velocity.z.host() : 0.0f;
+        const float speed = std::sqrt(vx * vx + vy * vy + vz * vz);
+        // Bike lean normalized to [-1, +1] (~40 deg full hang-off); subdued on upright scooters/cruisers.
+        const float hang_raw = std::clamp(roll / 0.70f, -1.0f, 1.0f);
+        const float hang_scale = c.tt_forward_pegs ? 0.35f : 1.0f;
+        const float hang = hang_raw * hang_scale;
+        // High-speed aero tuck ramps 22..58 m/s (80..210 km/h), easing off in deep corners to look through apex.
+        const float speed_tuck = std::clamp((speed - 22.0f) / 36.0f, 0.0f, 1.0f);
+        const float tuck_tgt = speed_tuck * (1.0f - 0.65f * std::fabs(hang_raw));
+
+        after.at(0x34) = f(smooth(after.at(0x34).host(), steer_tgt, 22.0f));
+        after.at(0x9C) = f(smooth(after.at(0x9C).host(), tuck_tgt, 5.5f));
+        after.at(0x08) = f(smooth(after.at(0x08).host(), hang * 0.28f, 7.0f));    // torso lateral lean into turn
+        after.at(0x88) = f(smooth(after.at(0x88).host(), -hang * 0.12f, 7.0f));   // slight chest turn into apex
+        after.at(0xA8) = f(smooth(after.at(0xA8).host(), -hang * 0.14f, 7.0f));   // pelvis roll into turn
+        after.at(0x14) = f(smooth(after.at(0x14).host(), hang * 0.075f, 7.0f));   // butt slide toward inside edge
+        after.at(0x18) = f(smooth(after.at(0x18).host(), tuck_tgt * 0.045f, 5.5f)); // slide slightly back when tucked
+        // Inside knee flares outward into corner, outside knee hugs tank cleanly.
+        const float knee_l_tgt = c.tt_forward_pegs ? 0.16f : (hang < 0.0f ? (0.18f + (-hang) * 0.42f) : (0.18f - hang * 0.05f));
+        const float knee_r_tgt = c.tt_forward_pegs ? 0.16f : (hang > 0.0f ? (0.18f + hang * 0.42f) : (0.18f + hang * 0.05f));
+        after.at(0xE4) = f(smooth(after.at(0xE4).host(), knee_l_tgt, 8.0f));
+        after.at(0xE8) = f(smooth(after.at(0xE8).host(), knee_r_tgt, 8.0f));
+        // Look ahead into the corner apex, keeping helmet more level with horizon.
+        const float gaze_x = std::clamp(hang_raw * 4.5f + steer_tgt * 6.0f, -6.0f, 6.0f);
+        after.at(0x58) = f(smooth(after.at(0x58).host(), gaze_x, 8.0f));
+        after.at(0x5C) = f(c.seat.y.host() + 0.55f);
+        after.at(0x60) = f(c.seat.z.host() - 12.0f);
+        after.at(0x64) = f(0.72f);
+        after.at(0x68) = f(smooth(after.at(0x68).host(), std::clamp(roll * 0.45f, -0.35f, 0.35f), 8.0f));
+        after.at(0x00) = f(smooth(after.at(0x00).host(), std::clamp(-roll * 0.20f, -0.22f, 0.22f), 8.0f));
+        first = false;
+        return;
+    }
     if (c.style != 0) return;
     const bool was_first = first;
     if (motion) body_step(c, *motion, dt);

@@ -88,6 +88,12 @@ Write-Host '=== Stage 1: Nintendo SDK metadata & control NCA generation ==='
 & $authoringTool validatemeta --platform NX --meta $metaStaged --type Application
 if ($LASTEXITCODE -ne 0) { throw 'validatemeta failed' }
 
+$gcsPatcher = Join-Path $PSScriptRoot 'patch_armv9_unwind_gcs.py'
+if (Test-Path -LiteralPath $gcsPatcher -PathType Leaf) {
+    & python $gcsPatcher $ElfPath
+    if ($LASTEXITCODE -ne 0) { throw 'patch_armv9_unwind_gcs.py failed' }
+}
+
 & $elf2nso $ElfPath (Join-Path $stage 'code\main')
 if ($LASTEXITCODE -ne 0) { throw 'elf2nso failed' }
 
