@@ -519,11 +519,15 @@ private:
         else ui.gradient(header, p.chrome, p.panel);
         const auto& order = l.host_member().grid;
         const auto mode = order.order.empty() ? net::GridOrder::Joined : order.by;
-        ui.label({header.x + 11, header.y, header.w * .59f, strip}, "Starting grid", phone ? 18 : 20, p.ink, 0, Face::Title);
+        ui.label({header.x + 11, header.y, header.w * .59f, strip}, tr("Starting grid", "发车顺位", "發車順位", "スターティンググリッド"), phone ? 18 : 20, p.ink, 0, Face::Title);
         ui.label({header.x + header.w * .5f, header.y, header.w * .5f - 30, strip}, grid_text(mode), phone ? 15 : 16,
                  focused ? p.ink : p.bright, 1);
         ui.label({header.right() - 25, header.y, 21, strip}, ">", 18, p.ink, .5f);
-        const char* items[] = {"Race rules", "Car setup", "CPU cars"};
+        const char* items[] = {
+            tr("Race rules", "赛事规则", "賽事規則", "レースルール"),
+            tr("Car setup", "车辆调校", "車輛調校", "セッティング"),
+            tr("CPU cars", "电脑车", "電腦車", "CPU車"),
+        };
         for (int j = 0; j < 3; ++j) {
             const float width = grid.w / 3;
             const R r{grid.x + width * j + 1, grid.bottom() - tools, width - 2, tools};
@@ -557,7 +561,7 @@ private:
             if (car) grid_icons_[id].draw_in(app_, CarIcon::path(car->label), {r.x + rail + 3, r.y + 1, icon, r.h - 2});
             const float left = r.x + rail + icon + 9, status = player ? (phone ? 52 : 73) : 0;
             const float right = r.right() - status - 6;
-            const std::string model = car ? name_of(car->label) : "Choosing car";
+            const std::string model = car ? name_of(car->label) : tr("Choosing car", "选车中", "選車中", "車を選択中");
             const auto ink = me || on ? p.ink : p.muted;
             const auto title = player && !player_warnings(id).empty() ? "! " + name : name;
             if (pitch < 48) {
@@ -565,16 +569,16 @@ private:
                 ui.label({left, r.y, name_w - 4, r.h}, title, phone ? 15 : 16, p.ink);
                 ui.label({left + name_w, r.y, right - left - name_w, r.h}, model, phone ? 13.5f : 15, ink);
             } else {
-                ui.label({left, r.y, right - left, r.h * .53f}, title + (me ? "  (you)" : ""), 17, p.ink, 0, Face::Title);
+                ui.label({left, r.y, right - left, r.h * .53f}, title + (me ? tr("  (you)", "  （你）", "  （你）", "  （あなた）") : ""), 17, p.ink, 0, Face::Title);
                 ui.label({left, r.y + r.h * .47f, r.right() - left - 8, r.h * .49f}, model, 15, ink);
             }
             if (player) {
                 const float hh = pitch < 48 ? r.h : r.h * .53f;
                 ui.label({right, r.y, status, hh},
-                         !id       ? "Host"
-                         : missing ? "Course"
-                         : ready   ? "Ready"
-                                   : "Waiting",
+                         !id       ? tr("Host", "房主", "房主", "ホスト")
+                         : missing ? tr("Course", "赛道", "賽道", "コース")
+                         : ready   ? tr("Ready", "已准备", "已準備", "準備完了")
+                                   : tr("Waiting", "等待中", "等待中", "待機中"),
                          phone ? 13.5f : 15,
                          ready ? gt3r::Color{122, 244, 195}
                          : me  ? p.edge
@@ -584,8 +588,14 @@ private:
             }
         }
         if (!phone)
-            menu_footer(ui, l.host() ? "{Up/Down} Select    {Cross} Open    {Square} Car    {Start} Start race    {Triangle} Leave"
-                                     : "{Up/Down} Select    {Cross} Open    {Start} Ready    {Triangle} Leave");
+            menu_footer(ui, l.host() ? tr("{Up/Down} Select    {Cross} Open    {Square} Car    {Start} Start race    {Triangle} Leave",
+                                          "{Up/Down} 选择    {Cross} 打开    {Square} 选车    {Start} 开始比赛    {Triangle} 离开",
+                                          "{Up/Down} 選擇    {Cross} 開啟    {Square} 選車    {Start} 開始比賽    {Triangle} 離開",
+                                          "{Up/Down} 選択    {Cross} 開く    {Square} 車    {Start} レース開始    {Triangle} 退出")
+                                     : tr("{Up/Down} Select    {Cross} Open    {Start} Ready    {Triangle} Leave",
+                                          "{Up/Down} 选择    {Cross} 打开    {Start} 准备    {Triangle} 离开",
+                                          "{Up/Down} 選擇    {Cross} 開啟    {Start} 準備    {Triangle} 離開",
+                                          "{Up/Down} 選択    {Cross} 開く    {Start} 準備    {Triangle} 退出"));
     }
 
     bool removable(u8 id) const { return net::lobby().host() && id && !rv::is_cpu_id(id); }
@@ -617,7 +627,7 @@ private:
         if (at == ids.end()) return;
         const auto [name, choice] = grid_entry(id);
         UiRect back;
-        menu_header(ui, "Driver details", "P" + std::to_string(at - ids.begin() + 1), &back);
+        menu_header(ui, tr("Driver details", "车手详情", "車手詳情", "ドライバー詳細"), "P" + std::to_string(at - ids.begin() + 1), &back);
         hits_.add(back, kHitBack);
         auto body = menu_body(ui);
         gt3r::RosterCar car;
@@ -625,7 +635,7 @@ private:
         if (rv::is_cpu_id(id)) {
             const int k = id - rv::kCpuId;
             role = net::cpu_skill_name(l.cpu()[size_t(k)].skill);
-            car.text = "Loading...";
+            car.text = tr("Loading...", "加载中...", "載入中...", "読み込み中...");
             if (choice) {
                 car.text = name_of(choice->label);
                 car.rgb = paint_of(choice->label, choice->paint);
@@ -635,18 +645,18 @@ private:
             }
         } else if (const auto* player = ns.player(id)) {
             car = roster_car(*player);
-            role = !id ? "Host" : player_ready(*player) ? "Ready" : "Waiting";
-            if (id == ns.my_id()) role += "  (you)";
+            role = !id ? tr("Host", "房主", "房主", "ホスト") : player_ready(*player) ? tr("Ready", "已准备", "已準備", "準備完了") : tr("Waiting", "等待中", "等待中", "待機中");
+            if (id == ns.my_id()) role += tr("  (you)", "  （你）", "  （你）", "  （あなた）");
             else if (const auto link = ns.link(id); link.known) {
-                connection = (link.direct ? "P2P  " : link.relay ? "Relay  " : "Host  ") + std::to_string(int(link.rtt_ms + .5)) + " ms";
-                if (shown_ghost_ms() && link.rtt_ms > shown_ghost_ms()) connection += "  (ghost)";
+                connection = (link.direct ? "P2P  " : link.relay ? tr("Relay  ", "中继  ", "中繼  ", "リレー  ") : tr("Host  ", "房主  ", "房主  ", "ホスト  ")) + std::to_string(int(link.rtt_ms + .5)) + " ms";
+                if (shown_ghost_ms() && link.rtt_ms > shown_ghost_ms()) connection += tr("  (ghost)", "  （幽灵车）", "  （幽靈車）", "  （ゴースト）");
             }
             warning = car.blocked ? l.car_problem(index_of(id)) : player_warnings(id);
         }
         if (!warning.empty()) body = menu_message(ui, body, warning, true, 2);
         if (removable(id)) {
             const UiRect action{body.right() - 190, body.bottom() - 44, 190, 44};
-            menu_button(ui, action, "Remove player", !ui.touch() || gt3r::hovering(pointer_, action));
+            menu_button(ui, action, tr("Remove player", "移出玩家", "移出玩家", "プレイヤーを外す"), !ui.touch() || gt3r::hovering(pointer_, action));
             hits_.add(action, kHitRow);
             body.h -= 48;
         }
@@ -677,7 +687,7 @@ private:
         ui.label(row, car.figures, 17, p.ink);
         row.y += line;
         ui.label(row, connection, 16, p.muted);
-        menu_footer(ui, removable(id) ? "{Cross} Remove player    {Triangle} Back" : "{Triangle} Back");
+        menu_footer(ui, removable(id) ? tr("{Cross} Remove player    {Triangle} Back", "{Cross} 移出玩家    {Triangle} 返回", "{Cross} 移出玩家    {Triangle} 返回", "{Cross} 外す    {Triangle} 戻る") : tr("{Triangle} Back", "{Triangle} 返回", "{Triangle} 返回", "{Triangle} 戻る"));
     }
 
     Layout lobby_layout() const override {
@@ -1476,11 +1486,11 @@ private:
     // The grid shown to every driver is the host's published preview. A move is local until confirmed.
     static const char* grid_text(net::GridOrder by) {
         switch (by) {
-        case net::GridOrder::Joined: return "Join order";
-        case net::GridOrder::Manual: return "Manual";
-        case net::GridOrder::Random: return "Random";
-        case net::GridOrder::Results: return "Results";
-        case net::GridOrder::Reversed: return "Reverse";
+        case net::GridOrder::Joined: return tr("Join order", "按加入顺序", "按加入順序", "参加順");
+        case net::GridOrder::Manual: return tr("Manual", "手动排位", "手動排位", "手動");
+        case net::GridOrder::Random: return tr("Random", "随机排位", "隨機排位", "ランダム");
+        case net::GridOrder::Results: return tr("Results", "按上场成绩", "按上場成績", "前戦結果順");
+        case net::GridOrder::Reversed: return tr("Reverse", "倒序发车", "倒序發車", "リバース");
         }
         return "";
     }
@@ -1631,7 +1641,9 @@ private:
         const std::string old = mode == net::GridOrder::Joined ? "" : l.too_old_for_grid();
         UiRect back;
         const bool controls = grid_controls_enabled();
-        menu_header(ui, "Starting grid", controls ? "Host" : grid_summary(grid_shown_), &back, moving ? "Cancel" : "Back");
+        menu_header(ui, tr("Starting grid", "发车顺位", "發車順位", "スターティンググリッド"),
+                    controls ? std::string(tr("Host", "房主", "房主", "ホスト")) : grid_summary(grid_shown_), &back,
+                    moving ? tr("Cancel", "取消", "取消", "キャンセル") : tr("Back", "返回", "返回", "戻る"));
         hits_.add(back, kHitBack);
         const UiRect body = menu_body(ui);
         float top = body.y;
@@ -1648,7 +1660,10 @@ private:
             top += bar + 4;
         }
         if (!old.empty()) {
-            menu_note(ui, {body.x, top, body.w, 28}, "Join order in use. " + old + " needs to update.", true);
+            menu_note(ui, {body.x, top, body.w, 28},
+                      std::string(tr("Join order in use. ", "当前回退为加入顺序。", "目前回退為加入順序。", "参加順を使用中。")) + old +
+                          tr(" needs to update.", " 需要更新版本。", " 需要更新版本。", " の更新が必要です。"),
+                      true);
             top += 28;
         }
 
@@ -1684,9 +1699,9 @@ private:
             ui.label({left, y, icon - left - 6, row.h}, name, 17, p.ink);
             if (car) grid_icons_[id].draw_in(app_, CarIcon::path(car->label), {icon, y + 2, 56, row.h - 4});
             const float badge = me || id == 0 ? 52 : 0;
-            ui.label({icon + 64, y, row.right() - icon - 74 - badge, row.h}, car ? name_of(car->label) : "Choosing car",
+            ui.label({icon + 64, y, row.right() - icon - 74 - badge, row.h}, car ? name_of(car->label) : tr("Choosing car", "选车中", "選車中", "車を選択中"),
                      16, selected ? p.ink : p.muted);
-            if (badge) ui.label({row.right() - badge, y, badge - 10, row.h}, me ? "You" : "Host", 15, me ? p.edge : p.ink, 1);
+            if (badge) ui.label({row.right() - badge, y, badge - 10, row.h}, me ? tr("You", "你", "你", "あなた") : tr("Host", "房主", "房主", "ホスト"), 15, me ? p.edge : p.ink, 1);
         };
         for (int i = 0; i < n; ++i) {
             if (moving && i == grid_pick_) continue;
@@ -1697,10 +1712,11 @@ private:
             const float y = grid_drag_ ? grid_pick_ * pitch + *grid_drag_ : grid_sel_ * pitch;
             driver(grid_pick_, top + std::clamp(y, 0.f, (n - 1) * pitch), true);
         }
-        menu_footer(ui, !controls ? "{Triangle} Back" :
-                        moving ? "{Up/Down} Move    {Cross} Drop    {Triangle} Cancel" :
-                        grid_sel_ >= 0 ? "{Up/Down} Driver    {Left/Right} Move    {Cross} Pick up    {Triangle} Back" :
-                        edit ? "{Left/Right} Mode    {Down} Drivers    {Triangle} Back" : "{Left/Right} Mode    {Triangle} Back");
+        menu_footer(ui, !controls ? tr("{Triangle} Back", "{Triangle} 返回", "{Triangle} 返回", "{Triangle} 戻る") :
+                        moving ? tr("{Up/Down} Move    {Cross} Drop    {Triangle} Cancel", "{Up/Down} 移动    {Cross} 放置    {Triangle} 取消", "{Up/Down} 移動    {Cross} 放置    {Triangle} 取消", "{Up/Down} 移動    {Cross} 決定    {Triangle} キャンセル") :
+                        grid_sel_ >= 0 ? tr("{Up/Down} Driver    {Left/Right} Move    {Cross} Pick up    {Triangle} Back", "{Up/Down} 车手    {Left/Right} 调位    {Cross} 拿起    {Triangle} 返回", "{Up/Down} 車手    {Left/Right} 調位    {Cross} 拿起    {Triangle} 返回", "{Up/Down} 選択    {Left/Right} 移動    {Cross} 掴む    {Triangle} 戻る") :
+                        edit ? tr("{Left/Right} Mode    {Down} Drivers    {Triangle} Back", "{Left/Right} 模式    {Down} 车手列表    {Triangle} 返回", "{Left/Right} 模式    {Down} 車手列表    {Triangle} 返回", "{Left/Right} 方式    {Down} ドライバー    {Triangle} 戻る")
+                             : tr("{Left/Right} Mode    {Triangle} Back", "{Left/Right} 模式    {Triangle} 返回", "{Left/Right} 模式    {Triangle} 返回", "{Left/Right} 方式    {Triangle} 戻る"));
     }
 
     // ---- Other players' mod cars, wheels and liveries.

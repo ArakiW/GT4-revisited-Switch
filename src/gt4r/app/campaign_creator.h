@@ -6,6 +6,7 @@
 #include "gt4r/app/lobby_side.h"
 #include "gt4r/app/page.h"
 #include "gt4r/app/text_field.h"
+#include "gt4r/app/ui_lang.h"
 #include "gt4r/campaign/edit_event.h"
 
 namespace gt4r::campaign {

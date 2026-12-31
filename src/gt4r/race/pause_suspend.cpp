@@ -108,7 +108,10 @@ const char* suspend_word(std::string_view language, std::string_view key) {
     static constexpr Words kWords[] = {
         {"JP", "中断セーブ", "キャンセル", "中断セーブして終了？", "中断データを上書き？"},
         {"TW", "存檔點", "取消", "建立存檔點並結束嗎？", "確定要覆寫存檔點嗎？"},
+        {"TC", "存檔點", "取消", "建立存檔點並結束嗎？", "確定要覆寫存檔點嗎？"},
         {"CN", "存档点", "取消", "建立存档点并结束吗?", "确定要覆盖存档点吗?"},
+        {"SC", "存档点", "取消", "建立存档点并结束吗?", "确定要覆盖存档点吗?"},
+        {"ZH", "存档点", "取消", "建立存档点并结束吗?", "确定要覆盖存档点吗?"},
     };
     for (const Words& w : kWords) {
         if (w.language != language) continue;

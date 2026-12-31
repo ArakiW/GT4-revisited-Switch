@@ -702,19 +702,22 @@ private:
     void build_lineups(PageState& p) {
         auto& rows = p.rows;
         p.race = -1;
-        rows.heading("Race lineups");
+        rows.heading(tr("Race lineups", "单场对手阵容", "單場對手陣容", "レース別ラインナップ"));
         for (size_t i = 0; i < ed_.races.size(); ++i) {
             const auto& race = ed_.races[i];
             if (race.opponents.empty()) continue;
-            rows.action("Race " + std::to_string(i + 1) + "  /  " + course_name(race.course),
-                        count_of(race.opponents.size(), "car", "cars"), "Edit opponents and liveries for this race",
+            rows.action(std::string(tr("Race ", "第 ", "第 ", "第 ")) + std::to_string(i + 1) + tr("", " 场", " 場", " 戦") + "  /  " + course_name(race.course),
+                        count_of(race.opponents.size(), "car", "cars", "台车", "台車", "台"),
+                        tr("Edit opponents and liveries for this race", "编辑该场比赛的对手与涂装", "編輯該場比賽的對手與塗裝", "このレースのライバルとリバリーを編集"),
                         [this, i] { open(Page::Pool, int(i)); });
             if (rows.selected == int(rows.rows.size()) - 1) p.race = int(i);
         }
         const size_t shared = ed_.races.size() - race_lineups();
-        rows.heading("Event default");
-        rows.action("Default lineup", shared ? count_of(shared, "race", "races") : "Unused",
-                    "Edit opponents for races that use the event default", [this] { open(Page::Pool); });
+        rows.heading(tr("Event default", "赛事默认", "賽事預設", "イベント既定"));
+        rows.action(tr("Default lineup", "默认对手阵容", "預設對手陣容", "既定ラインナップ"),
+                    shared ? count_of(shared, "race", "races", "场比赛", "場比賽", "戦") : tr("Unused", "未使用", "未使用", "未使用"),
+                    tr("Edit opponents for races that use the event default", "编辑使用赛事默认阵容的比赛对手", "編輯使用賽事預設陣容的比賽對手", "既定ラインナップを使うレースのライバルを編集"),
+                    [this] { open(Page::Pool); });
     }
 
     void build_pool(PageRows& r, int race) {
@@ -923,15 +926,19 @@ private:
         return ed_.points == db::kTopTenPoints ? tr("Top 10", "前10名制", "前10名制", "トップ10") : tr("Custom", "自定义", "自訂", "カスタム");
     }
     void build_points(PageRows& r) {
-        r.action("Original", "10, 6, 4, 3, 2, 1", "Use the game's points on any grid", [this] {
-            ed_.points.clear();
-            dirty_ = true;
-        });
-        r.action("Top 10", "25, 18, 15, 12, 10, 8, 6, 4, 2, 1", "Award points to the first ten places", [this] {
-            ed_.points = db::kTopTenPoints;
-            dirty_ = true;
-        });
-        r.heading("Custom");
+        r.action(tr("Original", "原版默认", "原版預設", "標準"), "10, 6, 4, 3, 2, 1",
+                 tr("Use the game's points on any grid", "在任意车数下使用原版积分规则", "在任意車數下使用原版積分規則", "標準のポイント配分を使用"),
+                 [this] {
+                     ed_.points.clear();
+                     dirty_ = true;
+                 });
+        r.action(tr("Top 10", "前10名制", "前10名制", "トップ10"), "25, 18, 15, 12, 10, 8, 6, 4, 2, 1",
+                 tr("Award points to the first ten places", "向前十名完赛车手颁发积分", "向前十名完賽車手頒發積分", "上位10名にポイントを付与"),
+                 [this] {
+                     ed_.points = db::kTopTenPoints;
+                     dirty_ = true;
+                 });
+        r.heading(tr("Custom", "自定义", "自訂", "カスタム"));
         for (int p = 0; p < ModEventDef::kMaxPoints; ++p) {
             const int v = ed_.points.empty() ? game_points(p) : p < int(ed_.points.size()) ? ed_.points[size_t(p)] : 0;
             PageRow& row = r.info(ordinal(p + 1), count_of(size_t(v), "point", "points", "分", "分", "pt"));

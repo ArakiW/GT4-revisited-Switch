@@ -365,7 +365,7 @@ private:
         case kDisc: return disc(app);
         default:
             if (editing_sound_) {
-                page_title_ = "Car sound editor";
+                page_title_ = tr("Car sound editor", "车辆声浪编辑器", "車輛聲浪編輯器", "エンジン音エディター");
                 return sound_editor_->build(app, rows_, question_);
             }
             // Both the list and a mod's details show counts, including for disabled mods after a rescan.
@@ -1732,7 +1732,7 @@ private:
         if (!m->author.empty()) rows_.info(tr("By", "作者", "作者", "作者"), m->author);
         for (const std::string& line : Ui::wrap(m->description, 560)) rows_.info(line, "");
         if (campaign_count(id)) {
-            rows_.heading("GT Mode campaigns");
+            rows_.heading(tr("GT Mode campaigns", "GT 生涯模式扩展", "GT 生涯模式擴充", "GTモードキャンペーン"));
             for (const auto& c : campaigns_) {
                 if (c.mod != id) continue;
                 rows_.info(c.name, c.problem.empty() ? c.id : c.problem).bad = !c.problem.empty();

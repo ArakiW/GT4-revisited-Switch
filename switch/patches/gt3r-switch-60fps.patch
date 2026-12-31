@@ -29,6 +29,195 @@ index b466b5ac..85879c3d 100644
      static const auto init = curl_global_init(CURL_GLOBAL_DEFAULT);
      if (init != CURLE_OK) return {};
      CURL* handle = curl_easy_init();
+diff --git a/src/app/achievements_ui.cpp b/src/app/achievements_ui.cpp
+index 78820b67..e70abf29 100644
+--- a/src/app/achievements_ui.cpp
++++ b/src/app/achievements_ui.cpp
+@@ -12,15 +12,36 @@ namespace gt3r::ra {
+ 
+ namespace {
+ 
+-constexpr const char* kFilters[] = {"All", "Locked", "Unlocked"};
++const char* filter_label(int f) {
++    switch (f) {
++    case 1: return ui_tr("Locked", "未解锁", "未解鎖", "未解除");
++    case 2: return ui_tr("Unlocked", "已解锁", "已解鎖", "解除済み");
++    default: return ui_tr("All", "全部", "全部", "すべて");
++    }
++}
+ using Result = TextKeyboard::Result;
+ 
++std::string localize_status(const std::string& s) {
++    if (ui_lang() == 0) return s;
++    if (s == "Sign in to load this disc's achievements.")
++        return ui_tr("Sign in to load this disc's achievements.", "登录 RetroAchievements 账号即可加载当前光盘的复古成就。", "登入 RetroAchievements 帳號即可載入目前光碟的復古成就。", "サインインするとこのディスクの実績を読み込みます。");
++    if (s == "Signing in...")
++        return ui_tr("Signing in...", "正在登录...", "正在登入...", "サインイン中...");
++    if (s == "Loading achievements...")
++        return ui_tr("Loading achievements...", "正在加载成就列表...", "正在載入成就列表...", "実績を読み込み中...");
++    if (s == "No achievements for this disc.")
++        return ui_tr("No achievements for this disc.", "当前光盘暂无适配的复古成就。", "目前光碟暫無適配的復古成就。", "このディスクの実績はありません。");
++    if (s == "Sign in again with your RetroAchievements username and password.")
++        return ui_tr("Sign in again with your RetroAchievements username and password.", "请重新输入 RetroAchievements 用户名与密码登录。", "請重新輸入 RetroAchievements 使用者名稱與密碼登入。", "ユーザー名とパスワードで再サインインしてください。");
++    return s;
++}
++
+ std::string state(const Achievement& a) {
+-    if (a.pending) return "Pending sync";
+-    if (a.unlocked) return "Unlocked";
+-    if (a.unsupported) return "Unavailable";
+-    if (a.challenge) return "Challenge active";
+-    return a.progress.empty() ? "Locked" : a.progress;
++    if (a.pending) return ui_tr("Pending sync", "等待同步", "等待同步", "同期待ち");
++    if (a.unlocked) return ui_tr("Unlocked", "已解锁", "已解鎖", "解除済み");
++    if (a.unsupported) return ui_tr("Unavailable", "暂不支持", "暫不支援", "非対応");
++    if (a.challenge) return ui_tr("Challenge active", "挑战进行中", "挑戰進行中", "チャレンジ中");
++    return a.progress.empty() ? std::string(ui_tr("Locked", "未解锁", "未解鎖", "未解除")) : a.progress;
+ }
+ 
+ std::string mask(const std::string& value) { return std::string(value.size(), '*'); }
+@@ -44,7 +65,9 @@ void Page::edit(SDL_Window* window, int field, bool touch) {
+     input_ = field ? "" : username_;
+     typed_ = Result::None;
+     if (touch || !Ui::prompts_keyboard())
+-        keys_.open(field ? "Password" : "Username", "Done", false, field ? TextKeyboard::Layout::Password : TextKeyboard::Layout::Text);
++        keys_.open(field ? ui_tr("Password", "密码", "密碼", "パスワード") : ui_tr("Username", "用户名", "使用者名稱", "ユーザー名"),
++                   ui_tr("Done", "完成", "完成", "完了"), false,
++                   field ? TextKeyboard::Layout::Password : TextKeyboard::Layout::Text);
+     const SDL_PropertiesID props = SDL_CreateProperties();
+     if (field) SDL_SetNumberProperty(props, SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN);
+     SDL_SetBooleanProperty(props, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, false);
+@@ -152,7 +175,7 @@ bool Page::update(Client& client, SDL_Window* window, const MenuInput& m,
+     } else if (row == 2) {
+         remember_ = !remember_;
+     } else if (username_.empty() || password_.empty()) {
+-        error_ = "Enter your username and password.";
++        error_ = ui_tr("Enter your username and password.", "请输入用户名和密码。", "請輸入使用者名稱與密碼。", "ユーザー名とパスワードを入力してください。");
+         rows_.focus(username_.empty() ? 0 : 1);
+     } else {
+         client.sign_in(username_, password_, remember_);
+@@ -163,58 +186,81 @@ bool Page::update(Client& client, SDL_Window* window, const MenuInput& m,
+ }
+ 
+ void Page::render(Client& client, Ui& ui) {
+-    menu_header(ui, "RetroAchievements", "Casual Mode", &back_);
++    menu_header(ui, ui_tr("RetroAchievements", "复古成就 (RA)", "復古成就 (RA)", "レトロ実績 (RA)"),
++                ui_tr("Casual Mode", "休闲模式", "休閒模式", "カジュアルモード"),
++                &back_, ui_tr("Back", "返回", "返回", "戻る"));
+     const auto& p = ui.palette();
+     auto body = menu_body(ui);
+     const bool has_account = !client.account().empty();
+-    const auto summary = active_ ? std::to_string(earned_) + " / " + std::to_string(items_.size()) + " unlocked" : "";
++    const auto summary = active_ ? std::to_string(earned_) + " / " + std::to_string(items_.size()) + ui_tr(" unlocked", " 已解锁", " 已解鎖", " 解除済み") : "";
+     ui.fill(body.x, body.y, body.w, 36, p.panel);
+     const float width = summary.empty() ? 0 : Ui::measure(summary, 16) + 24;
+-    ui.label({body.x + 14, body.y, body.w - width - 26, 36}, error_.empty() ? client.status() : error_, 16,
+-             error_.empty() ? p.ink : Color{255,164,154});
++    ui.label({body.x + 14, body.y, body.w - width - 26, 36},
++             error_.empty() ? localize_status(client.status()) : error_, 16,
++             error_.empty() ? p.ink : Color{255, 164, 154});
+     if (width) ui.label({body.right() - width - 14, body.y, width, 36}, summary, 16, p.bright, 1);
+     body.y += 36;
+     body.h = std::max(0.0f, body.h - 36);
+     if (client.sync_pending() && active_)
+-        body = menu_message(ui, body, "Some unlocks are waiting to sync. Keep the game open while it reconnects.");
++        body = menu_message(ui, body, ui_tr("Some unlocks are waiting to sync. Keep the game open while it reconnects.",
++                                            "有部分已解锁成就正在等待联网同步，请保持游戏开启。",
++                                            "有部分已解鎖成就正在等待連線同步，請保持遊戲開啟。",
++                                            "未同期の実績があります。再接続までゲームを開いたままにしてください。"));
+     if (active_ && rows_.selected >= 2 && rows_.selected < count(client)) {
+         const auto& a = items_[visible_[size_t(rows_.selected - 2)]];
+         body = menu_message(ui, body, a.description, false, 5);
+     } else if (!has_account) {
+-        body = menu_message(ui, body, "Signing in shares game activity and unlocks with RetroAchievements. "
+-                            "Remember me saves a login token on this device. Your password is never saved.");
++        body = menu_message(ui, body, ui_tr("Signing in shares game activity and unlocks with RetroAchievements. "
++                                            "Remember me saves a login token on this device. Your password is never saved.",
++                                            "登录后将与 RetroAchievements 同步你的游玩状态和成就解锁进度。勾选「记住登录」仅在本地保存登录令牌，绝不保存明文密码。",
++                                            "登入後將與 RetroAchievements 同步你的遊玩狀態和成就解鎖進度。勾選「記住登入」僅於本機儲存登入權杖，絕不儲存明文密碼。",
++                                            "サインインするとプレイ状況と実績解除が RetroAchievements に同期されます。ログイン維持はトークンのみ保存し、パスワードは保存されません。"));
+     } else if (active_ && visible_.empty()) {
+-        body = menu_message(ui, body, "No achievements match this filter.");
++        body = menu_message(ui, body, ui_tr("No achievements match this filter.", "当前筛选条件下暂无成就。", "目前篩選條件下暫無成就。", "この絞り込みに一致する実績はありません。"));
+     }
+     const float pitch = std::clamp(std::floor(body.h / 4), ui.touch() ? 44.0f : 36.0f, 52.0f);
+     rows_.draw(ui, body, count(client), [&](int i, UiRect box, bool selected, bool pressed) {
+         std::string name, value;
+         if (!has_account) {
+-            const char* fields[] = {"Username", "Password", "Remember me", "Sign in"};
++            const char* fields[] = {
++                ui_tr("Username", "用户名", "使用者名稱", "ユーザー名"),
++                ui_tr("Password", "密码", "密碼", "パスワード"),
++                ui_tr("Remember me", "记住登录", "記住登入", "ログイン状態を保持"),
++                ui_tr("Sign in", "立即登录", "立即登入", "サインイン")};
+             name = fields[i];
+             if (i == 0) value = field_ == 0 ? input_ + "_" : username_;
+             if (i == 1) value = field_ == 1 ? mask(input_) + "_" : mask(password_);
+-            if (i == 2) value = remember_ ? "Yes" : "No";
++            if (i == 2) value = remember_ ? ui_tr("Yes", "是", "是", "はい") : ui_tr("No", "否", "否", "いいえ");
+         } else if (i == 0) {
+-            name = active_ ? "Show achievements" : client.sync_pending() ? "Waiting for sync" :
+-                   client.signed_in() ? "Retry" : "Retry sign-in";
+-            if (active_) value = kFilters[filter_];
++            name = active_               ? ui_tr("Show achievements", "筛选显示", "篩選顯示", "表示フィルタ")
++                   : client.sync_pending() ? ui_tr("Waiting for sync", "等待同步", "等待同步", "同期待ち")
++                   : client.signed_in()    ? ui_tr("Retry", "重试", "重試", "再試行")
++                                           : ui_tr("Retry sign-in", "重新登录", "重新登入", "再サインイン");
++            if (active_) value = filter_label(filter_);
+         } else if (i == 1) {
+-            name = client.signed_in() ? "Sign out" : "Forget saved login";
++            name = client.signed_in() ? ui_tr("Sign out", "退出登录", "登出帳號", "サインアウト")
++                                      : ui_tr("Forget saved login", "清除已保存登录", "清除已儲存登入", "保存済みログインを削除");
+             value = client.account();
+         } else {
+             const auto& a = items_[visible_[size_t(i - 2)]];
+             name = a.title;
+-            value = (a.pending && !client.sync_pending() ? "Unlocked" : state(a)) + "    " + std::to_string(a.points) + " pts";
++            value = (a.pending && !client.sync_pending() ? std::string(ui_tr("Unlocked", "已解锁", "已解鎖", "解除済み")) : state(a)) +
++                    "    " + std::to_string(a.points) + ui_tr(" pts", " 分", " 分", " pt");
+         }
+         menu_row(ui, box, name, value, selected, false, !client.busy(), pressed);
+     }, false, pitch);
+-    menu_footer(ui, field_ >= 0 ? "Enter to finish   Esc to cancel" : "{Up/Down} Select   {Cross} Choose   {Triangle} Back");
++    menu_footer(ui, field_ >= 0
++                        ? ui_tr("Enter to finish   Esc to cancel", "回车确认   Esc 取消", "Enter 確認   Esc 取消", "Enter 完了   Esc キャンセル")
++                        : ui_tr("{Up/Down} Select   {Cross} Choose   {Triangle} Back", "{Up/Down} 选择   {Cross} 确认   {Triangle} 返回", "{Up/Down} 選擇   {Cross} 確認   {Triangle} 返回", "{Up/Down} 選択   {Cross} 決定   {Triangle} 戻る"));
+     if (keys_.is_open()) keys_.draw(ui, field_ == 1 ? mask(input_) : input_);
+     if (asking_) {
+-        const std::string lines[] = {client.sync_pending() ? "Unsynced unlocks may be lost. Sign out anyway?" :
+-                                     "Remove the saved login for " + client.account() + " from this device?"};
+-        menu_dialog(ui, "Sign out?", lines, "Cancel", "Sign out", yes_, cancel_, confirm_);
++        const std::string lines[] = {client.sync_pending()
++            ? std::string(ui_tr("Unsynced unlocks may be lost. Sign out anyway?", "尚有未同步的成就可能会丢失，确定要退出登录吗？", "尚有未同步的成就可能會遺失，確定要登出嗎？", "未同期の実績が失われる可能性があります。サインアウトしますか？"))
++            : std::string(ui_tr("Remove the saved login for ", "确定从本机移除账号 ", "確定從本機移除帳號 ", "この端末から保存済みログイン「")) +
++                  client.account() + ui_tr(" from this device?", " 的登录状态吗？", " 的登入狀態嗎？", "」を削除しますか？")};
++        menu_dialog(ui, ui_tr("Sign out?", "确认退出登录？", "確認登出？", "サインアウトしますか？"),
++                    lines, ui_tr("Cancel", "取消", "取消", "キャンセル"),
++                    ui_tr("Sign out", "退出登录", "登出", "サインアウト"), yes_, cancel_, confirm_);
+     }
+ }
+ 
+@@ -226,15 +272,15 @@ void draw_notifications(const Client& client, Ui& ui) {
+     const auto s = ui.safe();
+     const float w = std::min(285.0f, s.w - 16), x = s.right() - w - 8, y = s.y + 8;
+     if (notice) {
+-        ui.fill(x, y, w, 44, Color{10,15,24,235});
++        ui.fill(x, y, w, 44, Color{10, 15, 24, 235});
+         ui.fill(x, y, 3, 44, p.bright);
+-        ui.label({x + 11, y + 3, w - 21, 17}, notice->title, 12, p.bright);
+-        ui.label({x + 11, y + 18, w - 21, 22}, notice->detail, 16, p.ink, 0, FontFace::Title);
++        ui.label({x + 11, y + 3, w - 21, 17}, notice->title == "RetroAchievements" ? ui_tr("RetroAchievements", "复古成就 (RA)", "復古成就 (RA)", "レトロ実績 (RA)") : notice->title, 12, p.bright);
++        ui.label({x + 11, y + 18, w - 21, 22}, notice->detail == "Unlocks synced" ? ui_tr("Unlocks synced", "成就进度已同步", "成就進度已同步", "実績を同期しました") : notice->detail, 16, p.ink, 0, FontFace::Title);
+     }
+     if (!challenge.empty()) {
+         const float top = y + (notice ? 47 : 0);
+-        ui.fill(x, top, w, 22, Color{10,15,24,211});
+-        ui.label({x + 11, top, w - 21, 22}, "Challenge   " + challenge, 12, p.ink);
++        ui.fill(x, top, w, 22, Color{10, 15, 24, 211});
++        ui.label({x + 11, top, w - 21, 22}, std::string(ui_tr("Challenge   ", "挑战中   ", "挑戰中   ", "チャレンジ   ")) + challenge, 12, p.ink);
+     }
+ }
+ 
 diff --git a/src/app/app.cpp b/src/app/app.cpp
 index a7b3aff1..eb933910 100644
 --- a/src/app/app.cpp
@@ -1224,6 +1413,703 @@ index 33308d4b..dc04f23b 100644
      }
  private:
      std::string title_, message_, verb_;
+diff --git a/src/app/mod_browser.cpp b/src/app/mod_browser.cpp
+index e24a00df..a91ea35e 100644
+--- a/src/app/mod_browser.cpp
++++ b/src/app/mod_browser.cpp
+@@ -12,7 +12,32 @@ namespace gt3r {
+ namespace {
+ using namespace gb;
+ constexpr int per_page = 8;
+-const char* sorts[] = {"Popular", "Newly added", "Recently updated"};
++const char* sort_label(int order) {
++    switch (order) {
++    case 1: return ui_tr("Newly added", "最新发布", "最新發布", "新着順");
++    case 2: return ui_tr("Recently updated", "最近更新", "最近更新", "更新順");
++    default: return ui_tr("Popular", "热门排行", "熱門排行", "人気順");
++    }
++}
++std::string tr_category(const std::string& name) {
++    if (ui_lang() == 0) return name;
++    const std::string k = to_lower(name);
++    if (k == "all mods") return ui_tr("All mods", "全部 Mod", "全部 Mod", "すべてのMod");
++    if (k == "campaigns" || k == "campaign") return ui_tr("Campaigns", "生涯模式", "生涯模式", "キャンペーン");
++    if (k == "cars" || k == "car" || k == "vehicles") return ui_tr("Cars", "车辆", "車輛", "車種");
++    if (k == "courses" || k == "course" || k == "tracks" || k == "track") return ui_tr("Courses", "赛道", "賽道", "コース");
++    if (k == "events" || k == "event") return ui_tr("Events", "赛事", "賽事", "イベント");
++    if (k == "scripts" || k == "script" || k == "overlays" || k == "plugins") return ui_tr("Scripts", "插件脚本", "外掛腳本", "スクリプト");
++    if (k == "shaders" || k == "shader") return ui_tr("Shaders", "画质滤镜", "畫質濾鏡", "シェーダー");
++    if (k == "textures" || k == "texture packs" || k == "textures / hd") return ui_tr("Textures", "高清贴图", "高畫質貼圖", "テクスチャ");
++    if (k == "liveries" || k == "skins" || k == "paints") return ui_tr("Liveries", "涂装", "塗裝", "カラーリング");
++    if (k == "wheels" || k == "rims") return ui_tr("Wheels", "轮毂", "輪框", "ホイール");
++    if (k == "sounds" || k == "audio" || k == "music") return ui_tr("Sounds", "声浪与音乐", "聲浪與音樂", "サウンド");
++    if (k == "ui" || k == "hud" || k == "menus" || k == "gui") return ui_tr("UI / HUD", "界面与仪表", "介面與儀表", "UI / HUD");
++    if (k == "tools" || k == "utilities") return ui_tr("Tools", "工具", "工具", "ツール");
++    if (k == "other/misc" || k == "other" || k == "misc" || k == "miscellaneous") return ui_tr("Other/Misc", "其他/杂项", "其他/雜項", "その他");
++    return name;
++}
+ enum Action { Listing, Details, Check, Download, Install, PictureFetch, Search, Order, Link, Slide, Configure, Toggle, Local };
+ struct Row {
+     Action action;
+@@ -46,7 +71,7 @@ struct Task : Job {
+ std::string byline(const Mod& m) {
+     auto s = m.author;
+     if (!m.version.empty()) s += "   v" + m.version;
+-    if (m.downloads >= 0) s += "   " + std::to_string(m.downloads) + " downloads";
++    if (m.downloads >= 0) s += "   " + std::to_string(m.downloads) + ui_tr(" downloads", " 次下载", " 次下載", " DL");
+     return s;
+ }
+ std::string size_label(int size) {
+@@ -118,21 +143,23 @@ struct ModBrowser::State {
+         return mod && mod->for_disc ? mod : nullptr;
+     }
+     const char* localStatus(const ModInfo& mod) const {
+-        if (!mod.for_disc) return "Other disc";
++        if (!mod.for_disc) return ui_tr("Other disc", "其他光盘", "其他光碟", "別ディスク");
+         if (overlay::standalone(mod)) {
+             const auto* ext = host.overlays ? host.overlays->find(mod.id) : nullptr;
+-            if (ext && !ext->error.empty()) return "Script error";
+-            return ext && ext->active ? "Enabled" : "Disabled";
++            if (ext && !ext->error.empty()) return ui_tr("Script error", "脚本错误", "腳本錯誤", "スクリプトエラー");
++            return ext && ext->active ? ui_tr("Enabled", "已启用", "已啟用", "有効") : ui_tr("Disabled", "已禁用", "已停用", "無効");
+         }
+-        return mod.enabled ? "Enabled" : "Disabled";
++        return mod.enabled ? ui_tr("Enabled", "已启用", "已啟用", "有効") : ui_tr("Disabled", "已禁用", "已停用", "無効");
+     }
+     std::string status(int id) const {
+         auto i = installed.find(id);
+         if (i == installed.end()) return {};
+-        if (!i->second.conflict.empty()) return i->second.file ? "Conflict" : "Possible external install";
+-        std::string state = "Installed";
++        if (!i->second.conflict.empty())
++            return i->second.file ? ui_tr("Conflict", "文件冲突", "檔案衝突", "競合")
++                                  : ui_tr("Possible external install", "可能已手动安装", "可能已手動安裝", "外部導入の可能性");
++        std::string state = ui_tr("Installed", "已安装", "已安裝", "導入済み");
+         if (auto* mod = shortcut(id)) state = localStatus(*mod);
+-        if (updates.count(id)) return state + "   Update available";
++        if (updates.count(id)) return state + ui_tr("   Update available", "   有新版本", "   有新版本", "   更新あり");
+         return i->second.version.empty() ? state : state + " v" + i->second.version;
+     }
+     ModSettingsEditor editor;
+@@ -174,26 +201,28 @@ struct ModBrowser::State {
+                     if (mod) rows.push_back({Configure, folder, localStatus(*mod)});
+                 }
+             }
+-            rows.push_back({Link, "Open on GameBanana", "Submission"});
++            rows.push_back({Link, ui_tr("Open on GameBanana", "在浏览器打开主页", "在瀏覽器開啟主頁", "GameBananaで開く"),
++                            ui_tr("Submission", "原帖页面", "原帖頁面", "投稿ページ")});
+             if (detail.images.size() > 1)
+                 rows.push_back(
+-                    {Slide, "Next screenshot", std::to_string(slide + 1) + " / " + std::to_string(detail.images.size())});
++                    {Slide, ui_tr("Next screenshot", "下一张预览图", "下一張預覽圖", "次のスクリーンショット"),
++                     std::to_string(slide + 1) + " / " + std::to_string(detail.images.size())});
+             for (size_t i = 0; i < detail.files.size(); ++i) {
+                 auto& f = detail.files[i];
+                 auto label = f.name + "   " + size_label(f.size);
+                 if (!f.version.empty()) label += "   v" + f.version;
+-                std::string action = f.blocked.empty() ? "Download & review" : f.blocked;
+-                if (it != installed.end() && it->second.file == f.id) action = "Installed";
++                std::string action = f.blocked.empty() ? ui_tr("Download & review", "下载并查看内容", "下載並檢視內容", "ダウンロードして確認") : f.blocked;
++                if (it != installed.end() && it->second.file == f.id) action = ui_tr("Installed", "已安装", "已安裝", "導入済み");
+                 rows.push_back({Download, label, action, int(i)});
+             }
+-            if (detail.files.empty()) message = "No files available. See the submission.";
++            if (detail.files.empty()) message = ui_tr("No files available. See the submission.", "暂无可下载文件，请查看原帖。", "暫無可下載檔案，請查看原帖。", "ファイルがありません。投稿ページをご確認ください。");
+         } else {
+             results = filter(catalog, Sort(order), query, category);
+             page = std::clamp(page, 0, std::max(0, (int(results.size()) - 1) / per_page));
+-            rows.push_back({Search, "Search", query});
+-            rows.push_back({Order, sorts[order], ""});
+-            rows.push_back({Check, "Check for updates", ""});
+-            rows.push_back({Listing, failed ? "Retry" : "Refresh", ""});
++            rows.push_back({Search, ui_tr("Search", "搜索", "搜尋", "検索"), query});
++            rows.push_back({Order, sort_label(order), ""});
++            rows.push_back({Check, ui_tr("Check for updates", "检查更新", "檢查更新", "更新を確認"), ""});
++            rows.push_back({Listing, failed ? ui_tr("Retry", "重试", "重試", "再試行") : ui_tr("Refresh", "刷新", "重新整理", "更新"), ""});
+             for (int i = page * per_page; i < std::min((page + 1) * per_page, int(results.size())); ++i)
+                 rows.push_back({Details, results[i].name, status(results[i].id), i});
+             if (failed)
+@@ -204,7 +233,7 @@ struct ModBrowser::State {
+             hover = -1;
+             std::erase_if(thumbnails, [&](const auto& item) { return !onPage(item.first); });
+         }
+-        if (failed && detail.id) rows.insert(rows.begin(), {retry.action, "Retry", "", retry.index});
++        if (failed && detail.id) rows.insert(rows.begin(), {retry.action, ui_tr("Retry", "重试", "重試", "再試行"), "", retry.index});
+         list.reset(std::clamp(focus, 0, int(rows.size()) - 1));
+     }
+     void launch(Row row, std::string url = {}) {
+@@ -242,7 +271,10 @@ struct ModBrowser::State {
+                         t->categories = s->client.categories(*t, true);
+                     } catch (const std::exception&) {
+                         t->check();
+-                        t->message = "Category list unavailable. Showing categories from mods. Refresh to retry.";
++                        t->message = ui_tr("Category list unavailable. Showing categories from mods. Refresh to retry.",
++                                           "暂无法拉取分类目录，已按 Mod 自动归类，刷新可重试。",
++                                           "暫無法取得分類目錄，已依 Mod 自動歸類，重新整理可重試。",
++                                           "カテゴリ一覧を取得できませんでした。更新で再試行できます。");
+                     }
+                     t->categories = organize_categories(t->catalog, std::move(t->categories));
+                     t->installed = inventory(*t, s->data, s->game, t->catalog);
+@@ -265,8 +297,16 @@ struct ModBrowser::State {
+                         }
+                         ++t->progress.done;
+                     }
+-                    t->message = std::to_string(checked) + " checked, " + std::to_string(t->updates.size()) + " with newer files";
+-                    if (errors) t->message += ", " + std::to_string(errors) + " unavailable. Try again.";
++                    t->message = ui_lang() == 0
++                        ? std::to_string(checked) + " checked, " + std::to_string(t->updates.size()) + " with newer files"
++                        : std::string(ui_tr("", "已检查 ", "已檢查 ", "確認済み ")) + std::to_string(checked) +
++                              ui_tr("", " 项，发现 ", " 項，發現 ", " 件・更新あり ") + std::to_string(t->updates.size()) +
++                              ui_tr("", " 项可更新", " 項可更新", " 件");
++                    if (errors)
++                        t->message += ui_lang() == 0
++                            ? ", " + std::to_string(errors) + " unavailable. Try again."
++                            : std::string(ui_tr("", "，", "，", "、")) + std::to_string(errors) +
++                                  ui_tr("", " 项无法访问，请重试。", " 項無法存取，請重試。", " 件取得失敗。再試行してください。");
+                     break;
+                 }
+                 case Details:
+@@ -284,11 +324,14 @@ struct ModBrowser::State {
+                     break;
+                 case Install:
+                     t->installed[t->preview->mod.id] = commit(*t, s->data, *t->preview);
+-                    t->message = "Installed.";
++                    t->message = ui_tr("Installed.", "安装完成。", "安裝完成。", "インストールしました。");
+                     try {
+                         t->scanned = Vfs::discover_mods(s->data + "mods", &s->config, s->key, s->serial, true);
+                     } catch (const std::exception&) {
+-                        t->message = "Installed. Return to Mods to refresh the list.";
++                        t->message = ui_tr("Installed. Return to Mods to refresh the list.",
++                                           "安装完成，返回 Mod 列表即可刷新显示。",
++                                           "安裝完成，返回 Mod 列表即可重新整理。",
++                                           "インストール完了。Mod画面に戻って更新してください。");
+                     }
+                     break;
+                 default:
+@@ -318,7 +361,7 @@ struct ModBrowser::State {
+             return;
+         }
+         if (t->cancel && t->message.empty()) {
+-            message = "Cancelled.";
++            message = ui_tr("Cancelled.", "已取消。", "已取消。", "キャンセルしました。");
+             dispose(std::move(t->preview));
+             build(detail.id ? 0 : saved);
+             return;
+@@ -333,7 +376,9 @@ struct ModBrowser::State {
+                 !now->second.paths.count(t->folder) || !mod || !mod->for_disc || mod->enabled == t->enable) {
+                 installed.erase(id);
+                 installed.merge(t->installed);
+-                message = t->error.empty() ? "Installation changed. Check the folder in Mods." : t->error;
++                message = t->error.empty()
++                    ? ui_tr("Installation changed. Check the folder in Mods.", "安装状态已变化，请前往 Mod 列表核对。", "安裝狀態已變更，請前往 Mod 列表核對。", "導入状態が変更されました。Mod一覧を確認してください。")
++                    : t->error;
+             } else {
+                 setEnabled(t->folder, t->enable);
+             }
+@@ -404,7 +449,7 @@ struct ModBrowser::State {
+         case Toggle: {
+             auto* mod = local(row.label);
+             if (!mod || !mod->for_disc) {
+-                message = "This mod is for another disc.";
++                message = ui_tr("This mod is for another disc.", "该 Mod 适用于其他光盘版本。", "該 Mod 適用於其他光碟版本。", "このModは別ディスク向けです。");
+                 return;
+             }
+             // Standalone scripts need an explicit permission decision in the editor.
+@@ -413,7 +458,8 @@ struct ModBrowser::State {
+         }
+         case Search:
+             editing = query;
+-            keyboard.open("Search GameBanana", "Search", false);
++            keyboard.open(ui_tr("Search GameBanana", "搜索 Mod 商店", "搜尋 Mod 商店", "Mod を検索"),
++                          ui_tr("Search", "搜索", "搜尋", "検索"), false);
+             start_text_input(window, true);
+             return;
+         case Order:
+@@ -428,8 +474,8 @@ struct ModBrowser::State {
+             if (!SDL_OpenURL(detail.page().c_str())) message = detail.page();
+             return;
+         case Download:
+-            if (row.value == "Installed" || !detail.files[row.index].blocked.empty()) {
+-                message = row.value + ". See the submission.";
++            if (row.value == ui_tr("Installed", "已安装", "已安裝", "導入済み") || !detail.files[row.index].blocked.empty()) {
++                message = row.value + ui_tr(". See the submission.", "。请查看原帖详情。", "。請查看原帖詳情。", "。投稿ページをご確認ください。");
+                 return;
+             }
+             break;
+@@ -695,7 +741,9 @@ struct ModBrowser::State {
+                 return;
+             }
+         }
+-        ui.label(r, loading ? "Loading preview..." : "No preview", 16, p.muted, .5f);
++        ui.label(r, loading ? ui_tr("Loading preview...", "正在加载预览图...", "正在載入預覽圖...", "プレビュー読込中...")
++                            : ui_tr("No preview", "暂无预览图", "暫無預覽圖", "プレビューなし"),
++                 16, p.muted, .5f);
+     }
+     void card(Ui& ui, int i) {
+         auto& p = ui.palette();
+@@ -718,13 +766,13 @@ struct ModBrowser::State {
+             ui.fill(bg.x, bg.y, bg.w, bg.h, {7, 12, 24, 218});
+             ui.label(inset(bg, 6), label, 14, color, .5f);
+         };
+-        tag(mod.category, picture.y + 7, p.ink);
++        tag(tr_category(mod.category), picture.y + 7, p.ink);
+         tag(row.value, picture.bottom() - 30, p.edge);
+         auto x = box.x + 12, y = picture.bottom();
+         float width = box.w - 24;
+         if (shortcut(mod.id)) {
+             auto button = settingsBox(i);
+-            menu_button(ui, button, "Settings");
++            menu_button(ui, button, ui_tr("Settings", "设置", "設定", "設定"));
+             width = button.x - x - 4;
+         }
+         ui.label({x, y + 3, width, caption * .5f}, mod.name, cardCount() == 1 ? 24 : 19, p.ink, 0, FontFace::Title);
+@@ -751,7 +799,7 @@ struct ModBrowser::State {
+             controls[i] = {right - w, area.y, w, bar};
+             right -= w;
+             auto label = rows[i].label;
+-            if (i == 1 && unit > .95f) label = "Sort   " + label;
++            if (i == 1 && unit > .95f) label = std::string(ui_tr("Sort   ", "排序：", "排序：", "並び替え: ")) + label;
+             menu_button(ui, controls[i], label, on(i));
+         }
+         controls[0] = {area.x + 6, area.y, right - area.x - 8, bar};
+@@ -767,15 +815,16 @@ struct ModBrowser::State {
+         clearSearch = {};
+         if (!query.empty()) {
+             clearSearch = {field.right() - 54, area.y, 54, bar};
+-            ui.label(clearSearch, "Clear", 15, p.bright, .5f);
++            ui.label(clearSearch, ui_tr("Clear", "清空", "清除", "クリア"), 15, p.bright, .5f);
+         }
+         ui.label({field.x + 37, field.y, field.w - 43 - clearSearch.w, field.h},
+-                 query.empty() ? "Search by title or author" : query, 18, query.empty() ? p.muted : p.ink);
++                 query.empty() ? ui_tr("Search by title or author", "按标题或作者搜索", "依標題或作者搜尋", "タイトル・作者で検索") : query,
++                 18, query.empty() ? p.muted : p.ink);
+         area.y += bar;
+         area.h -= bar;
+         const float rail = std::clamp(area.w * .225f, 155.f, 295.f);
+         ui.fill(area.x, area.y, rail, area.h, p.deep);
+-        ui.label({area.x + 13, area.y, rail - 21, 33}, "Categories", 18, p.ink, 0, FontFace::Title);
++        ui.label({area.x + 13, area.y, rail - 21, 33}, ui_tr("Categories", "分类筛选", "分類篩選", "カテゴリ"), 18, p.ink, 0, FontFace::Title);
+         sections.draw(
+             ui, {area.x, area.y + 33, rail, area.h - 33}, int(categories.size()),
+             [&](int i, UiRect r, bool selected, bool pressed) {
+@@ -787,7 +836,7 @@ struct ModBrowser::State {
+                     ui.fill(r.x, r.y, r.w, r.h, p.panel);
+                 if (category == c.id) ui.fill(r.x, r.y, 4, r.h, p.edge);
+                 float indent = 14 + std::min(c.depth, 4) * 12;
+-                ui.label({r.x + indent, r.y, r.w - indent - 40, r.h}, c.name, 17, p.ink);
++                ui.label({r.x + indent, r.y, r.w - indent - 40, r.h}, tr_category(c.name), 17, p.ink);
+                 ui.label({r.right() - 40, r.y, 29, r.h}, std::to_string(c.count), 15, focus ? p.ink : p.muted, 1);
+             },
+             false, ui.touch() ? 48 : 38);
+@@ -799,11 +848,11 @@ struct ModBrowser::State {
+             area.h -= height;
+             if (page) {
+                 previous = {area.x, area.bottom(), 105, height};
+-                menu_button(ui, previous, "Previous");
++                menu_button(ui, previous, ui_tr("Previous", "上一页", "上一頁", "前へ"));
+             }
+             if (more()) {
+                 next = {area.right() - 105, area.bottom(), 105, height};
+-                menu_button(ui, next, "Next");
++                menu_button(ui, next, ui_tr("Next", "下一页", "下一頁", "次へ"));
+             }
+             ui.label({area.x, area.bottom(), area.w, height},
+                      std::to_string(page + 1) + " / " + std::to_string((results.size() + per_page - 1) / per_page), 16, p.ink,
+@@ -821,25 +870,28 @@ struct ModBrowser::State {
+         {
+             MenuClip clip(ui, area);
+             if (!cardCount()) {
+-                ui.label({area.x, area.y + area.h * .4f, area.w, 32}, query.empty() ? "No mods yet" : "No matches", 22, p.ink,
+-                         .5f, FontFace::Title);
++                ui.label({area.x, area.y + area.h * .4f, area.w, 32},
++                         query.empty() ? ui_tr("No mods yet", "暂无 Mod", "暫無 Mod", "Mod なし")
++                                       : ui_tr("No matches", "未找到匹配结果", "未找到相符結果", "一致なし"),
++                         22, p.ink, .5f, FontFace::Title);
+                 ui.label({area.x, area.y + area.h * .4f + 34, area.w, 28},
+-                         query.empty() ? "Choose another category or refresh later."
+-                                       : "Try a different title, author or category.",
++                         query.empty() ? ui_tr("Choose another category or refresh later.", "请切换其他分类或稍后刷新。", "請切換其他分類或稍後重新整理。", "別カテゴリを選ぶか後で更新してください。")
++                                       : ui_tr("Try a different title, author or category.", "请尝试更换关键词、作者或分类。", "請嘗試更換關鍵字、作者或分類。", "別のキーワードやカテゴリをお試しください。"),
+                          16, p.muted, .5f);
+             }
+             for (int i = cards.first() * columns; i < std::min(cardCount(), cards.end() * columns); ++i)
+                 card(ui, i);
+             cards.draw(ui);
+         }
+-        std::string hint = "{Cross} Select   {Square} Search   ";
++        std::string hint = ui_tr("{Cross} Select   {Square} Search   ", "{Cross} 选择   {Square} 搜索   ", "{Cross} 選擇   {Square} 搜尋   ", "{Cross} 選択   {Square} 検索   ");
+         if (!sidebar && list.selected >= firstCard)
+             if (auto* mod = shortcut(results[rows[list.selected].index].id))
+-                hint += overlay::standalone(*mod) ? "{L2} Settings   "
+-                        : mod->enabled            ? "{L2} Settings   {R2} Disable   "
+-                                                  : "{L2} Settings   {R2} Enable   ";
+-        hint += results.size() > per_page ? "{L1} {R1} Page   " : "{Left} Categories   ";
+-        ui.footer(hint + "{Triangle} Back");
++                hint += overlay::standalone(*mod) ? ui_tr("{L2} Settings   ", "{L2} 设置   ", "{L2} 設定   ", "{L2} 設定   ")
++                        : mod->enabled            ? ui_tr("{L2} Settings   {R2} Disable   ", "{L2} 设置   {R2} 禁用   ", "{L2} 設定   {R2} 停用   ", "{L2} 設定   {R2} 無効   ")
++                                                  : ui_tr("{L2} Settings   {R2} Enable   ", "{L2} 设置   {R2} 启用   ", "{L2} 設定   {R2} 啟用   ", "{L2} 設定   {R2} 有効   ");
++        hint += results.size() > per_page ? ui_tr("{L1} {R1} Page   ", "{L1} {R1} 翻页   ", "{L1} {R1} 翻頁   ", "{L1} {R1} ページ   ")
++                                          : ui_tr("{Left} Categories   ", "{Left} 分类   ", "{Left} 分類   ", "{Left} カテゴリ   ");
++        ui.footer(hint + ui_tr("{Triangle} Back", "{Triangle} 返回", "{Triangle} 返回", "{Triangle} 戻る"));
+     }
+     void panel(Ui& ui, UiRect r) {
+         const auto* m = &detail;
+@@ -861,8 +913,8 @@ struct ModBrowser::State {
+             append(it->second.conflict.empty() ? status(m->id) : it->second.conflict);
+         if (rows[list.selected].action == Download) append(detail.files[rows[list.selected].index].description);
+         append(m->text);
+-        if (!m->credits.empty()) append("Credits   " + m->credits);
+-        if (!m->notes.empty()) append("Latest update   " + m->notes);
++        if (!m->credits.empty()) append(std::string(ui_tr("Credits   ", "制作人员：", "製作人員：", "クレジット: ")) + m->credits);
++        if (!m->notes.empty()) append(std::string(ui_tr("Latest update   ", "最近更新：", "最近更新：", "最新更新: ")) + m->notes);
+         scroll.layout(r, height + 82 + 21 * float(lines.size()), 21);
+         MenuClip clip(ui, r);
+         float y = box.y - scroll.offset();
+@@ -871,8 +923,10 @@ struct ModBrowser::State {
+             SDL_FRect dst{box.x + (box.w - scale * image->w) / 2, y, scale * image->w, scale * image->h};
+             SDL_RenderTexture(ui.renderer(), texture.get(), nullptr, &dst);
+         } else
+-            ui.label({box.x, y, box.w, height}, url.empty() || url == texture_url ? "No preview" : "Loading preview...", 16,
+-                     p.muted, .5f);
++            ui.label({box.x, y, box.w, height},
++                     url.empty() || url == texture_url ? ui_tr("No preview", "暂无预览图", "暫無預覽圖", "プレビューなし")
++                                                       : ui_tr("Loading preview...", "正在加载预览图...", "正在載入預覽圖...", "プレビュー読込中..."),
++                     16, p.muted, .5f);
+         y += height + 4;
+         ui.label({box.x, y, box.w, 30}, m->name, 21, p.ink, 0, FontFace::Title);
+         ui.label({box.x, y + 30, box.w, 22}, byline(*m), 16, p.muted);
+@@ -888,29 +942,34 @@ struct ModBrowser::State {
+     void draw(Ui& ui) {
+         auto& p = ui.palette();
+         if (editor.active()) return drawEditor(ui);
+-        std::string hint = detail.id ? "Files and screenshots"
+-                                     : std::to_string(results.size()) + (results.size() == 1 ? " mod" : " mods") +
+-                                           "   /   Page " + std::to_string(page + 1);
++        std::string hint = detail.id
++            ? std::string(ui_tr("Files and screenshots", "文件与预览图", "檔案與預覽圖", "ファイルと画像"))
++            : (ui_lang() == 0
++                   ? std::to_string(results.size()) + (results.size() == 1 ? " mod" : " mods") + "   /   Page " + std::to_string(page + 1)
++                   : std::to_string(results.size()) + ui_tr("", " 个 Mod   /   第 ", " 個 Mod   /   第 ", " 件のMod   /   ") +
++                         std::to_string(page + 1) + ui_tr("", " 页", " 頁", " ページ"));
++        const char* store_title = ui_tr("GameBanana", "在线 Mod 商店 (GameBanana)", "線上 Mod 商店 (GameBanana)", "Mod ストア (GameBanana)");
+         if (busy() && task->action == Local)
+-            menu_header(ui, "GameBanana", {});
++            menu_header(ui, store_title, {});
+         else
+-            menu_header(ui, "GameBanana", busy() ? "" : hint, &back, busy() ? "Cancel" : "Back");
++            menu_header(ui, store_title, busy() ? "" : hint, &back,
++                        busy() ? ui_tr("Cancel", "取消", "取消", "キャンセル") : ui_tr("Back", "返回", "返回", "戻る"));
+         if (keyboard.is_open()) return keyboard.draw(ui, editing);
+         auto r = menu_body(ui);
+         if (busy()) {
+             auto total = task->progress.total.load();
+             float fraction = total ? std::min(1.f, float(task->progress.done.load()) / float(total)) : 0;
+-            std::string title = task->action == Install    ? "Installing"
+-                                : task->action == Download ? "Downloading and checking ZIP"
+-                                : task->action == Check    ? "Checking for updates"
+-                                                           : "Loading GameBanana";
+-            if (task->action == Toggle) title = "Checking installed mod...";
+-            if (task->cancel) title = "Cancelling...";
+-            if (task->action == Local) title = "Reading installed mods...";
++            std::string title = task->action == Install    ? ui_tr("Installing", "正在安装 Mod...", "正在安裝 Mod...", "インストール中...")
++                                : task->action == Download ? ui_tr("Downloading and checking ZIP", "正在下载并校验压缩包...", "正在下載並校驗壓縮檔...", "ダウンロード・検証中...")
++                                : task->action == Check    ? ui_tr("Checking for updates", "正在检查 Mod 更新...", "正在檢查 Mod 更新...", "更新を確認中...")
++                                                           : ui_tr("Loading GameBanana", "正在连接 Mod 商店...", "正在連線 Mod 商店...", "Mod ストア読込中...");
++            if (task->action == Toggle) title = ui_tr("Checking installed mod...", "正在校验已安装 Mod...", "正在校驗已安裝 Mod...", "導入済みModを確認中...");
++            if (task->cancel) title = ui_tr("Cancelling...", "正在取消...", "正在取消...", "キャンセル中...");
++            if (task->action == Local) title = ui_tr("Reading installed mods...", "正在读取本地 Mod...", "正在讀取本機 Mod...", "ローカルModを読込中...");
+             if (total && !task->cancel) title += "   " + std::to_string(int(fraction * 100)) + "%";
+             ui.label({r.x, r.y + r.h * .38f, r.w, 38}, title, 21, p.ink, .5f, FontFace::Title);
+             if (total) ui.bar(r.x + r.w * .2f, r.y + r.h * .38f + 46, r.w * .6f, 7, fraction, p.edge);
+-            if (task->action != Local) ui.footer("{Triangle} Cancel");
++            if (task->action != Local) ui.footer(ui_tr("{Triangle} Cancel", "{Triangle} 取消", "{Triangle} 取消", "{Triangle} キャンセル"));
+             return;
+         }
+         if (!message.empty()) r = menu_message(ui, r, message, failed);
+@@ -923,7 +982,9 @@ struct ModBrowser::State {
+                 if (row.action == Configure) {
+                     auto* mod = local(row.label);
+                     // Bundled variants can share a display name. Use their distinct folder IDs.
+-                    const auto label = shortcut(detail.id) ? "Mod settings" : "Settings   /   " + row.label;
++                    const auto label = shortcut(detail.id)
++                        ? std::string(ui_tr("Mod settings", "Mod 参数设置", "Mod 參數設定", "Mod設定"))
++                        : std::string(ui_tr("Settings   /   ", "设置   /   ", "設定   /   ", "設定   /   ")) + row.label;
+                     return menu_row(ui, box, label, row.value, on && !reading, false, mod && mod->for_disc, pressed);
+                 }
+                 if (row.action != Download) return menu_row(ui, box, row.label, row.value, on && !reading, false, true, pressed);
+@@ -940,19 +1001,26 @@ struct ModBrowser::State {
+         const auto& focused = rows[list.selected];
+         auto* target = focused.action == Configure ? local(focused.label) : nullptr;
+         if (!reading && target && target->for_disc)
+-            ui.footer(overlay::standalone(*target) ? "{Cross} Settings   {Right} Details   {Triangle} Back"
+-                                                   : "{Cross} Settings   {R2} Toggle   {Right} Details   {Triangle} Back");
++            ui.footer(overlay::standalone(*target)
++                          ? ui_tr("{Cross} Settings   {Right} Details   {Triangle} Back", "{Cross} 设置   {Right} 查看详情   {Triangle} 返回", "{Cross} 設定   {Right} 查看詳情   {Triangle} 返回", "{Cross} 設定   {Right} 詳細   {Triangle} 戻る")
++                          : ui_tr("{Cross} Settings   {R2} Toggle   {Right} Details   {Triangle} Back", "{Cross} 设置   {R2} 启/禁用   {Right} 查看详情   {Triangle} 返回", "{Cross} 設定   {R2} 啟/停用   {Right} 查看詳情   {Triangle} 返回", "{Cross} 設定   {R2} 切替   {Right} 詳細   {Triangle} 戻る"));
+         else
+-            ui.footer(reading ? "{Up/Down} Scroll   {Left} List   {Triangle} Back"
+-                              : "{Cross} Select   {Right} Details   {L1} {R1} Jump   {Triangle} Back");
++            ui.footer(reading ? ui_tr("{Up/Down} Scroll   {Left} List   {Triangle} Back", "{Up/Down} 滚动简介   {Left} 返回列表   {Triangle} 返回", "{Up/Down} 捲動簡介   {Left} 返回列表   {Triangle} 返回", "{Up/Down} スクロール   {Left} 一覧   {Triangle} 戻る")
++                              : ui_tr("{Cross} Select   {Right} Details   {L1} {R1} Jump   {Triangle} Back", "{Cross} 选择   {Right} 查看详情   {L1} {R1} 快速翻页   {Triangle} 返回", "{Cross} 選擇   {Right} 查看詳情   {L1} {R1} 快速翻頁   {Triangle} 返回", "{Cross} 選択   {Right} 詳細   {L1} {R1} ジャンプ   {Triangle} 戻る"));
+         if (preview) {
+             std::vector<std::string> lines{preview->file.name};
+             if (!preview->conflict.empty()) lines.push_back(preview->conflict);
+             for (auto& name : preview->destinations)
+-                lines.push_back((preview->before.paths.count(name) ? "Replace mods/" : "Install mods/") + name);
++                lines.push_back(std::string(preview->before.paths.count(name)
++                                                ? ui_tr("Replace mods/", "覆盖安装至 mods/", "覆寫安裝至 mods/", "上書き mods/")
++                                                : ui_tr("Install mods/", "安装至 mods/", "安裝至 mods/", "導入先 mods/")) + name);
+             bool blocked = !preview->conflict.empty();
+-            menu_dialog(ui, blocked ? "Cannot install" : "Install from GameBanana?", lines, "Cancel",
+-                        blocked ? "Back" : "Install", affirmative, cancel, accept, &question);
++            menu_dialog(ui,
++                        blocked ? ui_tr("Cannot install", "无法安装", "無法安裝", "インストール不可")
++                                : ui_tr("Install from GameBanana?", "确认从 Mod 商店安装？", "確認從 Mod 商店安裝？", "GameBananaからインストール？"),
++                        lines, ui_tr("Cancel", "取消", "取消", "キャンセル"),
++                        blocked ? ui_tr("Back", "返回", "返回", "戻る") : ui_tr("Install", "立即安装", "立即安裝", "インストール"),
++                        affirmative, cancel, accept, &question);
+         }
+     }
+ };
+diff --git a/src/app/mod_settings_editor.cpp b/src/app/mod_settings_editor.cpp
+index 4180bf5f..537069a9 100644
+--- a/src/app/mod_settings_editor.cpp
++++ b/src/app/mod_settings_editor.cpp
+@@ -101,8 +101,8 @@ struct ModSettingsEditor::State {
+         }
+         if (!t->saving) {
+             settings = std::move(t->settings);
+-            if (permission != 0) original.push_back(enabled ? "Enabled" : "Disabled");
+-            if (permission >= 0) original.push_back(approved ? "On" : "Off");
++            if (permission != 0) original.push_back(enabled ? ui_tr("Enabled", "已启用", "已啟用", "有効") : ui_tr("Disabled", "已禁用", "已停用", "無効"));
++            if (permission >= 0) original.push_back(approved ? ui_tr("On", "开启", "開啟", "オン") : ui_tr("Off", "关闭", "關閉", "オフ"));
+             for (const auto& field : settings.fields)
+                 original.push_back(field.display(field.value));
+             return Result::Editing;
+@@ -127,8 +127,14 @@ struct ModSettingsEditor::State {
+         for (auto& m : t->scanned)
+             if (m.id == folder) m.enabled = enabled;
+         if (host.rescan && !t->scanned.empty()) host.rescan(&t->scanned);
+-        message = t->error.empty() ? "Settings saved." : "Settings saved. Reopen Mods to refresh the list.";
+-        if (changedScript) message = "Settings saved. Script changed. Review its permissions again.";
++        message = t->error.empty()
++            ? ui_tr("Settings saved.", "设置已保存。", "設定已儲存。", "設定を保存しました。")
++            : ui_tr("Settings saved. Reopen Mods to refresh the list.", "设置已保存，重新进入 Mod 页面即可刷新。", "設定已儲存，重新進入 Mod 頁面即可重新整理。", "設定を保存しました。Mod一覧を開き直してください。");
++        if (changedScript)
++            message = ui_tr("Settings saved. Script changed. Review its permissions again.",
++                            "设置已保存。脚本文件已变更，请重新核对脚本权限。",
++                            "設定已儲存。腳本檔案已變更，請重新核對腳本權限。",
++                            "設定を保存しました。スクリプトが変更されたため権限を再確認してください。");
+         return Result::Saved;
+     }
+     void restoreValue() {
+@@ -136,8 +142,10 @@ struct ModSettingsEditor::State {
+         if (i < firstField() || i >= count()) return;
+         auto& field = settings.fields[i - firstField()];
+         const auto label = label_of(field);
+-        restored = field.at_default() ? label + " is already at its default."
+-                                      : label + " reset to " + field.display(field.default_value) + ". Save changes to apply.";
++        restored = field.at_default()
++            ? label + ui_tr(" is already at its default.", " 当前已是默认值。", " 目前已是預設值。", " は既に初期値です。")
++            : label + ui_tr(" reset to ", " 已重置为 ", " 已重設為 ", " を ") + field.display(field.default_value) +
++                  ui_tr(". Save changes to apply.", "。请保存修改以生效。", "。請儲存修改以套用。", " にリセットしました。保存して適用してください。");
+         field.value = field.default_value;
+         message.clear();
+     }
+@@ -161,7 +169,7 @@ struct ModSettingsEditor::State {
+         confirming = false;
+         if (!cancel) {
+             settings.reset();
+-            restored = "Settings reset. Save changes to apply.";
++            restored = ui_tr("Settings reset. Save changes to apply.", "参数已全部重置，请点击「保存修改」生效。", "參數已全部重設，請點擊「儲存修改」套用。", "設定をリセットしました。保存して適用してください。");
+             message.clear();
+         }
+     }
+@@ -191,9 +199,9 @@ struct ModSettingsEditor::State {
+                     if (field.valid(editing))
+                         field.value = editing;
+                     else
+-                        message = field.kind == Kind::Slider ? "Enter a value in range using the specified step."
+-                                  : field.integer            ? "Enter a whole number."
+-                                                             : "Enter a finite number.";
++                        message = field.kind == Kind::Slider ? ui_tr("Enter a value in range using the specified step.", "请输入允许范围与步进内的数值。", "請輸入允許範圍與步進內的數值。", "範囲内かつステップに沿った値を入力してください。")
++                                  : field.integer            ? ui_tr("Enter a whole number.", "请输入整数。", "請輸入整數。", "整数を入力してください。")
++                                                             : ui_tr("Enter a finite number.", "请输入有效数字。", "請輸入有效數字。", "有効な数値を入力してください。");
+                 }
+             }
+             return Result::Editing;
+@@ -292,14 +300,14 @@ struct ModSettingsEditor::State {
+                 field.value = field.options[std::clamp(index + step, 0, int(field.options.size()) - 1)];
+             } else {
+                 auto options = field.options;
+-                options.push_back("Reset to default");
++                options.push_back(ui_tr("Reset to default", "恢复默认值", "恢復預設值", "初期値に戻す"));
+                 choices.open(label_of(field), std::move(options), index);
+             }
+             return;
+         }
+         if (!step) {
+             editing = field.value;
+-            keyboard.open(label_of(field), "Set", false, TextKeyboard::Layout::Setting);
++            keyboard.open(label_of(field), ui_tr("Set", "确定", "確定", "決定"), false, TextKeyboard::Layout::Setting);
+             start_text_input(window, true);
+             return;
+         }
+@@ -321,16 +329,18 @@ struct ModSettingsEditor::State {
+     }
+     void draw(Ui& ui, SDL_Texture* pic) {
+         auto& p = ui.palette();
+-        menu_header(ui, "Mod settings", browser ? "GameBanana" : "Mods", &back, "Cancel");
++        menu_header(ui, ui_tr("Mod settings", "Mod 参数设置", "Mod 參數設定", "Mod設定"),
++                    browser ? ui_tr("GameBanana", "在线 Mod 商店", "線上 Mod 商店", "GameBanana") : "Mods",
++                    &back, ui_tr("Cancel", "取消", "取消", "キャンセル"));
+         if (keyboard.is_open()) return keyboard.draw(ui, editing);
+         auto area = menu_body(ui);
+         if (task) {
+             ui.label(area,
+-                     cancelling     ? "Cancelling..."
+-                     : task->saving ? "Saving settings..."
+-                                    : "Reading mod settings...",
++                     cancelling     ? ui_tr("Cancelling...", "正在取消...", "正在取消...", "キャンセル中...")
++                     : task->saving ? ui_tr("Saving settings...", "正在保存设置...", "正在儲存設定...", "設定を保存中...")
++                                    : ui_tr("Reading mod settings...", "正在读取 Mod 参数...", "正在讀取 Mod 參數...", "Mod設定を読込中..."),
+                      20, p.ink, .5f);
+-            ui.footer("{Triangle} Cancel");
++            ui.footer(ui_tr("{Triangle} Cancel", "{Triangle} 取消", "{Triangle} 取消", "{Triangle} キャンセル"));
+             return;
+         }
+         if (!message.empty()) area = menu_message(ui, area, message, true);
+@@ -343,8 +353,8 @@ struct ModSettingsEditor::State {
+         save = {reset.right() + 7, reset.y, reset.w, h};
+         left.h -= h;
+         int chosen = list.selected;
+-        menu_button(ui, reset, "Reset all to defaults", chosen == count() + 1);
+-        menu_button(ui, save, "Save changes", chosen == count());
++        menu_button(ui, reset, ui_tr("Reset all to defaults", "全部恢复默认", "全部恢復預設", "すべて初期化"), chosen == count() + 1);
++        menu_button(ui, save, ui_tr("Save changes", "保存修改", "儲存修改", "変更を保存"), chosen == count());
+         places.clear();
+         list.draw(
+             ui, left, count(),
+@@ -352,11 +362,16 @@ struct ModSettingsEditor::State {
+                 selected = selected && chosen < count();
+                 using Style = MenuField::Style;
+                 if (i == permission) {
+-                    MenuField access{Style::Switch, action, digest.empty() ? "Unavailable" : approved ? "On" : "Off"};
++                    MenuField access{Style::Switch, action,
++                                     digest.empty() ? ui_tr("Unavailable", "不可用", "無法使用", "利用不可")
++                                     : approved     ? ui_tr("On", "开启", "開啟", "オン")
++                                                    : ui_tr("Off", "关闭", "關閉", "オフ")};
+                     access.fraction = approved ? 1 : 0;
+                     access.draw(ui, box, selected, pressed, i, false);
+                 } else if (!i) {
+-                    MenuField status{Style::Switch, "Status", enabled ? "Enabled" : "Disabled"};
++                    MenuField status{Style::Switch, ui_tr("Status", "启用状态", "啟用狀態", "状態"),
++                                     enabled ? ui_tr("Enabled", "已启用", "已啟用", "有効")
++                                             : ui_tr("Disabled", "已禁用", "已停用", "無効")};
+                     status.fraction = enabled ? 1 : 0;
+                     status.draw(ui, box, selected, pressed, i, false);
+                 } else {
+@@ -395,13 +410,13 @@ struct ModSettingsEditor::State {
+         y += 62;
+         if (!pic && chosen < count() && box.bottom() - y > 105) {
+             ui.fill(box.x, y, box.w, 1, p.line);
+-            const auto label = chosen == permission ? action : chosen ? label_of(settings.fields[chosen - firstField()]) : "Status";
++            const auto label = chosen == permission ? action : chosen ? label_of(settings.fields[chosen - firstField()]) : std::string(ui_tr("Status", "启用状态", "啟用狀態", "状態"));
+             ui.label({box.x, y + 10, box.w, 25}, label, 18, p.ink, 0, FontFace::Title);
+-            ui.label({box.x, y + 36, box.w, 22}, "Saved value   " + original[chosen], 16, p.edge);
++            ui.label({box.x, y + 36, box.w, 22}, std::string(ui_tr("Saved value   ", "当前已保存：", "目前已儲存：", "保存値: ")) + original[chosen], 16, p.edge);
+             y += 62;
+             if (chosen >= firstField()) {
+                 ui.label({box.x, y, box.w, 22},
+-                         "Default value   " + settings.fields[chosen - firstField()].display(settings.fields[chosen - firstField()].default_value), 16,
++                         std::string(ui_tr("Default value   ", "默认值：", "預設值：", "初期値: ")) + settings.fields[chosen - firstField()].display(settings.fields[chosen - firstField()].default_value), 16,
+                          p.muted);
+                 y += 26;
+             }
+@@ -410,26 +425,41 @@ struct ModSettingsEditor::State {
+         if (!restored.empty())
+             help = restored;
+         else if (chosen == count() + 1)
+-            help = "Restore this mod's settings to their defaults. Status stays as selected.";
++            help = ui_tr("Restore this mod's settings to their defaults. Status stays as selected.",
++                         "将该 Mod 的所有参数恢复为默认值（启用状态保持不变）。",
++                         "將該 Mod 的所有參數恢復為預設值（啟用狀態保持不變）。",
++                         "このModの設定を初期値に戻します（有効状態は維持）。");
+         else if (chosen == count())
+-            help = "Save these settings and return to the previous page.";
++            help = ui_tr("Save these settings and return to the previous page.",
++                         "保存当前修改并返回上一页。",
++                         "儲存目前修改並返回上一頁。",
++                         "変更を保存して前の画面に戻ります。");
+         else if (chosen == permission)
+             help = notice;
+         else if (!chosen)
+-            help = "Status and script approval apply to this disc. Other settings apply to all discs in this profile.";
++            help = ui_tr("Status and script approval apply to this disc. Other settings apply to all discs in this profile.",
++                         "启用状态与脚本授权仅作用于当前光盘，其余参数作用于所有光盘。",
++                         "啟用狀態與腳本授權僅作用於目前光碟，其餘參數作用於所有光碟。",
++                         "状態とスクリプト許可はこのディスクのみ、その他は全体に適用されます。");
+         else if (chosen == firstField())
+-            help = "Higher priority wins when two mods replace the same file.";
++            help = ui_tr("Higher priority wins when two mods replace the same file.",
++                         "当两个 Mod 替换同一文件时，优先级更高的生效。",
++                         "當兩個 Mod 替換同一檔案時，優先順序較高者生效。",
++                         "同じファイルを上書きする場合、優先度の高いModが適用されます。");
+         else {
+             const auto& field = settings.fields[chosen - firstField()];
+             help = field.note;
+             if (field.kind == Kind::Slider) {
+                 char range[104];
+-                std::snprintf(range, sizeof(range), "%.8g to %.8g, step %.8g. ", field.minimum, field.maximum, field.step);
++                std::snprintf(range, sizeof(range), ui_tr("%.8g to %.8g, step %.8g. ", "范围 %.8g ~ %.8g，步进 %.8g。", "範圍 %.8g ~ %.8g，步進 %.8g。", "範囲 %.8g ~ %.8g (刻み %.8g) "), field.minimum, field.maximum, field.step);
+                 help = range + help;
+             }
+             if (help.empty())
+-                help = field.custom() ? "Select to change this setting."
+-                                      : "Select the value to enter an exact number, or use the minus and plus buttons.";
++                help = field.custom() ? ui_tr("Select to change this setting.", "按确认键修改此选项。", "按確認鍵修改此選項。", "選択して設定を変更します。")
++                                      : ui_tr("Select the value to enter an exact number, or use the minus and plus buttons.",
++                                              "按确认键可输入精确数值，或使用左右方向键微调。",
++                                              "按確認鍵可輸入精確數值，或使用左右方向鍵微調。",
++                                              "選択して数値を直接入力するか、左右で調整できます。");
+         }
+         for (auto& line : Ui::wrap(help, box.w * Ui::kBodyEm / 16)) {
+             if (y + 21 > box.bottom()) break;
+@@ -447,18 +477,26 @@ struct ModSettingsEditor::State {
+             }
+         }
+         if (confirming) {
+-            const std::array<std::string, 2> lines{"Replace all setting values for this mod? Status stays as selected.",
+-                                                   "Nothing is saved until you choose Save changes."};
+-            menu_dialog(ui, "Reset all to defaults?", lines, "Cancel", "Reset all", affirmative, reject, accept);
+-            ui.footer("{Left} {Right} Choose   {Cross} Select   {Triangle} Cancel");
++            const std::array<std::string, 2> lines{
++                ui_tr("Replace all setting values for this mod? Status stays as selected.", "确定将该 Mod 的所有参数重置为默认值？启用状态不会改变。", "確定將該 Mod 的所有參數重設為預設值？啟用狀態不會改變。", "このModの全設定を初期値に戻しますか？（有効状態は維持）"),
++                ui_tr("Nothing is saved until you choose Save changes.", "只有选择「保存修改」后才会写入硬盘。", "只有選擇「儲存修改」後才會寫入磁碟。", "「変更を保存」を選ぶまで保存されません。")};
++            menu_dialog(ui, ui_tr("Reset all to defaults?", "确认全部恢复默认？", "確認全部恢復預設？", "すべて初期化しますか？"),
++                        lines, ui_tr("Cancel", "取消", "取消", "キャンセル"),
++                        ui_tr("Reset all", "全部重置", "全部重設", "すべて初期化"), affirmative, reject, accept);
++            ui.footer(ui_tr("{Left} {Right} Choose   {Cross} Select   {Triangle} Cancel", "{Left} {Right} 切换   {Cross} 确认   {Triangle} 取消", "{Left} {Right} 切換   {Cross} 確認   {Triangle} 取消", "{Left} {Right} 選択   {Cross} 決定   {Triangle} キャンセル"));
+         } else if (choices.active()) {
+             choices.draw(ui);
+-            ui.footer("{Cross} Select   {Triangle} Cancel");
++            ui.footer(ui_tr("{Cross} Select   {Triangle} Cancel", "{Cross} 选择   {Triangle} 取消", "{Cross} 選擇   {Triangle} 取消", "{Cross} 選択   {Triangle} キャンセル"));
+         } else if (chosen >= firstField() && chosen < count())
+-            ui.footer("{Left} {Right} Adjust   {Cross} Edit   {L2} Reset value   {Square} Reset all   {Start} Save   {Triangle} "
+-                      "Cancel");
++            ui.footer(ui_tr("{Left} {Right} Adjust   {Cross} Edit   {L2} Reset value   {Square} Reset all   {Start} Save   {Triangle} Cancel",
++                            "{Left} {Right} 调整   {Cross} 编辑   {L2} 恢复此项   {Square} 全部重置   {Start} 保存   {Triangle} 取消",
++                            "{Left} {Right} 調整   {Cross} 編輯   {L2} 恢復此項   {Square} 全部重設   {Start} 儲存   {Triangle} 取消",
++                            "{Left} {Right} 調整   {Cross} 編集   {L2} 初期化   {Square} 全初期化   {Start} 保存   {Triangle} キャンセル"));
+         else
+-            ui.footer("{Cross} Select   {Square} Reset all   {Start} Save   {Triangle} Cancel");
++            ui.footer(ui_tr("{Cross} Select   {Square} Reset all   {Start} Save   {Triangle} Cancel",
++                            "{Cross} 选择   {Square} 全部重置   {Start} 保存   {Triangle} 取消",
++                            "{Cross} 選擇   {Square} 全部重設   {Start} 儲存   {Triangle} 取消",
++                            "{Cross} 選択   {Square} 全初期化   {Start} 保存   {Triangle} キャンセル"));
+     }
+ };
+ ModSettingsEditor::ModSettingsEditor() = default;
 diff --git a/src/app/online_lobby.cpp b/src/app/online_lobby.cpp
 index 4f5a08d1..3c8a430e 100644
 --- a/src/app/online_lobby.cpp
