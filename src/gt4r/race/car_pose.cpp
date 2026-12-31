@@ -18,13 +18,13 @@ constexpr float kPi = 3.14159265f;
 
 render::Vec3 v3(const course::Vec3& v) { return {v.x, v.y, v.z}; }
 
+} // namespace
+
 Mat4 basis(const render::Vec3& right, const render::Vec3& up, const render::Vec3& back, const render::Vec3& origin) {
     Mat4 m;
     m.m = {right.x, right.y, right.z, 0, up.x, up.y, up.z, 0, back.x, back.y, back.z, 0, origin.x, origin.y, origin.z, 1};
     return m;
 }
-
-} // namespace
 
 Mat4 bike_steer_matrix(const CarSpec::BikeRig& r, float steer) {
     const float clamped = std::clamp(steer, r.steer_min, r.steer_max);
@@ -42,7 +42,6 @@ Mat4 bike_swingarm_matrix(const CarSpec::BikeRig& r, float rear_travel) {
     const float delta = std::clamp(-rear_travel / len, r.swing_min, r.swing_max);
     return render::rotate_x(r.swing_rest_rad + delta);
 }
-
 Mat4 body_matrix(const CarState& s, const CarSpec& spec) {
     const render::Vec3 right = v3(s.right), up = v3(s.up), forward = v3(s.forward), back = forward * -1.0f, pos = v3(s.position);
     if (spec.is_motorcycle && spec.bike.valid) {
@@ -140,8 +139,6 @@ float hub_moved(HubTrack& track, int w, int frame, const Mat4& view_proj, const 
     track.frame[size_t(w)] = frame;
     return seen ? moved : 0.0f;
 }
-
-bool wheel_turning(const WheelState& w, float step) { return std::fabs(w.spin_rate * step) * (180.0f / kPi) > 5.0f; }
 
 namespace {
 Vec3 mix(const Vec3& a, const Vec3& b, float t) { return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t}; }

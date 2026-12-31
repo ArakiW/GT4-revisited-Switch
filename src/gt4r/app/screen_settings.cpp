@@ -5,6 +5,7 @@
 #include "gt4r/app/app.h"
 #include "gt4r/app/ui_lang.h"
 #include "gt4r/app/car_picker.h"
+#include "gt4r/campaign/campaign.h"
 #include "gt4r/formats/db/mod_cars.h"
 #include "gt4r/formats/db/mod_events.h"
 #include "gt4r/formats/db/mod_makers.h"
@@ -14,6 +15,7 @@
 #include "gt4r/app/screen_saves.h"
 #include "gt4r/app/settings_vr.h"
 #include "gt4r/app/page.h"
+#include "gt4r/app/sound_editor.h"
 #include "gt4r/app/presence.h"
 #include "gt4r/app/text_field.h"
 #include "gt4r/app/updates.h"
@@ -25,6 +27,7 @@
 #include "race/custom_cameras.h"
 
 #include "app/frame_rate_choices.h"
+#include "app/overlay_settings.h"
 #include "base/build_info.h"
 #include "base/file.h"
 #include "base/engine_handoff.h"
@@ -38,11 +41,15 @@
 #include "platform/user_files.h"
 #include "render/mod_shaders.h"
 #include "vfs/mod_archive.h"
+#include "app/mod_browser.h"
+#include "app/mod_settings_editor.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <filesystem>
+#include <map>
+#include <set>
 #include <thread>
 
 namespace gt4r {
@@ -113,6 +120,8 @@ public:
     static bool is_zip(const std::string& path) { return path.size() > 4 && gt3r::to_lower(path.substr(path.size() - 4)) == ".zip"; }
 
     void on_event(App& app, const SDL_Event& e) override {
+        if (editor_.active()) return editor_.event(e);
+        if (browser_.active()) return browser_.event(e);
         if (name_field_.active()) return name_field_.event(e);
         if (!sub_page() && !rows_.choosing() && !question_.open() && !job_ && !dump_.running()) {
             const bool was_focused = sections_.focused;
@@ -124,7 +133,24 @@ public:
         if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) look_again_ = true;
     }
 
-    void update(App& app, double) override {
+    void update(App& app, double seconds) override {
+        if (editor_.active()) {
+            const auto result = editor_.update(app.menu(), app.pointer(), app.menu_dt());
+            if (result != gt3r::ModSettingsEditor::Result::Editing) {
+                if (result == gt3r::ModSettingsEditor::Result::Saved && mod_.empty()) focus_mod_ = editor_.folder;
+                if (!editor_.message.empty()) say(editor_.message, result == gt3r::ModSettingsEditor::Result::Failed);
+                build(app);
+            }
+            return;
+        }
+        if (browser_.active()) {
+            if (browser_.update(app.menu(), app.pointer(), app.menu_dt())) {
+                app.rescan_mods(&browser_.scanned);
+                build(app);
+            }
+            return;
+        }
+        if (editing_sound_) sound_editor_->update(seconds);
         if (!install_.empty()) {
             const std::string path = std::move(install_);
             install_.clear();
@@ -179,12 +205,15 @@ public:
             for (const Pointer& a : app.pointer())
                 if (a.kind == Pointer::Kind::Click) sections_.focused = false;
         }
+        if (m.pressed(PadButton::L2) && !selected_mod_.empty()) return configure_mod(app, selected_mod_);
         const PageRows::Done done = rows_.update(app);
         if (done.above && !sub_page()) sections_.focused = true;
         build(app);
     }
 
     void render(App& app, Ui& ui) override {
+        if (editor_.active()) return editor_.draw(ui);
+        if (browser_.active()) return browser_.draw(ui);
         if (name_field_.keyboard_open()) {
             page_header(app, ui, tr("SETTINGS", "系统设置", "系統設定", "設定"), tr("The camera's name", "视角名称", "視角名字", "カメラ名"));
             return name_field_.draw(ui);
@@ -209,13 +238,16 @@ public:
             area = sections_.draw(ui, area, {names, count}, section(app));
         }
         if (name_field_.active()) area = gt3r::menu_message(ui, area, name_field_.text + "_");
+        else if (editing_sound_ && !sound_editor_->message().empty())
+            area = gt3r::menu_message(ui, area, sound_editor_->message(), sound_editor_->error());
         else if (!message_.empty()) area = gt3r::menu_message(ui, area, message_, message_bad_);
-        else if (page_ == kMods && mod_.empty() && app.vfs() && app.vfs()->mods().empty())
+        else if (page_ == kMods && !editing_sound_ && mod_.empty() && app.vfs() && app.vfs()->mods().empty())
             area = gt3r::menu_message(ui, area, tr("No mods installed.", "尚未安装任何 Mod / 画质包。", "尚未安裝任何 Mod / 畫質包。", "Mod はインストールされていません。"));
         rows_.render(ui, area, !sections_.focused);
-        const std::string hint = sections_.focused
+        std::string hint = sections_.focused
             ? std::string(tr("{Up/Down} Section   {Cross} Open", "{Up/Down} 选择分区   {Cross} 打开", "{Up/Down} 選擇分區   {Cross} 開啟", "{Up/Down} セクション   {Cross} 開く"))
             : rows_.hint();
+        if (!sections_.focused && !selected_mod_.empty()) hint += tr("   {L2} Settings", "   {L2} Mod设置", "   {L2} Mod設定", "   {L2} 設定");
         const bool keyboard = Ui::prompts_keyboard() && !sub;
         const auto cycle = sub ? "" : keyboard
             ? tr("   {L1|Tab} Next section", "   {L1|Tab} 下一分区", "   {L1|Tab} 下一分區", "   {L1|Tab} 次のセクション")
@@ -243,7 +275,7 @@ private:
     // A sub-page (a camera's, the song list, the benchmark's results, a mod's): its own page under its tab, back one step to it.
     bool sub_page() const {
         return (page_ == kViews && camera_page_) || (page_ == kAudio && song_list_) || (page_ == kDisplay && bench_results_) ||
-               (page_ == kMods && !mod_.empty());
+               (page_ == kMods && (editing_sound_ || !mod_.empty()));
     }
 
     static int page_at(App& app, int index) { return app.touch_ui() ? int(kTouchOrder[index]) : index; }
@@ -265,6 +297,13 @@ private:
         build(app);
     }
     void back(App& app) {
+        if (editing_sound_) {
+            if (sound_editor_->busy()) return;
+            sound_editor_->stop();
+            editing_sound_ = false;
+            rows_.selected = list_row_, rows_.scroll.first = list_first_;
+            return;
+        }
         if (camera_page_) { // a camera's page: back to the list, at it
             select_camera_ = std::exchange(camera_page_, 0);
             return;
@@ -278,6 +317,7 @@ private:
             return;
         }
         if (!mod_.empty()) {
+            focus_mod_ = mod_;
             mod_.clear(), message_.clear();
             rows_.selected = list_row_, rows_.scroll.first = list_first_;
             return;
@@ -305,7 +345,9 @@ private:
     void build(App& app) {
         rows_.rows.clear();
         page_title_.clear();
+        selected_mod_.clear();
         pages(app);
+        focus_mod_.clear();
         if (select_label_.empty()) return;
         for (size_t i = 0; i < rows_.rows.size(); ++i) // (back from a sub-page: the row that opened it)
             if (rows_.rows[i].label == select_label_) rows_.selected = int(i), rows_.scroll.keep(int(i), int(rows_.rows.size()), 16);
@@ -322,8 +364,19 @@ private:
         case kViews: return views(app);
         case kDisc: return disc(app);
         default:
+            if (editing_sound_) {
+                page_title_ = "Car sound editor";
+                return sound_editor_->build(app, rows_, question_);
+            }
             // Both the list and a mod's details show counts, including for disabled mods after a rescan.
             if (app.vfs()) app.vfs()->list_textures();
+            // Campaigns live outside the shared engine's list of add-ons.
+            // Scan manifests once per change, including disabled packs.
+            if (app.vfs() && app.disc() && mods_seen_ != app.mods_generation()) {
+                campaigns_ = campaign::discover(app.vfs()->mods(), app.disc()->info());
+                check_mod_formats(app);
+                mods_seen_ = app.mods_generation();
+            }
             return mod_.empty() ? mods(app) : mod(app);
         }
     }
@@ -733,7 +786,6 @@ private:
                      {tr("Not shown", "隐藏", "隱藏", "非表示"), tr("Its title, and {L1} {R1} to skip", "显示曲名并允许 {L1} {R1} 切歌", "顯示曲名並允許 {L1} {R1} 切歌", "曲名表示・{L1} {R1}で曲送り")}, app.show_song(), [keep](size_t i) { keep("show_song", i ? "on" : "off"); });
     }
 
-    // The player's songs, each checked (on the list) or not.
     // The performance benchmark's results (app/device_test.cpp): what it measured and what each Automatic setting is now.
     static const char* bench_row_label() { return tr("Performance benchmark", "性能基准测试", "效能基準測試", "パフォーマンス測定"); }
     void open_bench_results() { bench_results_ = true, page_ = kDisplay, sections_.focused = false, rows_.selected = 0, rows_.scroll.first = 0; }
@@ -896,6 +948,8 @@ private:
         rows_.choice(tr("Pedals", "油门/刹车方式", "油門/煞車方式", "ペダル方式"),
                      {tr("Higher on the pedal, harder", "按压高度线性", "按壓高度線性", "タッチ位置で調整"), tr("As hard as the screen is pressed", "按压力度线性", "按壓力度線性", "圧力で調整"), tr("Always all the way", "始终全开", "始終全開", "常にフル")}, size_t(c.pedals),
                      [set](size_t i) { set([&](TC& n) { n.pedals = TC::Pedals(i); }); });
+        rows_.slider(tr("Pedal minimum", "踏板最小输出", "踏板最小輸出", "ペダル最小値"), c.pedal_min, 0.0f, 1.0f, 0.05f, percent,
+                     [set](float v) { set([&](TC& n) { n.pedal_min = v; }); });
         rows_.slider(tr("Steering drag for full lock", "满舵滑动距离", "滿舵滑動距離", "最大操舵ドラッグ幅"), c.steer_range, 0.03f, 0.5f, 0.01f, [percent](float v) { return percent(v) + tr(" of the screen", " 屏宽", " 屏寬", " 画面幅"); },
                      [set](float v) { set([&](TC& n) { n.steer_range = v; }); });
         rows_.slider(tr("Tilt for full lock", "满舵倾斜角度", "滿舵傾斜角度", "最大操舵傾き角"), c.tilt_range, 10, 90, 1, [](float v) { return std::to_string(int(std::lround(v))) + tr(" degrees", " 度", " 度", "度"); },
@@ -1238,10 +1292,14 @@ private:
                 r.other = [this, a, path = k.path] { a->forget_disc(path), discs_known_ = false; }, r.other_hint = tr("Forget disc", "移出列表", "移出列表", "一覧から削除");
         }
         save_rows(app);
-        rows_.action(tr("Saved games", "存档列表", "存檔列表", "セーブ一覧"), "", tr("open the list", "打开列表", "開啟列表", "一覧を開く"), [a] { a->push(make_saves_screen(*a)); });
-        // The server the races over the internet meet through (the offered one until another or none is chosen; the Multi-LAN
-        // Race's page takes a name typed).
-        rows_.heading(tr("Online races", "联机赛事", "連線賽事", "オンラインレース"));
+        rows_.action(tr("Saved games", "存档列表", "存檔列表", "セーブ一覧"), "", tr("manage saves", "管理存档", "管理存檔", "セーブ管理"), [a] { a->push(make_saves_screen(*a)); });
+        updates_rows(app);
+        rows_.heading(tr("RetroAchievements", "复古成就 (RA)", "復古成就 (RA)", "RetroAchievements"));
+        rows_.action(tr("Casual Mode", "休闲模式", "休閒模式", "カジュアルモード"), a->achievements.signed_in() ? a->achievements.account() : std::string(tr("Sign in", "登录账号", "登入帳號", "サインイン")),
+                     tr("view achievements", "查看成就", "檢視成就", "実績を見る"), [a] { a->push(make_achievements_screen()); });
+        // The server online battles meet through (the offered one until another or none is chosen; the lobby's first page takes a
+        // name typed).
+        rows_.heading(tr("Online battle", "联机对战", "連線對戰", "オンライン対戦"));
         {
             const std::string now = online_server(app.config());
             std::vector<std::pair<std::string, std::string>> servers{{"", tr("none", "无", "無", "なし")}, {kOfferedServer, kOfferedServer}};
@@ -1429,25 +1487,98 @@ private:
 
     // --- Mods ---
 
-    static std::string contents(const gt3r::ModInfo& m) {
-        std::string out;
+    size_t campaign_count(const std::string& mod) const {
+        return size_t(std::count_if(campaigns_.begin(), campaigns_.end(), [&](const auto& c) { return c.mod == mod; }));
+    }
+
+    bool standalone_overlay(const gt3r::ModInfo& m) const {
+        // GT Mode discovers campaigns separately from the shared mod catalog.
+        return gt3r::overlay::standalone(m) && campaign_count(m.id) == 0;
+    }
+
+    std::string contents(const gt3r::ModInfo& m) const {
+        std::string out = m.overlay ? gt3r::overlay::menu_labels(*m.overlay).section : "";
         const auto add = [&out](const std::string& s) { out += (out.empty() ? "" : ", ") + s; };
         if (!m.files.empty()) add(tr_count(m.files.size(), "file", "files", "个文件", "個檔案", "ファイル"));
         if (!m.makers.empty()) add(tr_count(m.makers.size(), "manufacturer", "manufacturers", "个厂商", "個廠商", "メーカー"));
         if (!m.cars.empty()) add(tr_count(m.cars.size(), "car", "cars", "辆车", "輛車", "車種"));
         if (!m.courses.empty()) add(tr_count(m.courses.size(), "course", "courses", "条赛道", "條賽道", "コース"));
+        if (const auto n = campaign_count(m.id)) add(tr_count(n, "campaign", "campaigns", "个生涯", "個生涯", "キャンペーン"));
         if (!m.events.empty()) add(tr_count(m.events.size(), "event", "events", "个赛事", "個賽事", "イベント"));
         if (!m.liveries.empty()) add(tr_count(m.liveries.size(), "livery", "liveries", "套涂装", "套塗裝", "リバリー"));
         if (!m.wheels.empty()) add(tr_count(m.wheels.size(), "wheel", "wheels", "款轮毂", "款輪圈", "ホイール"));
         if (m.texture_count() != 0) add(tr_count(m.texture_count(), "texture", "textures", "张贴图", "張貼圖", "テクスチャ"));
         if (!m.shaders.empty()) add(tr_count(m.shaders.size(), "shader pass", "shader passes", "个着色器", "個著色器", "シェーダー"));
-        return out.empty() ? std::string(tr("nothing this game reads", "无可用内容", "無可用內容", "対象データなし")) : out;
+        return out.empty() ? std::string(tr("No supported files found", "无可用内容", "無可用內容", "対象データなし")) : out;
+    }
+
+    void open_mod(const std::string& id) {
+        if (mod_ == id) return;
+        mod_ = id;
+        message_.clear();
+        list_row_ = rows_.selected;
+        list_first_ = rows_.scroll.first;
+        rows_.selected = rows_.scroll.first = 0;
+    }
+
+    void enable_mod(App& app, const std::string& id, bool on) {
+        app.set_mod_enabled(id, on);
+        if (on) check_installed_.insert(id);
+    }
+
+    // Queue the same warnings for changes made in the shared editor or browser.
+    // The next Mods page rebuild shows them after the shared screen closes.
+    gt3r::ModSettingsEditor::Host mod_callbacks(App& app) {
+        auto host = gt3r::ModSettingsEditor::callbacks(app);
+        host.set_enabled = [this, &app](const std::string& id, bool on) { enable_mod(app, id, on); };
+        host.rescan = [this, &app](auto* mods) {
+            for (const auto& m : *mods) {
+                if (!m.active() || m.cars.empty()) continue;
+                const auto* old = find(app, m.id);
+                if (!old || old->version != m.version || old->cars != m.cars) check_installed_.insert(m.id);
+            }
+            app.rescan_mods(mods);
+        };
+        return host;
+    }
+
+    // One dialog for an install or enable, even for a pack of many cars. Mods copied into
+    // the folder get the same warning on the list without interrupting a rescan.
+    void check_mod_formats(App& app) {
+        format_warnings_.clear();
+        const auto& mods = app.vfs()->mods();
+        if (std::any_of(mods.begin(), mods.end(), [](const auto& m) { return m.active() && !m.cars.empty(); })) {
+            if (db::SpecDb* sdb = app.db(); sdb && !sdb->prologue()) {
+                const auto& cars = sdb->mod_cars();
+                for (const auto& status : cars.statuses()) {
+                    if (!status.loaded()) continue;
+                    const auto* car = cars.def(status.label);
+                    if (car && !car->skipped_settings.empty())
+                        format_warnings_[status.mod].insert(car->skipped_settings.begin(), car->skipped_settings.end());
+                }
+            }
+        }
+        std::vector<std::string> lines;
+        std::string first;
+        for (const auto& m : mods) {
+            const auto it = format_warnings_.find(m.id);
+            if (it == format_warnings_.end() || !check_installed_.count(m.id)) continue;
+            if (first.empty()) first = m.id;
+            lines.push_back(m.name);
+            lines.insert(lines.end(), it->second.begin(), it->second.end());
+        }
+        check_installed_.clear();
+        if (!lines.empty())
+            question_.ask("Mod warning", lines, "View details", "OK", [this, first] { open_mod(first); });
     }
 
     void mods(App& app) {
         App* a = &app;
-        rows_.action(tr("Install a mod", "安装 Mod", "安裝 Mod", "Modをインストール"), gt3r::platform::is_mobile() ? ".zip" : tr(".zip, or drop it on the window", ".zip 文件或拖放至此", ".zip 檔案或拖放至此", ".zip またはドロップ"), tr("choose the file", "选择文件", "選擇檔案", "選択"), [this, a] { archive_.open_file(*a, kZipFilters, SDL_arraysize(kZipFilters)); });
-        rows_.action(tr("Mods folder", "Mods 目录", "Mods 目錄", "Modフォルダ"), app.mods_dir(), tr("open it", "打开", "開啟", "開く"), [this, a] { show(*a, a->mods_dir()); });
+        rows_.action(tr("Install mod", "安装 Mod", "安裝 Mod", "Modをインストール"), gt3r::platform::is_mobile() ? ".zip" : tr("Choose or drop a ZIP file", ".zip 文件或拖放至此", ".zip 檔案或拖放至此", ".zip を選択またはドロップ"), tr("choose file", "选择文件", "選擇檔案", "選択"), [this, a] { archive_.open_file(*a, kZipFilters, SDL_arraysize(kZipFilters)); });
+        rows_.action(tr("Browse Mods", "在线浏览 Mod 商店", "線上瀏覽 Mod 商店", "Mod をオンライン検索"), "GameBanana", tr("browse", "浏览", "瀏覽", "閲覧"), [this, a] {
+            browser_.open(kGameBananaGame, a->data_dir(), a->window(), a->vfs(), a->config(), mod_callbacks(*a));
+        });
+        rows_.action(tr("Mods folder", "Mods 目录", "Mods 目錄", "Modフォルダ"), app.mods_dir(), tr("open", "打开", "開啟", "開く"), [this, a] { show(*a, a->mods_dir()); });
         {
             const settings::Video v = app.video();
             rows_.choice(tr("Texture packs", "高清贴图包", "高畫質貼圖包", "テクスチャパック"),
@@ -1484,6 +1615,16 @@ private:
                               if (!pack_picking_) say(tr("A folder picker could not be shown.", "无法打开文件夹选择器。", "無法開啟資料夾選擇器。", "フォルダ選択を開けませんでした。"), true);
                           });
         });
+        rows_.action(tr("Car sound editor", "车辆声浪编辑器", "車輛聲浪編輯器", "エンジン音エディター"),
+                     tr("Build engine and exhaust banks", "自制引擎与排气声浪音色库", "自製引擎與排氣聲浪音色庫", "エンジン・排気サウンド作成"),
+                     tr("open", "打开", "開啟", "開く"), [this, a] {
+            if (!sound_editor_) sound_editor_ = std::make_unique<SoundEditor>(a->audio().voices());
+            list_row_ = rows_.selected;
+            list_first_ = rows_.scroll.first;
+            rows_.selected = rows_.scroll.first = 0;
+            editing_sound_ = true;
+            message_.clear();
+        });
         if (!app.vfs() || app.vfs()->mods().empty()) {
 #if defined(SDL_PLATFORM_SWITCH)
             if (!app.switch_dlc2_mounted()) {
@@ -1496,17 +1637,29 @@ private:
 #endif
             return;
         }
-        rows_.heading(tr("The upper one wins where two change the same file", "已安装列表（靠前的 Mod 优先级更高）", "已安裝列表（靠前的 Mod 優先級更高）", "インストール済み（上が優先されます）"));
+        rows_.heading(tr("Mods higher in the list take priority", "已安装列表（靠前的 Mod 优先级更高）", "已安裝列表（靠前的 Mod 優先級更高）", "インストール済み（上が優先されます）"));
         for (const settings::ModPlace& place : places(app))
             for (const gt3r::ModInfo& m : app.vfs()->mods())
                 if (m.id == place.id) {
-                    PageRow& r = rows_.choice(m.version.empty() ? m.name : m.name + "  " + m.version,
-                                              {tr("Not used", "已禁用", "已停用", "無効"), tr("Used", "已启用", "已啟用", "有効")}, m.enabled, [a, id = m.id](size_t i) { a->set_mod_enabled(id, i == 1); });
-                    r.value = (m.for_disc ? r.value : std::string(tr("For another disc", "适用于其他光盘", "適用於其他光碟", "別ディスク用"))) + "   " + contents(m);
-                    r.enabled = true;
-                    if (!m.for_disc) r.change = nullptr;
-                    r.press = [this, id = m.id] { mod_ = id, message_.clear(), list_row_ = rows_.selected, list_first_ = rows_.scroll.first, rows_.selected = 0, rows_.scroll.first = 0; }, r.press_hint = tr("open", "详情", "詳情", "詳細");
-                    const bool readonly_mod = m.root.rfind("romfs:/", 0) == 0 || m.root.rfind("dlc2:/", 0) == 0;
+                    const std::string name = m.version.empty() ? m.name : m.name + "  " + m.version;
+                    auto open = [this, id = m.id] { open_mod(id); };
+                    const auto* ext = app.overlays.find(m.id);
+                    const bool single = ext && standalone_overlay(m);
+                    PageRow& r = single
+                        ? rows_.action(name, !ext->error.empty() ? tr("Error", "错误", "錯誤", "エラー") : ext->active ? tr("On", "开", "開", "オン") : tr("Off", "关", "關", "オフ"), tr("settings", "设置", "設定", "設定"), open)
+                        : rows_.choice(name, {tr("Disabled", "已禁用", "已停用", "無効"), tr("Enabled", "已启用", "已啟用", "有効")}, m.enabled, [this, a, id = m.id](size_t i) { enable_mod(*a, id, i == 1); });
+                    if (!single) {
+                        r.value = (m.for_disc ? r.value : std::string(tr("Incompatible disc", "适用于其他光盘", "適用於其他光碟", "別ディスク用"))) + "   " + contents(m);
+                        if (format_warnings_.count(m.id)) r.value += tr("   Warning", "   警告", "   警告", "   警告"), r.bad = true;
+                        r.enabled = true;
+                        if (!m.for_disc) r.change = nullptr;
+                        r.press = open;
+                        r.press_hint = tr("open", "详情", "詳情", "詳細");
+                    }
+                    const int index = int(rows_.rows.size()) - 1;
+                    if (m.id == focus_mod_) rows_.selected = index, rows_.reveal();
+                    const bool readonly_mod = m.root.rfind("romfs:/", 0) == 0 || m.root.rfind("dlc2:/", 0) == 0 || m.root.rfind("dlc3:/", 0) == 0;
+                    if (m.for_disc && !readonly_mod && rows_.selected == index) selected_mod_ = m.id;
                     if (!readonly_mod)
                         r.other = [this, a, id = m.id] { ask_remove(*a, id); }, r.other_hint = tr("Remove mod", "卸载 Mod", "移除 Mod", "Modを削除");
                 }
@@ -1526,6 +1679,11 @@ private:
         return nullptr;
     }
 
+    void configure_mod(App& app, const std::string& id) {
+        if (const auto* m = find(app, id); m && m->for_disc)
+            editor_.open(app.window(), app.mods_dir(), *app.vfs(), app.config(), *m, mod_callbacks(app));
+    }
+
     // One mod's page.
     void mod(App& app) {
         App* a = &app;
@@ -1537,14 +1695,27 @@ private:
         page_title_ = m->name;
         rows_.heading(m->version.empty() ? m->name : m->name + "  " + m->version);
         const std::string id = m->id;
-        if (m->for_disc) rows_.choice(tr("In the game", "启用状态", "啟用狀態", "有効化"), {tr("Not used", "已禁用", "已停用", "無効"), tr("Used", "已启用", "已啟用", "有効")}, m->enabled, [a, id](size_t i) { a->set_mod_enabled(id, i == 1); });
-        else {
+        const bool from_dlc2 = m->root.rfind("dlc2:/", 0) == 0;
+        const bool builtin = from_dlc2 || m->root.rfind("romfs:/", 0) == 0 || m->root.rfind("dlc3:/", 0) == 0;
+        const bool single = standalone_overlay(*m);
+        if (m->for_disc) {
+            if (!builtin) {
+                selected_mod_ = id;
+                std::string summary = std::string(tr("Priority ", "优先级 ", "優先級 ", "優先度 ")) + std::to_string(m->priority);
+                if (!m->settings.empty()) summary += "   " + tr_count(m->settings.size(), "custom setting", "custom settings", "项自定义设置", "項自訂設定", "件のカスタム設定");
+                else if (!m->shader_params.empty()) summary += "   " + tr_count(m->shader_params.size(), "shader parameter", "shader parameters", "项着色器参数", "項著色器參數", "件のシェーダー設定");
+                rows_.action(tr("Mod settings", "Mod 参数设置", "Mod 參數設定", "Mod 設定"), summary, tr("open", "打开", "開啟", "開く"), [this, a, id] { configure_mod(*a, id); });
+            }
+            if (!single) rows_.choice(tr("Status", "启用状态", "啟用狀態", "有効化"), {tr("Disabled", "已禁用", "已停用", "無効"), tr("Enabled", "已启用", "已啟用", "有効")}, m->enabled, [this, a, id](size_t i) { enable_mod(*a, id, i == 1); });
+        } else {
             std::string discs;
             for (const std::string& d : m->discs) discs += (discs.empty() ? "" : ", ") + d;
             rows_.info(tr("For the discs", "适用光盘", "適用光碟", "対象ディスク"), discs);
         }
-        const bool from_dlc2 = m->root.rfind("dlc2:/", 0) == 0;
-        const bool builtin = from_dlc2 || m->root.rfind("romfs:/", 0) == 0;
+        if (const auto it = format_warnings_.find(id); it != format_warnings_.end())
+            for (const auto& warning : it->second) rows_.info(tr("Warning", "警告", "警告", "警告"), warning).bad = true;
+        if (const auto* ext = app.overlays.find(id); ext && !ext->error.empty())
+            for (const auto& line : Ui::wrap(ext->error, 500)) rows_.info(line, "").bad = true;
         const std::vector<settings::ModPlace> all = places(app);
         size_t at = 0;
         for (size_t i = 0; i < all.size(); ++i)
@@ -1560,6 +1731,18 @@ private:
         rows_.info(tr("Holds", "包含内容", "包含內容", "内容"), contents(*m));
         if (!m->author.empty()) rows_.info(tr("By", "作者", "作者", "作者"), m->author);
         for (const std::string& line : Ui::wrap(m->description, 560)) rows_.info(line, "");
+        if (campaign_count(id)) {
+            rows_.heading("GT Mode campaigns");
+            for (const auto& c : campaigns_) {
+                if (c.mod != id) continue;
+                rows_.info(c.name, c.problem.empty() ? c.id : c.problem).bad = !c.problem.empty();
+                if (!c.discs.empty()) rows_.info("Disc", campaign::join(c.discs, " or "));
+                if (!c.parents.empty()) rows_.info("Parent campaigns", campaign::join(c.parents));
+                if (!c.mods.empty()) rows_.info("Required mods", campaign::join(c.mods));
+                if (!c.liveries.empty()) rows_.info("Required liveries", campaign::join(c.liveries));
+            }
+            rows_.info("Start a campaign", "Saved games > New game");
+        }
         mod_shader_errors(app, *m);
         mod_makers(app, *m);
         mod_cars(app, *m);
@@ -1662,12 +1845,15 @@ private:
     }
 
     void reorder(App& app, const std::vector<settings::ModPlace>& all, size_t at, int direction) {
-        for (const settings::ModPlace& p : settings::move_mod(all, at, direction)) {
-            const std::string path = app.mods_dir() + "/" + p.id + "/mod.ini";
-            const std::optional<Bytes> was = gt3r::read_host_file(path);
-            const std::string text = settings::with_priority(was ? std::string_view(reinterpret_cast<const char*>(was->data()), was->size()) : std::string_view(), p.priority);
-            if (!gt3r::write_host_file(path, gt3r::ByteSpan(reinterpret_cast<const u8*>(text.data()), text.size())))
-                return say(std::string(tr("It could not be written: ", "无法写入：", "無法寫入：", "書き込み失敗：")) + path, true);
+        try {
+            // Keep the same reset baseline as edits made in Mod settings.
+            for (const settings::ModPlace& p : settings::move_mod(all, at, direction)) {
+                auto edit = gt3r::read_mod_settings(app.mods_dir(), p.id);
+                edit.fields.front().value = std::to_string(p.priority);
+                gt3r::save_mod_settings(app.mods_dir(), p.id, edit, std::atomic<bool>{false});
+            }
+        } catch (const std::exception& e) {
+            say(e.what(), true);
         }
         app.rescan_mods();
     }
@@ -1676,8 +1862,11 @@ private:
         App* a = &app;
         const gt3r::ModInfo* m = find(app, id);
         if (!m) return;
+        const char* message = campaign_count(id)
+            ? tr("All mod files and drafts will be deleted. Saves stay.", "该 Mod 的所有文件和草稿都将被删除（存档保留）。", "該 Mod 的所有檔案和草稿都將被刪除（存檔保留）。", "Modファイルと下書きを削除します（セーブは残ります）。")
+            : tr("This will delete the mod folder and all its contents.", "该 Mod 目录及其所有文件将被删除：", "該 Mod 目錄及其所有檔案將被刪除：", "このフォルダと中身をすべて削除します：");
         question_.ask(std::string(tr("Remove ", "确认移除 ", "確認移除 ", "削除しますか：")) + m->name + "?",
-                      {tr("Its folder and everything in it is deleted:", "该 Mod 目录及其所有文件将被删除：", "該 Mod 目錄及其所有檔案將被刪除：", "このフォルダと中身をすべて削除します："), Ui::elide(m->root, 340)},
+                      {message, Ui::elide(m->root, 340)},
                       tr("Remove", "删除", "刪除", "削除"), tr("Keep", "保留", "保留", "キャンセル"), [this, a, id] {
             std::string error;
             a->course_ahead().forget(); // (it may be reading the mod's files)
@@ -1758,7 +1947,10 @@ private:
         }
         case InstallJob::Stage::Done: {
             std::string names;
-            for (const gt3r::ArchiveMod& m : job_->plan().mods) names += (names.empty() ? "" : ", ") + m.name;
+            for (const gt3r::ArchiveMod& m : job_->plan().mods) {
+                names += (names.empty() ? "" : ", ") + m.name;
+                check_installed_.insert(m.id);
+            }
             job_.reset();
             app.rescan_mods();
             say(std::string(tr("Installed: ", "已安装：", "已安裝：", "インストール完了：")) + names);
@@ -1791,6 +1983,11 @@ private:
     UiRect stop_{};
     PageQuestion question_;
     std::vector<Known> discs_;
+    gt3r::ModBrowser browser_;
+    gt3r::ModSettingsEditor editor_;
+    std::string selected_mod_, focus_mod_;
+    std::unique_ptr<SoundEditor> sound_editor_;
+    bool editing_sound_ = false;
     FileWindow archive_;
     // The save folder as the page shows it (looked at again when it changes).
     struct SavesView {
@@ -1802,6 +1999,10 @@ private:
     std::unique_ptr<InstallJob> job_;
     TextureDump dump_;
     std::string install_, message_, mod_;
+    std::optional<u32> mods_seen_;
+    std::set<std::string> check_installed_;
+    std::map<std::string, std::set<std::string>> format_warnings_;
+    std::vector<campaign::Manifest> campaigns_;
     // Your cameras: the camera whose page is open (0: the list), one to select in the list, a new one the editor may save.
     int camera_page_ = 0, select_camera_ = 0, new_camera_ = 0;
     FileWindow camera_file_;

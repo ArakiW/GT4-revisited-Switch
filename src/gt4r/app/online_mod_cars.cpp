@@ -98,20 +98,12 @@ void online_mod_cars(App& app, net::Lobby& l) {
         l.on_package = [a](const std::string& hash, const Bytes& blob, const net::CarChoice& c, const std::string& from) -> std::string {
             db::SpecDb* sdb = a->db();
             if (!sdb) return tr("no car database", "无车辆数据库", "無車輛資料庫", "車両DBがありません");
-            std::string why;
+            std::string why, name;
             const std::optional<gt3r::game::ModPackage> p = net::parse_package(blob, &why);
-            if (!p || !net::validate_package(*p, *sdb, c.label, &why)) {
+            if (!p || !net::validate_package(*p, *sdb, c.label, &why, &name)) {
                 LOG_WARN("Online: %s's package for %s refused: %s", from.c_str(), c.label.c_str(), why.c_str());
                 return std::string(tr("car mod rejected (", "车辆 Mod 被拒绝（", "車輛 Mod 被拒絕（", "車両Modが拒否されました（")) + why + tr(")", "）", "）", "）");
             }
-            std::string name = c.label;
-            if (const std::optional<db::ModCarDef> d = [&]() -> std::optional<db::ModCarDef> {
-                    for (const auto& f : p->files)
-                        if (f.path.size() > 4 && f.path.compare(f.path.size() - 4, 4, ".ini") == 0)
-                            return db::parse_mod_car(std::string_view(reinterpret_cast<const char*>(f.data.data()), f.data.size()), nullptr);
-                    return std::nullopt;
-                }())
-                name = d->name;
             const std::optional<std::string> dir = gt3r::game::install_mod_package(*p, hash, a->mods_dir(), name, from, &why);
             if (!dir) return std::string(tr("could not save the car mod (", "无法保存车辆 Mod（", "無法儲存車輛 Mod（", "車両Modを保存できません（")) + why + tr(")", "）", "）", "）");
             LOG_INFO("Online: %s's car %s installed in %s", from.c_str(), c.label.c_str(), dir->c_str());

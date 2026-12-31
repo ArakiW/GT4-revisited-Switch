@@ -28,6 +28,10 @@ gt3r::render::Mat4 bike_steer_matrix(const CarSpec::BikeRig& r, float steer);
 gt3r::render::Mat4 bike_fork_lower_matrix(const CarSpec::BikeRig& r, float steer, float front_travel);
 gt3r::render::Mat4 bike_swingarm_matrix(const CarSpec::BikeRig& r, float rear_travel);
 
+// The frame whose x, y and z axes are `right`, `up` and `back`, at `origin`.
+gt3r::render::Mat4 basis(const gt3r::render::Vec3& right, const gt3r::render::Vec3& up, const gt3r::render::Vec3& back,
+                         const gt3r::render::Vec3& origin);
+
 // Where wheel `w`'s hub is drawn: its center, lowered along the body's up axis where it would put
 // the top of its tire above the axle's tire top (CarSpec::tire_top, in that frame); the game's
 // model caps each hub it is given so (docs/formats/model.md "Wheels as the game places them").
@@ -55,11 +59,9 @@ std::vector<gt3r::render::Mat4> link_frames(const CarState& s, const CarSpec& sp
 
 // A state between two steps' for a frame shown between them (`t` 0 at `a`, 1 at `b`): the body's
 // place and axes, the wheels' places, steering, roll and travel blended (the spin through the turn its rate makes over a
-// step, not back across a whole turn where the angle was taken back within one); the rest is `b`'s.
+// step, not back across a whole turn where the angle was taken back within one), the wheels' ground heights where both give
+// them and the course distance on the same lap too; the rest is `b`'s.
 CarState blend_states(const CarState& a, const CarState& b, float t, float step = 1.0f / 60);
-
-// Whether a wheel shows its turning pictures: it turns more than 5 degrees in a simulation step.
-bool wheel_turning(const WheelState& w, float step);
 
 // Where one car's wheel centres were on the race's main view's screen (normalised device coordinates), and the frame
 // of that view each was taken in, for the wheel blur's camera term. One per car: cars of one model, paint and wheels

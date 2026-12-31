@@ -87,10 +87,7 @@ std::vector<DriverPart> driver_parts(ByteSpan set) {
 
 DriverModels::DriverModels(render::GpuContext& ctx, ByteSpan set, const std::string& name, bool frame_alpha, Keep* keep)
     : ctx_(ctx), parts_(driver_parts(set)), skeleton_(driver_skeleton(set)), bones_(mdls::read_bones(set)) {
-    if (const ByteSpan d = extension(set, 0x800001); d.size() >= 8)
-        for (size_t k = 0; k < 2; ++k) std::memcpy(&level_size_[k], d.data() + 4 * k, 4);
     models_.resize(parts_.size());
-    stored_.resize(parts_.size());
     bound_.resize(parts_.size());
     if (!bones_.empty()) skin_ = mdls::SkinTable::of(set);
     if (parts_.empty()) return;
@@ -118,15 +115,12 @@ DriverModels::DriverModels(render::GpuContext& ctx, ByteSpan set, const std::str
         bool any = false;
         for (const gt3r::scene::Mesh& mesh : m.meshes) any |= !mesh.indices.empty();
         if (!any) continue;
-        if (parts_[i].skinned) {
-            stored_[i] = m;
-            if (parts_[i].node < 0 && !skin_.empty()) {
-                bound_[i] = mdls::BoundSkin(m.meshes, skin_);
-                // The SKINNING part is never drawn directly from models_[i] (DriverFigure draws posed_[i]
-                // instead). Clearing m.meshes makes models_[i] a plain non-tex-array texture holder so
-                // posed_[i] uses scene::Vertex layout and fast update_vertices() without per-frame re-assembly.
-                m.meshes.clear();
-            }
+        if (parts_[i].skinned && parts_[i].node < 0 && !skin_.empty()) {
+            bound_[i] = mdls::BoundSkin(m.meshes, skin_);
+            // The SKINNING part is never drawn directly from models_[i] (DriverFigure draws posed_[i]
+            // instead). Clearing m.meshes makes models_[i] a plain non-tex-array texture holder so
+            // posed_[i] uses scene::Vertex layout and fast update_vertices() without per-frame re-assembly.
+            m.meshes.clear();
         }
         if (keep) keep->emplace_back(&models_[i], render::GpuModel::prepare(ctx, m));
         else models_[i] = std::make_unique<render::GpuModel>(ctx, m);

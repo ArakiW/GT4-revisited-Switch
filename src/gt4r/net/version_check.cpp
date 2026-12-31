@@ -46,28 +46,20 @@ std::string this_release_asset() {
 #else
     constexpr bool vr = false;
 #endif
-#if defined(__aarch64__) || defined(_M_ARM64)
-    constexpr bool arm64 = true;
-#elif defined(__x86_64__) || defined(_M_X64)
-    constexpr bool arm64 = false;
-#else
-    return "";
-#endif
-    return release_asset(rv::this_platform(), arm64, vr);
+    const rv::CpuArch arch = rv::this_arch();
+    if (arch == rv::CpuArch::Other) return ""; // no release package for other architectures (32-bit ARM, for example)
+    return release_asset(rv::this_platform(), arch == rv::CpuArch::Arm64, vr);
 }
 
 void VersionCheck::start(const std::string& server, const GameVersion& ours, RvPlatform platform, int timeout_ms) {
 #if defined(__SWITCH__)
-    // The console has no network to ask, and the engine's check runs in a detached thread:
-    // newlib's pthread_detach is not implemented there, so the thread would fail to start.
+    // The engine's check runs in a detached thread: newlib's pthread_detach is not implemented on Switch.
     (void)server;
     (void)ours;
     (void)platform;
     (void)timeout_ms;
 #else
-    rv::GameTag tag = game_tag();
-    tag.version = ours;
-    check_.start(server, ours, platform, timeout_ms, std::move(tag));
+    check_.start(server, ours, platform, timeout_ms, rv::GameTag{kGameId, ours});
 #endif
 }
 

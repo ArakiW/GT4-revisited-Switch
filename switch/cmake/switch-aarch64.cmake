@@ -71,6 +71,12 @@ find_program(NX_NPDMTOOL_EXE NAMES npdmtool HINTS "${DEVKITPRO}/tools/bin")
 find_program(NX_UAM_EXE NAMES uam HINTS "${DEVKITPRO}/tools/bin")
 find_file(NX_DEFAULT_ICON NAMES default_icon.jpg HINTS "${NX_ROOT}" NO_CMAKE_FIND_ROOT_PATH)
 
-# pkg-config for the portlibs (EGL, GLESv2, zlib) has to look in the portlibs tree.
+# pkg-config for the portlibs (EGL, GLESv2, zlib, libcurl) has to look in the portlibs tree.
 set(ENV{PKG_CONFIG_PATH} "${DEVKITPRO}/portlibs/switch/lib/pkgconfig")
 set(ENV{PKG_CONFIG_LIBDIR} "${DEVKITPRO}/portlibs/switch/lib/pkgconfig")
+
+# Switch libcurl (devkitPro switch-curl, backed by Horizon OS native ssl service + zlib).
+if(EXISTS "${DEVKITPRO}/portlibs/switch/lib/libcurl.a")
+  set(CURL_INCLUDE_DIR "${DEVKITPRO}/portlibs/switch/include" CACHE PATH "Switch libcurl include dir" FORCE)
+  set(CURL_LIBRARY "${DEVKITPRO}/portlibs/switch/lib/libcurl.a" CACHE FILEPATH "Switch libcurl static library" FORCE)
+endif()

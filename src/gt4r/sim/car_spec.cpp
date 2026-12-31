@@ -28,14 +28,14 @@ struct Row {
     }
     u8 b(u32 o) const { return d[o]; }
     u16 h(u32 o) const { return u16(d[o] | (d[o + 1] << 8)); }
+    float f(u32 o) const {
+        float v = 0.0f;
+        if (o + 4 <= d.size()) std::memcpy(&v, d.data() + o, 4);
+        return v;
+    }
     db::PartId id(u32 o) const {
         db::PartId v;
         std::memcpy(&v, d.data() + o, 8);
-        return v;
-    }
-    float f(u32 o) const {
-        float v;
-        std::memcpy(&v, d.data() + o, 4);
         return v;
     }
 };
@@ -224,14 +224,11 @@ void builder(db::SpecDb& db, const Program& program, const Equipment& eq, Spec& 
         power_factors(s, r.h(factors), r.h(factors + 2));
     };
     if (has(E::EngineBalance)) rpm_tune(row(E::EngineBalance), 0, 7);
-    if (has(E::Displacement)) { // 0x442A58
-        const Row r = row(E::Displacement);
-        power_factors(s, r.h(0), r.h(2));
-    }
-    if (has(E::Computer)) { // 0x442AA0
-        const Row r = row(E::Computer);
-        power_factors(s, r.h(0), r.h(2));
-    }
+    for (u32 slot : {u32(E::Displacement), u32(E::Computer)}) // 0x442A58, 0x442AA0
+        if (has(slot)) {
+            const Row r = row(slot);
+            power_factors(s, r.h(0), r.h(2));
+        }
     if (has(E::NaTune)) rpm_tune(row(E::NaTune), 4, 9);
     { // 0x442C40 TURBINEKIT
         const Row r = row(E::TurbineKit);
@@ -386,7 +383,6 @@ void build_spec(db::SpecDb& db, const Program& program, const Equipment& eq, int
     auto default_curve = [&](u32 x, u32 y, u32 from) {
         for (u32 i = 0; i < 6; ++i) s.set_b(x + i, program.b(from + i)), s.set_b(y + i, program.b(from + 8 + i));
     };
-    if (s.b(0x182) == 0) s.set_b(0x182, 6), default_curve(0x19C, 0x1A2, Program::kSteerCurve);
     if (s.b(0x195) == 0) s.set_b(0x181, 6), default_curve(0x190, 0x196, Program::kSteerCurve);
     if (s.b(0x1AA) == 0) s.set_b(0x1AA, 0x8C);
     if (s.b(0x1AB) == 0) s.set_b(0x1AB, 100);
@@ -409,7 +405,6 @@ void build_spec(db::SpecDb& db, const Program& program, const Equipment& eq, int
     for (int k = 0; k < 6; ++k) {
         const u32 t = Spec::tire_block(k);
         if (s.b(t + 0x02) == 0) s.set_b(t + 0x02, 0x2D);
-        if (s.b(t + 0x0C) == 0) s.set_b(t + 0x0C, 6), default_curve(t + 0x50, t + 0x56, Program::kTireCurveB);
         for (u32 i = 0; i < 0x20; ++i)
             if (s.b(t + 0x64 + i) == 0) s.set_b(t + 0x64 + i, s.b(first + 0x64 + i));
     }
@@ -467,6 +462,17 @@ bool computed_gears(db::SpecDb& db, const Program& program, Equipment& eq) {
         core[0xC8] = u8(n); // (the row's gear count: the core's counts only the ratios the equipment holds)
         prologue::gear_ratios(core, prologue::convert_data(program), 10 * int(eq.b(E::GearSlider)), out);
     } else return false;
+    // A made gearbox with ratios written too (a mod car's [drivetrain] gears; the disc's rows have none): those at the slider's
+    // and the final drive's defaults, and elsewhere moved as the program moves the ones it makes.
+    if (program.known() && rd16(gear, 0) != 0 && gear[0x28] != 0) {
+        gt3r::s16 as_sold[12] = {};
+        s.set_h(0x150, rd16(gear, 0x1C));
+        gear_ratios(s, program, 10 * int(gear[0x28]), as_sold);
+        for (int i = 0; i <= n; ++i) {
+            const int written = rd16(gear, i == 0 ? 0x16 : 2 * u32(i - 1));
+            if (as_sold[i] > 0) out[i] = gt3r::s16(std::clamp((written * int(out[i]) + as_sold[i] / 2) / as_sold[i], 1, 32767));
+        }
+    }
     for (int i = 0; i <= n; ++i) eq.set_h(E::GearRatios + 2 * u32(i), u16(out[i]));
     return true;
 }

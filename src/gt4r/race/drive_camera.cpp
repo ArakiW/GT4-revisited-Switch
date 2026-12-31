@@ -254,7 +254,6 @@ ViewPose DriveCamera::pose(const CarState& car, const Mat4& body, std::span<cons
         }
         p.view = view_of(p.eye, right, up, ahead);
         p.fov = kOnBoardAngle;
-        p.body_hidden = false;
         return p;
     }
     // The other views ride the body: its heading, pitch and roll.

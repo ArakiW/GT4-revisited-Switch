@@ -22,10 +22,23 @@
 
 #pragma once
 
+#include <limits.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+// Strict ISO C++20 (-std=c++20 sets __STRICT_ANSI__) can hide C99 LLONG_* macros in
+// newlib's <limits.h>, which Lua 5.5.1's luaconf.h checks as a proxy for `long long`.
+#ifndef LLONG_MAX
+#define LLONG_MAX __LONG_LONG_MAX__
+#endif
+#ifndef LLONG_MIN
+#define LLONG_MIN (-LLONG_MAX - 1LL)
+#endif
+#ifndef ULLONG_MAX
+#define ULLONG_MAX (LLONG_MAX * 2ULL + 1ULL)
+#endif
 
 // libnx's <netinet/in.h> is FreeBSD's: the address families (AF_INET and AF_INET6) live
 // in <sys/socket.h>, which newlib does not have. The engine's net code includes

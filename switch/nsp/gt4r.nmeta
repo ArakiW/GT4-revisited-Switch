@@ -23,7 +23,7 @@
             <Language>AmericanEnglish</Language>
             <IconPath>@GT4_ICON_PATH@</IconPath>
         </Icon>
-        <DisplayVersion>0.4.1</DisplayVersion>
+        <DisplayVersion>0.5.0</DisplayVersion>
         <StartupUserAccount>None</StartupUserAccount>
         <UserAccountSwitchLock>Disable</UserAccountSwitchLock>
         <AddOnContentRegistrationType>AllOnLaunch</AddOnContentRegistrationType>

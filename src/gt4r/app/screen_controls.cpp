@@ -91,7 +91,7 @@ public:
             app.pop();
             return;
         }
-        if (m.pressed(PadButton::Select) && selected_binding()) clear_selected(in);
+        if (m.pressed(PadButton::Select) && selected_binding()) clear_selected();
         else if (rows_.update(app).changed) changed_ = true;
         build(app);
     }
@@ -102,7 +102,7 @@ public:
     void on_event(App& app, const SDL_Event& e) override {
         if (releasing_ && e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE) return end_capture(app);
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_DELETE && !e.key.repeat && !capturing_ && !confirm_.open() && !rows_.choosing() && selected_binding())
-            clear_selected(app.input());
+            clear_selected();
     }
 
     void render(App& app, Ui& ui) override {
@@ -251,22 +251,18 @@ private:
             if (bound) changed_ = true;
             else { // a button or key on a whole axis
                 const gt3r::PadAxis axis = target_.target.axis;
-                note_ = target_.menu                ? tr("A button or key can't move a stick both ways: use the direction buttons' rows.",
-                                                         "单个按键无法绑定整条摇杆轴，请绑定到对应的方向键行。",
-                                                         "單個按鍵無法綁定整條搖桿軸，請綁定到對應的方向鍵行。",
-                                                         "単一ボタンは軸全体に割り当てできません。方向キー行を使用してください。")
-                        : axis == gt3r::PadAxis::RX ? tr("A button or key can't look both ways: bind it to Look left or Look right.",
-                                                         "单个按键无法同时绑定左右环视，请分别绑定到「向左看」或「向右看」。",
-                                                         "單個按鍵無法同時綁定左右環視，請分別綁定到「向左看」或「向右看」。",
-                                                         "単一ボタンは左右両方に割り当てできません。「左を見る」「右を見る」を使ってください。")
-                        : axis == gt3r::PadAxis::RY ? tr("A button or key can't look both ways: bind it to Look back.",
-                                                         "单个按键无法绑定前后环视，请绑定到「向后看」。",
-                                                         "單個按鍵無法綁定前後環視，請綁定到「向後看」。",
-                                                         "単一ボタンは前後両方に割り当てできません。「後方確認」を使ってください。")
-                                                    : tr("A button or key can't steer both ways: bind it to Steer left or Steer right.",
-                                                         "单个按键无法同时左右转向，请分别绑定到「向左转」或「向右转」。",
-                                                         "單個按鍵無法同時左右轉向，請分別綁定到「向左轉」或「向右轉」。",
-                                                         "単一ボタンは左右操舵に割り当てできません。「左へ曲がる」「右へ曲がる」を使ってください。");
+                note_ = axis == gt3r::PadAxis::RX ? tr("A button or key can't look both ways: bind it to Look left or Look right.",
+                                                       "单个按键无法同时绑定左右环视，请分别绑定到「向左看」或「向右看」。",
+                                                       "單個按鍵無法同時綁定左右環視，請分別綁定到「向左看」或「向右看」。",
+                                                       "単一ボタンは左右両方に割り当てできません。「左を見る」「右を見る」を使ってください。")
+                      : axis == gt3r::PadAxis::RY ? tr("A button or key can't look both ways: bind it to Look back.",
+                                                       "单个按键无法绑定前后环视，请绑定到「向后看」。",
+                                                       "單個按鍵無法綁定前後環視，請綁定到「向後看」。",
+                                                       "単一ボタンは前後両方に割り当てできません。「後方確認」を使ってください。")
+                                                  : tr("A button or key can't steer both ways: bind it to Steer left or Steer right.",
+                                                       "单个按键无法同时左右转向，请分别绑定到「向左转」或「向右转」。",
+                                                       "單個按鍵無法同時左右轉向，請分別綁定到「向左轉」或「向右轉」。",
+                                                       "単一ボタンは左右操舵に割り当てできません。「左へ曲がる」「右へ曲がる」を使ってください。");
                 note_left_ = 4;
             }
         } else if (in.capturing()) return;
@@ -287,10 +283,8 @@ private:
     const Binding* selected_binding() const {
         return rows_.selected >= 0 && rows_.selected < int(bound_.size()) && bound_[size_t(rows_.selected)] ? &*bound_[size_t(rows_.selected)] : nullptr;
     }
-    void clear_selected(gt3r::InputManager& in) {
-        const Binding b = *selected_binding();
-        guard_edit(in, b, [this, &in, b] { clear(in, b), changed_ = true; });
-    }
+    // (Each row with a binding has its own clear.)
+    void clear_selected() { rows_.rows[size_t(rows_.selected)].clear(); }
 
     // An edit while a layout is chosen makes new custom bindings from it plus the edit. When custom ones are kept, that
     // replaces them: asked first, Cancel selected.

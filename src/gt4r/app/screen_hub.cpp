@@ -2,6 +2,8 @@
 // pages, the asset browser.
 
 #include "gt4r/app/app.h"
+#include "gt4r/app/campaign_session.h"
+#include "gt4r/app/screen_campaign_creator.h"
 #include "gt4r/app/suspend_resume.h"
 #include "gt4r/app/ui_lang.h"
 #include "gt4r/settings/wheel_choice.h"
@@ -104,7 +106,7 @@ public:
                 app.set_video(v);
                 break;
             }
-            case 33: {
+            case 36: {
                 const int n = int(UiLang::Count);
                 app.set_language(static_cast<UiLang>((int(app.language()) + 1) % n));
                 break;
@@ -115,13 +117,15 @@ public:
             case 7: app.push(make_game_screen(app)); break;
             case 32: app.push(make_suspended_screen(app)); break;
             case 26: app.push(make_quick_race_screen(app)); break;
-            case 34: app.push(make_split_setup_screen(app)); break;
+            case 35: app.push(make_split_setup_screen(app)); break;
             case 30: app.push(make_event_creator_screen(app)); break;
+            case 33: app.push(make_campaign_creator_screen(app)); break;
             case 28: app.push(make_online_game_screen(app)); break;
             case 8: app.push(make_controls_screen(app)); break;
             case 9: app.push(make_saves_screen(app)); break;
             case 22: app.push(make_save_editor(app)); break;
             case 27: app.push(make_database_screen(app)); break;
+            case 34: app.push(make_achievements_screen()); break;
             case 20: app.push(make_settings_screen(app)); break;
             case 21: app.push(make_settings_screen(app, kModsPage)); break;
             case 23: app.push(make_hub_screen(true)); break;
@@ -189,17 +193,27 @@ private:
                         MenuIcon::Resume, 0, race::suspend::run_title(runs.front()));
             }
             add(26, tr("Quick race", "快速比赛", "快速比賽", "クイックレース"), MenuIcon::Flag);
-            add(34, tr("2P Split-screen", "双人同屏对战", "雙人同屏對戰", "2P画面分割対戦"), MenuIcon::Car);
+            add(35, tr("2P Split-screen", "双人同屏对战", "雙人同屏對戰", "2P画面分割対戦"), MenuIcon::Car);
             if (net::online_disc(d)) add(28, tr("Online battle", "联机对战", "連線對戰", "オンライン対戦"), MenuIcon::Network);
-            if (!prologue) add(30, tr("Event creator", "赛事编辑器", "賽事編輯器", "イベント作成"), MenuIcon::Edit);
+            if (!prologue) {
+                add(30, tr("Event creator", "赛事编辑器", "賽事編輯器", "イベント作成"), MenuIcon::Edit);
+                add(33, tr("Campaign creator", "生涯模式编辑器", "生涯模式編輯器", "キャンペーン作成"), MenuIcon::Edit);
+            }
             add(27, tr("Car database", "车辆图鉴", "車輛圖鑑", "車種データベース"), MenuIcon::Car);
             std::string player;
             try {
-                const save::SaveLibrary saves(app.games_dir(), d.product);
-                if (saves.holds_game(saves.current()))
-                    if (db::SpecDb* db = app.db())
-                        for (const auto& game : saves.games(save::database_codes(*db)))
-                            if (game.current && game.readable) player = game.name;
+                const auto libraries = app.campaigns().libraries();
+                const auto active = libraries.active();
+                const auto saves = libraries.library(active);
+                if (active.empty()) {
+                    if (saves.holds_game(saves.current()))
+                        if (db::SpecDb* db = app.db())
+                            if (const auto game = saves.current_game(save::database_codes(*db)); game && game->readable) player = game->name;
+                } else {
+                    player = active;
+                    for (const auto& m : app.campaigns().installed()) if (m.id == active) player = m.name;
+                    home_.items.front().note = player;
+                }
             } catch (const std::exception& e) {
                 LOG_WARN("Current save: %s", e.what());
             }
@@ -211,7 +225,9 @@ private:
                 tr_count(size_t(active), "active", "active", "项已启用", "項已啟用", "件有効"));
             add(9, tr("Saved games", "存档管理", "存檔管理", "セーブデータ"), MenuIcon::Save, 1, player);
             add(22, tr("Save editor", "存档修改器", "存檔修改器", "セーブエディター"), MenuIcon::Edit, 1);
-            add(33, tr("Language", "界面语言", "介面語言", "表示言語"), MenuIcon::Settings, 1, ui_lang_label(app.language()));
+            add(34, tr("RetroAchievements", "复古成就 (RA)", "復古成就 (RA)", "RetroAchievements"), MenuIcon::Trophy, 1,
+                tr("Casual Mode", "休闲模式", "休閒模式", "カジュアルモード"));
+            add(36, tr("Language", "界面语言", "介面語言", "表示言語"), MenuIcon::Settings, 1, ui_lang_label(app.language()));
             add(23, tr("Developer tools", "开发者工具", "開發者工具", "開発者ツール"), MenuIcon::Tools, 1);
             return;
         }

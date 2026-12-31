@@ -40,14 +40,16 @@ class SavesScreen : public Screen {
 public:
     SavesScreen(App& app, SavesHooks hooks) : hooks_(std::move(hooks)) {
         prologue_ = app.disc() && app.disc()->info().game == Game::Prologue;
-        std::string dir = app.games_dir();
-        while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\')) dir.pop_back();
-        library_ = std::make_unique<save::SaveLibrary>(dir, app.disc() ? app.disc()->info().product : std::string("BASCUS-97328"));
+        libraries_ = std::make_unique<campaign::Libraries>(app.campaigns().libraries());
+        library_ = std::make_unique<save::SaveLibrary>(libraries_->library(""));
+        refresh_campaigns(app);
         list(app);
+        if (!hooks_.message.empty()) say(hooks_.message, true);
     }
 
     bool landscape_ui() const override { return true; }
     void update(App& app, double) override {
+        if (mods_seen_ != app.mods_generation()) refresh_campaigns(app);
         if (question_.open()) return question_.update(app);
         if (std::exchange(stale_, false)) list(app); // (back from the editor)
         if (window_.waiting()) {
@@ -63,10 +65,12 @@ public:
             const std::function<void()> go = std::exchange(go_, {});
             note_.clear();
             go();
-            if (!closing_) list(app);
         }
         if (app.menu().pressed(PadButton::Triangle)) {
-            if (chosen_ >= 0) rows_.selected = first_game() + chosen_, chosen_ = -1;
+            note_.clear();
+            if (campaign_ >= 0) rows_.selected = campaign_ + 1, campaign_ = -1;
+            else if (picking_) picking_ = false, rows_.selected = first_game() - 2;
+            else if (chosen_ >= 0) rows_.selected = first_game() + chosen_, chosen_ = -1;
             else app.pop();
         }
         if (closing_) app.pop();
@@ -77,18 +81,21 @@ public:
         const bool detail = chosen_ >= 0 && chosen_ < int(games_.size());
         std::string heading = tr("Saved games", "存档管理", "存檔管理", "セーブデータ");
         std::string hint = prologue_ ? tr("Gran Turismo 4 Prologue", "跑车浪漫旅 4 序章", "跑車浪漫旅 4 序章", "GT4 プロローグ") : "Gran Turismo 4";
-        if (detail) {
+        if (picking_) {
+            heading = campaign_ < 0 ? std::string(tr("Choose a campaign", "选择生涯模式", "選擇生涯模式", "キャンペーンを選択")) : choices_[size_t(campaign_)].name;
+            hint = tr("New game", "新建游戏", "新建遊戲", "ニューゲーム");
+        } else if (detail) {
             const auto& g = games_[size_t(chosen_)];
             heading = g.name.empty() ? std::string(tr("Unnamed save", "未命名存档", "未命名存檔", "名称なしセーブ")) : g.name;
-            hint = date_text(g.when);
+            hint = (g.campaign_id.empty() ? "" : g.campaign_name + "   ") + date_text(g.when);
         }
         page_header(app, ui, heading, hint,
-                    !detail && hooks_.load ? tr("Back to game", "返回游戏", "返回遊戲", "ゲームへ戻る")
-                                           : tr("Back", "返回", "返回", "戻る"));
+                    !detail && !picking_ && hooks_.start ? tr("Back to game", "返回游戏", "返回遊戲", "ゲームへ戻る")
+                                                         : tr("Back", "返回", "返回", "戻る"));
         auto area = gt3r::menu_body(ui);
         if (window_.waiting()) area = gt3r::menu_message(ui, area, tr("Choose a file in the system picker.", "请在文件选择窗口中选择文件。", "請在檔案選擇視窗中選擇檔案。", "開いたウィンドウでファイルを選択してください。"));
         else if (!note_.empty()) area = gt3r::menu_message(ui, area, note_, bad_);
-        else if (games_.empty() && !detail)
+        else if (games_.empty() && !detail && !picking_)
             area = gt3r::menu_message(ui, area,
                 prologue_ ? tr("Start a School lesson to create your first save.", "暂无存档：完成驾驶学院首关后会自动创建。", "暫無存檔：完成駕駛學院首關後會自動建立。", "セーブデータなし：スクール進行時に作成されます。")
                           : tr("Start GT Mode to create your first save.", "暂无存档：进入 GT 生涯模式后会自动创建。", "暫無存檔：進入 GT 生涯模式後會自動建立。", "セーブデータなし：GTモード開始時に作成されます。"));
@@ -99,10 +106,32 @@ public:
     }
 
 private:
+    void preview(App& app, size_t index) {
+        campaign_ = int(index), rows_.selected = 0;
+        const auto& m = choices_[index];
+        unavailable_ = m.problem;
+        preview_.reset();
+        if (unavailable_.empty()) preview_ = app.campaigns().find(m.id, unavailable_);
+        if (!unavailable_.empty()) say(unavailable_, true);
+    }
+    void refresh_campaigns(App& app) {
+        mods_seen_ = app.mods_generation();
+        const auto root = campaign_ < 0 ? std::string() : choices_[size_t(campaign_)].root;
+        choices_ = app.campaigns().installed();
+        if (campaign_ < 0) return;
+        note_.clear();
+        for (size_t i = 0; i < choices_.size(); ++i)
+            if (choices_[i].root == root) return preview(app, i);
+        campaign_ = -1, rows_.selected = 0;
+        preview_.reset();
+        say("Campaign removed. Choose another campaign.", true);
+    }
     void list(App& app) {
         games_.clear();
         try {
-            if (db::SpecDb* db = app.db()) games_ = library_->games(save::database_codes(*db));
+            if (db::SpecDb* db = app.db()) games_ = libraries_->games(save::database_codes(*db));
+            if (!hooks_.active_card.empty())
+                for (auto& g : games_) g.current = g.card == hooks_.active_card;
         } catch (const std::exception& e) {
             say(e.what(), true);
         }
@@ -111,6 +140,21 @@ private:
     void say(std::string text, bool bad = false) { note_ = std::move(text), bad_ = bad; }
     int first_game() const { return (hooks_.save_now ? 1 : 0) + 2; }
 
+    void start(App& app, const std::string& id, const std::string& card = {}) {
+        std::string error;
+        auto launch = app.campaigns().prepare(id, card, card.empty(), error);
+        if (!launch) return say(error, true);
+        if (hooks_.start) {
+            error = hooks_.start(std::move(*launch));
+            if (!error.empty()) return say(error, true);
+            closing_ = true;
+        } else {
+            if (!card.empty() && !libraries_->select(id, card)) return say("Could not update the selected save. Check your save folder.", true);
+            chosen_ = campaign_ = -1, picking_ = false, rows_.selected = 0, stale_ = true;
+            app.push(make_career_screen(app, std::move(*launch)));
+        }
+    }
+
     // The page's rows as they are now; what one does is done after the rows' own turn (go_).
     void build(App& app) {
         App* ap = &app;
@@ -118,30 +162,62 @@ private:
         const auto row = [this](std::string label, std::string value, std::string hint, std::function<void()> what) {
             rows_.action(std::move(label), std::move(value), std::move(hint), [this, what = std::move(what)] { go_ = what; });
         };
-        if (chosen_ >= 0 && chosen_ < int(games_.size())) {
-            const save::SavedGame g = games_[size_t(chosen_)];
-            if (g.readable)
-                row(hooks_.load ? tr("Load", "读取存档", "讀取存檔", "ロード") : tr("Load save", "读取存档", "讀取存檔", "ロード"),
-                    g.current ? tr("Active", "使用中", "使用中", "使用中") : "",
-                    tr("play", "开始", "開始", "プレイ"), [this, g, ap] {
-                    if (hooks_.load) hooks_.load(g.card), closing_ = true;
-                    else if (library_->set_current(g.card)) chosen_ = -1, rows_.selected = 0, stale_ = true, ap->push(make_game_screen(*ap)); // (the game from power on, with this one)
-                    else say(tr("The choice could not be kept in the save folder.", "无法在存档目录保存当前选择。", "無法在存檔目錄儲存目前選擇。", "選択をセーブフォルダに保存できませんでした。"), true);
+        if (picking_ && campaign_ < 0) {
+            row(tr("Original GT Mode", "原版 GT 生涯模式", "原版 GT 生涯模式", "オリジナル GTモード"), libraries_->disc().key, tr("start", "开始", "開始", "開始"), [this, ap] { start(*ap, ""); });
+            for (size_t i = 0; i < choices_.size(); ++i) {
+                const auto& m = choices_[i];
+                row(m.name, m.problem.empty() ? m.author + "   " + m.version : std::string(tr("Unavailable", "不可用", "不可用", "利用不可")), tr("details", "详情", "詳情", "詳細"), [this, ap, i] {
+                    preview(*ap, i);
                 });
-            row(tr("Export PS2 card image", "导出为 PS2 记忆卡", "匯出為 PS2 記憶卡", "PS2メモリーカードへ書出"),
-                "", tr("choose file", "选择位置", "選擇位置", "保存先を選択"), [this, g, ap] {
+            }
+            return;
+        }
+        if (picking_) {
+            const auto& m = choices_[size_t(campaign_)];
+            row(tr("Start new game", "开始新游戏", "開始新遊戲", "ニューゲーム開始"), unavailable_.empty() ? tr("New slot", "新槽位", "新槽位", "新規スロット") : tr("Unavailable", "不可用", "不可用", "利用不可"), tr("start", "开始", "開始", "開始"), [this, ap, m] {
+                if (!unavailable_.empty()) return say(unavailable_, true);
+                start(*ap, m.id);
+            });
+            if (preview_) {
+                rows_.info("RetroAchievements", tr("Off for custom campaigns", "自定义生涯下已关闭", "自訂生涯下已關閉", "カスタムキャンペーンでは無効"));
+                rows_.info(tr("Events", "赛事数", "賽事數", "イベント数"), std::to_string(preview_->events.size()));
+                if (preview_->rules.credits) rows_.info(tr("Starting credits", "初始资金", "初始資金", "初期所持金"), grouped(*preview_->rules.credits));
+            }
+            if (!m.description.empty()) rows_.info(tr("About", "简介", "簡介", "概要"), m.description);
+            if (!m.author.empty()) rows_.info(tr("Author", "作者", "作者", "作者"), m.author);
+            rows_.info(tr("Version", "版本", "版本", "バージョン"), m.version);
+            rows_.info(tr("Disc", "适用光盘", "適用光碟", "対応ディスク"), campaign::join(m.discs, " or "));
+            for (const auto& pack : m.mods) rows_.info(tr("Requires mod", "依赖 Mod", "依賴 Mod", "必要Mod"), pack);
+            for (const auto& parent : m.parents) rows_.info(tr("Requires campaign", "依赖生涯", "依賴生涯", "必要キャンペーン"), parent);
+            for (const auto& paint : m.liveries) rows_.info(tr("Requires livery", "依赖涂装", "依賴塗裝", "必要リバリー"), paint);
+            if (preview_)
+                for (const auto& warning : preview_->notices) rows_.info(tr("Warning", "警告", "警告", "警告"), warning.message);
+            return;
+        }
+        if (chosen_ >= 0 && chosen_ < int(games_.size())) {
+            const auto g = games_[size_t(chosen_)];
+            if (g.readable || !g.campaign_id.empty())
+                row(hooks_.start ? tr("Load", "读取存档", "讀取存檔", "ロード") : tr("Load save", "读取存档", "讀取存檔", "ロード"),
+                    g.current ? tr("Active", "使用中", "使用中", "使用中") : "",
+                    tr("play", "开始", "開始", "プレイ"), [this, g, ap] { start(*ap, g.campaign_id, g.card); });
+            if (!g.campaign_id.empty()) rows_.info("RetroAchievements", tr("Off for custom campaigns", "自定义生涯下已关闭", "自訂生涯下已關閉", "カスタムキャンペーンでは無効"));
+            if (g.campaign_id.empty())
+                row(tr("Export PS2 card image", "导出为 PS2 记忆卡", "匯出為 PS2 記憶卡", "PS2メモリーカードへ書出"),
+                    "", tr("choose file", "选择位置", "選擇位置", "保存先を選択"), [this, g, ap] {
                 from_ = g.card;
                 ask(*ap, true, (g.name.empty() ? std::string("GT4") : g.name) + ".ps2");
             });
             // (Not while a game runs: it saves by itself.)
-            if (g.readable && !hooks_.load) row(tr("Edit", "修改此存档", "修改此存檔", "セーブを編集"), "", tr("open editor", "打开编辑器", "開啟編輯器", "エディターを開く"), [this, g, ap] { ap->push(make_save_editor(*ap, g.card)), stale_ = true; });
+            if (g.campaign_id.empty() && g.readable && !hooks_.start) row(tr("Edit", "修改此存档", "修改此存檔", "セーブを編集"), "", tr("open editor", "打开编辑器", "開啟編輯器", "エディターを開く"), [this, g, ap] { ap->push(make_save_editor(*ap, g.card)), stale_ = true; });
             row(tr("Delete", "删除存档", "刪除存檔", "削除"), "", tr("delete", "删除", "刪除", "削除"), [this, g] {
-                if (g.current && hooks_.load) return say(tr("Load another save before deleting the current one.", "无法删除当前正在使用的存档，请先切换其他存档。", "無法刪除目前正在使用的存檔，請先切換其他存檔。", "プレイ中のセーブは削除できません。別データ読込後に削除してください。"), true);
+                if (g.current && hooks_.start) return say(tr("Load another save before deleting the current one.", "无法删除当前正在使用的存档，请先切换其他存档。", "無法刪除目前正在使用的存檔，請先切換其他存檔。", "プレイ中のセーブは削除できません。別データ読込後に削除してください。"), true);
                 const auto name = g.name.empty() ? std::string(tr("Unnamed save", "未命名存档", "未命名存檔", "名称なしセーブ")) : g.name;
                 question_.ask(tr("Delete saved game?", "删除此存档？", "刪除此存檔？", "セーブデータを削除しますか？"),
                               {name + "   " + date_text(g.when), tr("This cannot be undone.", "此操作无法撤销。", "此操作無法復原。", "この操作は元に戻せません。")},
                               tr("Delete", "删除", "刪除", "削除"), tr("Cancel", "取消", "取消", "キャンセル"), [this, g] {
-                    if (!library_->remove(g.card)) return say(std::string(tr("Could not delete save ", "无法删除存档：", "無法刪除存檔：", "削除できませんでした：")) + g.card, true);
+                    auto lib = libraries_->library(g.campaign_id);
+                    if (!lib.remove(g.card)) return say(std::string(tr("Could not delete save ", "无法删除存档：", "無法刪除存檔：", "削除できませんでした：")) + g.card, true);
+                    if (g.current && !g.campaign_id.empty() && lib.cards().empty()) libraries_->remember("");
                     say(tr("Save deleted.", "存档已删除。", "存檔已刪除。", "セーブデータを削除しました。"));
                     chosen_ = -1;
                     rows_.selected = 0;
@@ -153,19 +229,20 @@ private:
         if (hooks_.save_now)
             row(tr("Save now", "立即保存", "立即儲存", "今すぐセーブ"), "", tr("save", "保存", "儲存", "セーブ"), [this] {
                 const std::string why = hooks_.save_now();
-                if (why.empty()) say(tr("The game has been saved.", "存档已保存。", "存檔已儲存。", "セーブしました。"));
+                if (why.empty()) say(tr("The game has been saved.", "存档已保存。", "存檔已儲存。", "セーブしました。")), stale_ = true;
                 else say(why, true);
             });
         row(tr("New game", "新建独立存档", "建立獨立存檔", "新規セーブ作成"), tr("New slot", "新槽位", "新槽位", "新規スロット"), tr("start", "新建", "建立", "開始"), [this, ap] {
-            if (hooks_.new_game) hooks_.new_game(library_->new_card()), closing_ = true;
-            else ap->push(make_game_screen(*ap, library_->new_card()));
+            if (choices_.empty()) start(*ap, "");
+            else picking_ = true, rows_.selected = 0;
         });
         row(tr("Import PS2 card image", "从 PS2 记忆卡镜像导入", "從 PS2 記憶卡映像匯入", "PS2メモリーカードから読込"), "", tr("choose file", "选择文件", "選擇檔案", "ファイル選択"), [this, ap] { ask(*ap, false, {}); });
         for (size_t i = 0; i < games_.size(); ++i) {
-            const save::SavedGame& g = games_[i];
+            const auto& g = games_[i];
             std::string label = g.readable ? (g.name.empty() ? std::string(tr("(no name)", "（未命名）", "（未命名）", "（無名）")) : g.name) : std::string(tr("(cannot be read)", "（无法读取）", "（無法讀取）", "（読込不可）"));
             if (g.readable && !prologue_)
                 label += "   Cr. " + grouped(g.money) + tr("   day ", "   第 ", "   第 ", "   ") + std::to_string(g.day) + tr("   ", " 天   ", " 天   ", "日目   ") + tr_count(g.cars, "car", "cars", "辆车", "輛車", "台");
+            if (!g.campaign_id.empty()) label = g.campaign_name + "   /   " + label;
             row(label, (g.current ? std::string(tr("Active   ", "使用中   ", "使用中   ", "使用中   ")) : std::string()) + date_text(g.when), tr("open", "操作", "操作", "開く"), [this, i] { chosen_ = int(i), rows_.selected = 0; });
         }
     }
@@ -203,7 +280,14 @@ private:
     SavesHooks hooks_;
     bool prologue_ = false, closing_ = false, writing_ = false, stale_ = false, bad_ = false;
     std::unique_ptr<save::SaveLibrary> library_;
-    std::vector<save::SavedGame> games_;
+    std::unique_ptr<campaign::Libraries> libraries_;
+    std::vector<campaign::Slot> games_;
+    std::vector<campaign::Manifest> choices_;
+    u32 mods_seen_ = 0;
+    bool picking_ = false;
+    int campaign_ = -1;
+    std::string unavailable_;
+    std::shared_ptr<const campaign::Resolved> preview_;
     FileWindow window_;
     std::string note_, from_;
     PageRows rows_;

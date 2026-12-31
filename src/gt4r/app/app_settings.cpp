@@ -10,6 +10,7 @@
 
 #include "audio/audio_engine.h"
 #include "audio/voice_mixer.h"
+#include "base/engine_handoff.h"
 #include "base/file.h"
 #include "base/log.h"
 #include "gt4r/base/file_copy.h"
@@ -83,7 +84,9 @@ std::string App::music_folder() const {
 bool App::music_folder_chosen() const { return !config_.get("music", "folder").value_or("").empty(); }
 
 void App::prepare_rendering_passes() {
-    if (gpu_ && effect_settings().use_engine_passes()) gpu_->prepare_cinema();
+    if (!gpu_) return;
+    const auto effects = effect_settings();
+    if (effects.use_engine_passes()) gpu_->prepare_cinema(effects.rt_mode() > 0);
 }
 
 void App::set_music_folder(const std::string& path) {
@@ -198,9 +201,10 @@ void App::apply_frame_limit() {
     if (unpaced_ || run_.windowless || device_testing()) return;
     const double hz = refresh_rate();
     const bool fixed = benchmark_ || recorder_ || !shot_path_.empty() || !sweep_.empty();
-    const auto rates = gt3r::render::frame_rates(video_.frame_rate_target, hz, 0, fixed, race_logging_ ? thermal_apply(float(hz)) : 0);
+    auto rates = gt3r::render::frame_rates(video_.frame_rate_target, hz, 0, fixed, race_logging_ ? thermal_apply(float(hz)) : 0);
     detail_.set_refresh(float(hz), float(rates.draw));
     if (dynamic_on_) dynamic_.set_refresh(float(hz), float(rates.draw));
+    if (unseen_) rates = gt4r::unseen_rates(rates, hz);
     if (rates == rates_) return;
     rates_ = rates;
     draw_clock_ = {};
@@ -210,6 +214,22 @@ void App::apply_frame_limit() {
     if (rates.update > 0) SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, std::to_string(rates.update).c_str());
     else SDL_ResetHint(SDL_HINT_MAIN_CALLBACK_RATE);
 #endif
+}
+
+// Asked before every picture, so that nothing but the window's own state decides, and the first one back has its scene.
+void App::follow_window() {
+    const SDL_WindowFlags flags = SDL_GetWindowFlags(window_);
+    UnseenRun run;
+    run.minimized = flags & SDL_WINDOW_MINIMIZED, run.hidden = flags & SDL_WINDOW_HIDDEN;
+    run.shown_again = window_back_, run.focused = flags & SDL_WINDOW_INPUT_FOCUS;
+    run.mobile = gt3r::platform::is_mobile();
+    run.windowless = run_.windowless, run.driven = run_.driven, run.recording = recorder_ != nullptr;
+    run.unpaced = unpaced_, run.device_test = device_testing();
+#if GT3R_XR
+    run.headset = xr_ != nullptr;
+#endif
+    run.loading = shader_wait_.active() || (gpu_ && !gpu_->warm_progress().ready());
+    if (const bool now = gt4r::unseen(run); now != unseen_) unseen_ = now, apply_frame_limit();
 }
 
 void App::set_unpaced(bool on) {
@@ -429,7 +449,7 @@ void App::mouse_event(const SDL_Event& e) {
 }
 
 // The mouse in a script (--keys): "move:<x>:<y>", "click:<x>:<y>", "back:<x>:<y>" (the right button), "wheel:<turns>:<x>:<y>",
-// "drag:<x0>:<y0>:<x1>:<y1>", in UI units.
+// "drag:<x0>:<y0>:<x1>:<y1>", in UI units. Use mousedown, move and mouseup to hold a drag across frames.
 bool App::pointer_token(const std::string& token) {
     const std::vector<std::string_view> part = gt3r::split(token, ':');
     const auto num = [&part](size_t i) { return float(std::atof(std::string(part[i]).c_str())); };
@@ -450,6 +470,8 @@ bool App::pointer_token(const std::string& token) {
         const Uint8 which = what == "back" ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
         button(true, which, num(1), num(2));
         button(false, which, num(1), num(2));
+    } else if ((what == "mousedown" || what == "mouseup") && part.size() == 3) {
+        button(what == "mousedown", SDL_BUTTON_LEFT, num(1), num(2));
     } else if (what == "wheel" && part.size() == 4) {
         SDL_Event e{};
         e.type = SDL_EVENT_MOUSE_WHEEL;
@@ -544,11 +566,11 @@ std::string App::set_save_dir(const std::string& path, bool* has_its_own) {
         host::remove(probe);
     }
     if (has_its_own) *has_its_own = host::exists(target + "memorycard") || host::exists(target + "games") || host::exists(target + "spec-ii/memorycard") ||
-                                     host::exists(target + "spec-ii/games");
+                                     host::exists(target + "spec-ii/games") || host::exists(target + "campaigns");
     // What the new folder does not have is copied there; nothing of either is written over or taken away (a copy that fails is
     // taken away again).
     std::vector<std::string> copied;
-    std::vector<std::string> parts;
+    std::vector<std::string> parts{"campaigns"};
     for (const char* games : {"", "spec-ii/"}) // (own_games_folder: the other Gran Turismo 4 discs', and Spec II's)
         for (const char* part : {"memorycard", "memorycard2", "games", "replays", "photos", "usb"}) parts.push_back(std::string(games) + part);
     for (const std::string& part : parts) {
@@ -605,22 +627,25 @@ void App::use_texture_packs() {
             }
 }
 
-void App::apply_mod_shaders() {
+void App::apply_mod_effects() {
+    overlays.reload(vfs_.get(), config_, disc_->info().key);
     if (gpu_) gpu_->set_mod_shaders(vfs_ ? vfs_->shader_passes() : std::vector<gt3r::render::ModShaderPass>{});
 }
 
-void App::rescan_mods() {
+void App::rescan_mods(std::vector<gt3r::ModInfo>* scanned) {
     if (!vfs_) return;
     forget_disc_music(); // (mods may replace the pieces)
     course_ahead_.forget();
-    vfs_->scan_mods(mods_dir(), &config_, false);
+    if (scanned) vfs_->apply_mods(std::move(*scanned));
+    else vfs_->scan_mods(mods_dir(), &config_, false);
 #if defined(SDL_PLATFORM_SWITCH)
     vfs_->scan_mods("romfs:/mods", &config_, true);
     if (switch_dlc2_mounted_) vfs_->scan_mods("dlc2:/mods", &config_, true);
+    if (gt3r::switch_dlc_mounted(3) && gt3r::host_is_directory("dlc3:/mods")) vfs_->scan_mods("dlc3:/mods", &config_, true);
 #endif
     if (const char* extra_mods = SDL_getenv("GT4R_EXTRA_MODS_DIR"); extra_mods && *extra_mods)
         vfs_->scan_mods(extra_mods, &config_, true);
-    apply_mod_shaders();
+    apply_mod_effects();
     pcsx2_relister_.start(*vfs_);
     use_texture_packs();
     sound_.reset(); // (its banks are read again, as the database is)
@@ -636,7 +661,7 @@ void App::set_mod_enabled(const std::string& id, bool on) {
     save_config();
     vfs_->set_mod_enabled(id, on);
     if (on) pcsx2_relister_.start(*vfs_); // Refresh a newly enabled pack loaded from its saved listing.
-    apply_mod_shaders();
+    apply_mod_effects();
     use_texture_packs();
     sound_.reset(); // (its banks are read again, as the database is)
     db_.reset(), db_tried_ = false;

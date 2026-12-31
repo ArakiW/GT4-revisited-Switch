@@ -102,7 +102,6 @@ RaceFreePhoto::RaceFreePhoto(App& app, Race race, const race::ViewPose& from) : 
     }
     camera_.begin(eye, view, from.fovy(), car);
     camera_.set_ground(race_.ground);
-    target_ = race_.followed;
     resolve_follow(); // (no focus yet: Roadside stays put, Fixed to car rides the followed car)
     LOG_INFO("Photo mode: on");
 }
@@ -136,10 +135,8 @@ race::ViewPose RaceFreePhoto::pose(const Vec3& eye, const Mat4& view, float aspe
 }
 
 void RaceFreePhoto::resolve_follow() {
-    const race3::PhotoMode mode = race3::photo_follow_mode(camera_.follow(), focus_car_ >= 0);
-    const int target = focus_car_ >= 0 ? focus_car_ : race_.followed;
-    if (mode == mode_ && target == target_) return;
-    mode_ = mode, target_ = target;
+    mode_ = race3::photo_follow_mode(camera_.follow(), focus_car_ >= 0);
+    target_ = focus_car_ >= 0 ? focus_car_ : race_.followed;
 }
 
 void RaceFreePhoto::focus() {
@@ -161,7 +158,7 @@ void RaceFreePhoto::focus() {
 float RaceFreePhoto::ui_alpha(App& app) const {
     const TouchControls& tc = app.touch_controls();
     if (tc.visible() && tc.layout() == TouchLayout::Photo) return std::clamp(tc.alpha(), 0.0f, 1.0f);
-    return legend_ && (!finished() || input_idle_ < kLegendIdleHide) ? 1.0f : 0.0f;
+    return !finished() || input_idle_ < kLegendIdleHide ? 1.0f : 0.0f;
 }
 
 void RaceFreePhoto::update(App& app, const MenuInput& m, double dt) {
@@ -171,7 +168,7 @@ void RaceFreePhoto::update(App& app, const MenuInput& m, double dt) {
         closed_ = true;
         return;
     }
-    // The pad's own buttons for the D-pad, L3 and Select, not the menus': those count the left stick as a D-pad too.
+    // The pad's own buttons for the D-pad, L3 and Start, not the menus': those count the left stick as a D-pad too.
     const u16 buttons = app.input().pad(0).buttons, edge = u16(buttons & ~buttons_), let_go = u16(buttons_ & ~buttons);
     buttons_ = buttons;
     auto pressed = [&](PadButton b) { return (edge & (1u << unsigned(b))) != 0; };
@@ -418,8 +415,7 @@ void RaceFreePhoto::draw_finder(App& app, Ui& ui, const SDL_FRect& fr) {
     const int n = std::min(race_.world->accumulated(), race3::kPhotoSamples);
     const bool building = camera_.still() && n < race3::kPhotoSamples;
     if (building) ui.fill(0, H - 3, W * float(n) / float(race3::kPhotoSamples), 3, colors::kAccent);
-    const bool legend = legend_ && (!done || input_idle_ < kLegendIdleHide);
-    if (legend) {
+    if (!done || input_idle_ < kLegendIdleHide) {
         const std::string head = std::string(tr("PHOTO MODE   ", "拍照模式   ", "拍照模式   ", "フォトモード   ")) + status();
         const char* l1 = touch
                              ? tr("Stick move   Drag aim   Pinch zoom   Hold crosshair focus", "摇杆移动   拖动转向   双指缩放   长按准星对焦", "搖桿移動   拖動轉向   雙指縮放   長按準星對焦", "スティック移動   ドラッグ回転   ピンチズーム   照準長押し焦点")
@@ -441,23 +437,9 @@ void RaceFreePhoto::draw_finder(App& app, Ui& ui, const SDL_FRect& fr) {
         ui.text(W / 2 - w / 2 + 8, top + 41, l2, colors::kText);
         return;
     }
-    if (building) { // what this photo took from the crosshair
-        std::string what = mode_ == race3::PhotoMode::Pan ? tr("Panning with the car", "跟随车辆摇拍", "跟隨車輛搖拍", "流し撮り中")
-                         : mode_ == race3::PhotoMode::Fixed ? tr("Fixed to the car", "固定于车身", "固定於車身", "車載固定")
-                                                            : tr("Still camera", "静止相机", "靜止相機", "静止カメラ");
-        if (focus_) {
-            char b[48];
-            std::snprintf(b, sizeof b, ", %s %.1f m", tr("focus", "对焦", "對焦", "焦点"), double(*focus_));
-            what += b;
-        }
-        const float w = std::ceil(Ui::text_width(what)) + 12, x = touch ? W / 2 - w / 2 : 8;
-        ui.fill(x, H - 22, w, 16, Color{0, 0, 0, 120});
-        ui.text(x + 6, H - 18, what, colors::kText);
-    }
     if (touch) return;
-    const std::string hint = !building && camera_.still() && !save_
-                                 ? tr("{Cross} save photo   {Start} camera menu", "{Cross} 保存照片   {Start} 相机菜单", "{Cross} 儲存照片   {Start} 相機選單", "{Cross} 写真を保存   {Start} カメラメニュー")
-                                 : tr("{Start} camera menu", "{Start} 相机菜单", "{Start} 相機選單", "{Start} カメラメニュー");
+    // (the photo is finished here, and a save asked for was made before this drawing)
+    const std::string hint = tr("{Cross} save photo   {Start} camera menu", "{Cross} 保存照片   {Start} 相机菜单", "{Cross} 儲存照片   {Start} 相機選單", "{Cross} 写真を保存   {Start} カメラメニュー");
     const float w = std::ceil(Ui::text_width(hint)) + 16;
     ui.fill(W - w - 8, H - 26, w, 18, Color{0, 0, 0, 120});
     ui.text(W - w, H - 21, hint, colors::kText);
