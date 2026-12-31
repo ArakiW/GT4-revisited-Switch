@@ -3475,13 +3475,20 @@ index 00000000..56a1f89b
 +
 +} // namespace gt3r
 diff --git a/src/base/file.cpp b/src/base/file.cpp
-index b6f080c7..17a88fe7 100644
+index b6f080c7..a44e6d3b 100644
 --- a/src/base/file.cpp
 +++ b/src/base/file.cpp
-@@ -6,7 +6,11 @@
+@@ -1,4 +1,5 @@
+ #include "base/file.h"
++#include "base/log.h"
+ #include "platform/document_tree.h"
+ 
+ #include <SDL3/SDL_error.h>
+@@ -6,7 +7,12 @@
  #include <SDL3/SDL_iostream.h>
  
  #include <algorithm>
++#include <cerrno>
 +#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
@@ -3490,7 +3497,7 @@ index b6f080c7..17a88fe7 100644
  #include <system_error>
  
  #ifdef _WIN32
-@@ -14,7 +18,6 @@
+@@ -14,7 +20,6 @@
  #define NOMINMAX
  #endif
  #include <windows.h>
@@ -3498,7 +3505,7 @@ index b6f080c7..17a88fe7 100644
  #else
  #include <sys/stat.h>
  #endif
-@@ -31,49 +34,238 @@ bool in_tree(const std::string& path) { return platform::is_document_tree_path(p
+@@ -31,49 +36,263 @@ bool in_tree(const std::string& path) { return platform::is_document_tree_path(p
  bool in_tree(const std::string&) { return false; }
  #endif
  
@@ -3540,12 +3547,15 @@ index b6f080c7..17a88fe7 100644
 +            SDL_IOStream* io = nullptr;
 +            u64 sz = 0;
 +            const std::string suffix = part_suffix(i);
-+            bool opened = open_regular_io(prefix + suffix, io, sz);
++            std::string opened_path = prefix + suffix;
++            bool opened = open_regular_io(opened_path, io, sz);
 +#if defined(SDL_PLATFORM_SWITCH) || defined(__SWITCH__)
 +            if (!opened && prefix.rfind("romfs:/", 0) == 0) {
 +                const std::string rel = prefix.substr(7) + suffix;
 +                for (const char* dev : {"dlc1:/", "dlc2:/", "dlc3:/"}) {
-+                    if (open_regular_io(std::string(dev) + rel, io, sz)) {
++                    const std::string cand = std::string(dev) + rel;
++                    if (open_regular_io(cand, io, sz)) {
++                        opened_path = cand;
 +                        opened = true;
 +                        break;
 +                    }
@@ -3553,7 +3563,7 @@ index b6f080c7..17a88fe7 100644
 +            }
 +#endif
 +            if (!opened) break;
-+            parts.push_back({io, total, sz});
++            parts.push_back({io, std::move(opened_path), total, sz});
 +            total += sz;
 +        }
 +        return !parts.empty();
@@ -3571,7 +3581,7 @@ index b6f080c7..17a88fe7 100644
 +            SDL_CloseIO(io);
 +            return nullptr;
 +        }
-+        parts.push_back({io, 0, static_cast<u64>(sz)});
++        parts.push_back({io, uri, 0, static_cast<u64>(sz)});
 +        return std::unique_ptr<File>(new File(std::move(parts), path, static_cast<u64>(sz)));
      }
  #endif
@@ -3603,7 +3613,7 @@ index b6f080c7..17a88fe7 100644
 +        SDL_IOStream* io = nullptr;
 +        u64 sz = 0;
 +        if (open_regular_io(path, io, sz)) {
-+            parts.push_back({io, 0, sz});
++            parts.push_back({io, path, 0, sz});
 +            return std::unique_ptr<File>(new File(std::move(parts), path, sz));
 +        }
 +    }
@@ -3635,8 +3645,8 @@ index b6f080c7..17a88fe7 100644
 +    u64 cur = offset;
 +    size_t rem = len;
 +    while (rem > 0) {
-+        const Part* part = nullptr;
-+        for (const Part& p : parts_) {
++        Part* part = nullptr;
++        for (Part& p : parts_) {
 +            if (cur >= p.start && cur < p.start + p.size) {
 +                part = &p;
 +                break;
@@ -3646,11 +3656,33 @@ index b6f080c7..17a88fe7 100644
 +        const u64 local_off = cur - part->start;
 +        const size_t want = static_cast<size_t>(std::min<u64>(rem, part->size - local_off));
 +        if (SDL_SeekIO(part->io, static_cast<Sint64>(local_off), SDL_IO_SEEK_SET) < 0)
-+            throw FormatError("seek failed in " + path_);
++            throw FormatError("seek failed in " + (part->path.empty() ? path_ : part->path));
 +        size_t got = 0;
++        bool retried = false;
 +        while (got < want) {
++            errno = 0;
 +            const size_t n = SDL_ReadIO(part->io, dst + got, want - got);
-+            if (n == 0) throw FormatError("short read in " + path_);
++            if (n == 0) {
++                const int err = errno;
++                const char* sdl_err = SDL_GetError();
++                const std::string& shard = part->path.empty() ? path_ : part->path;
++                if (!retried && !part->path.empty()) {
++                    retried = true;
++                    LOG_WARN("File::read_at: short read in %s at 0x%llx (got %zu/%zu, size 0x%llx, errno=%d, sdl='%s'); reopening once",
++                             shard.c_str(), static_cast<unsigned long long>(local_off + got), got, want,
++                             static_cast<unsigned long long>(part->size), err, sdl_err ? sdl_err : "");
++                    SDL_CloseIO(part->io);
++                    part->io = SDL_IOFromFile(part->path.c_str(), "rb");
++                    if (part->io && SDL_SeekIO(part->io, static_cast<Sint64>(local_off + got), SDL_IO_SEEK_SET) >= 0) {
++                        continue;
++                    }
++                }
++                char detail[256];
++                std::snprintf(detail, sizeof detail, "short read in %s at 0x%llx (%zu/%zu, errno=%d%s%s)",
++                              shard.c_str(), static_cast<unsigned long long>(local_off + got), got, want, err,
++                              (sdl_err && *sdl_err) ? ", " : "", (sdl_err && *sdl_err) ? sdl_err : "");
++                throw FormatError(detail);
++            }
 +            got += n;
 +        }
 +        dst += want;
@@ -3754,7 +3786,7 @@ index b6f080c7..17a88fe7 100644
      std::string open = path;
  #if defined(SDL_PLATFORM_ANDROID)
      if (in_tree(path) && (open = platform::document_uri(path)).empty()) return std::nullopt;
-@@ -129,6 +321,16 @@ bool host_is_directory(const std::string& path) {
+@@ -129,6 +348,16 @@ bool host_is_directory(const std::string& path) {
      return SDL_GetPathInfo(path.c_str(), &info) && info.type == SDL_PATHTYPE_DIRECTORY;
  }
  
@@ -3771,7 +3803,7 @@ index b6f080c7..17a88fe7 100644
  std::vector<std::string> list_host_dir(const std::string& dir) {
      std::vector<std::string> out;
      SDL_EnumerateDirectory(
-@@ -266,13 +468,28 @@ bool host_rename(const std::string& from, const std::string& to) {
+@@ -266,13 +495,28 @@ bool host_rename(const std::string& from, const std::string& to) {
          return host_copy_file(from, to) && host_remove(from);
      }
  #endif
@@ -3801,10 +3833,10 @@ index b6f080c7..17a88fe7 100644
      if (!b) return false;
      return write_host_file(to, *b);
 diff --git a/src/base/file.h b/src/base/file.h
-index 19a50743..588a1116 100644
+index 19a50743..38151e7f 100644
 --- a/src/base/file.h
 +++ b/src/base/file.h
-@@ -29,8 +29,13 @@ public:
+@@ -29,8 +29,14 @@ public:
      using Reader::read_at;
  
  private:
@@ -3812,6 +3844,7 @@ index 19a50743..588a1116 100644
 -    SDL_IOStream* io_;
 +    struct Part {
 +        SDL_IOStream* io = nullptr;
++        std::string path;
 +        u64 start = 0;
 +        u64 size = 0;
 +    };
@@ -3820,7 +3853,7 @@ index 19a50743..588a1116 100644
      std::string path_;
      u64 size_;
      std::mutex mutex_;
-@@ -38,6 +43,8 @@ private:
+@@ -38,6 +44,8 @@ private:
  
  // Whole-file helpers for small host files (configs, mod files).
  std::optional<Bytes> read_host_file(const std::string& path);
@@ -3829,7 +3862,7 @@ index 19a50743..588a1116 100644
  bool write_host_file(const std::string& path, ByteSpan data);
  // A host file opened for writing from its start (created, or emptied), for one written in parts
  // (the video export's frames); also a picked Android folder's. Null when it cannot be; the caller
-@@ -51,6 +58,9 @@ SDL_IOStream* host_open_read_write(const std::string& path);
+@@ -51,6 +59,9 @@ SDL_IOStream* host_open_read_write(const std::string& path);
  std::optional<s64> host_file_mtime(const std::string& path);
  bool host_path_exists(const std::string& path);
  bool host_is_directory(const std::string& path);
@@ -12027,3 +12060,19 @@ index 57be4230..bd10afe2 100644
      // Discover folders on a worker from a snapshot of the disc and config.
      // Only the main thread replaces the active index.
      static std::vector<ModInfo> discover_mods(const std::string& mods_dir, const IniDocument* config,
+diff --git a/src/video/movie_player.cpp b/src/video/movie_player.cpp
+index 281a89cb..2a402ff0 100644
+--- a/src/video/movie_player.cpp
++++ b/src/video/movie_player.cpp
+@@ -13,7 +13,11 @@ namespace gt3r::video {
+ 
+ namespace {
+ constexpr size_t kMaxQueuedFrames = 6;
++#if defined(__SWITCH__)
++constexpr double kAudioLead = 0.50; // extra buffer headroom on Switch against SD/RomFS + MPEG-2 decode jitter
++#else
+ constexpr double kAudioLead = 0.25; // seconds of audio kept queued in the SDL stream
++#endif
+ constexpr size_t kAudioChunk = 2048;
+ constexpr double kAudioJump = 0.1; // seconds off the audio position: jump there (after a stall)
+ // A picture (a frame, or a field of a field-split movie) is shown when the clock is at most this

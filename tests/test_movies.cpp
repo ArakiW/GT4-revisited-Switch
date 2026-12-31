@@ -18,13 +18,14 @@ using namespace gt4r;
 
 namespace {
 
-// A private stream 1 packet: MPEG-2 PES header with a PTS, the sound header FF A1 00 <track>, `payload`.
-void put_sound_packet(Bytes& b, u8 track, size_t payload, u8 fill) {
+// A private stream 1 packet: MPEG-2 PES header with a PTS, the 4-byte sub-header FF <type> 00 <track>, `payload`.
+void put_private_packet(Bytes& b, u8 sub_type, u8 track, size_t payload, u8 fill) {
     const size_t len = 3 + 5 + 4 + payload;
-    const u8 head[] = {0, 0, 1, 0xBD, u8(len >> 8), u8(len), 0x81, 0x80, 5, 0x21, 0, 1, 0, 1, 0xFF, 0xA1, 0, track};
+    const u8 head[] = {0, 0, 1, 0xBD, u8(len >> 8), u8(len), 0x81, 0x80, 5, 0x21, 0, 1, 0, 1, 0xFF, sub_type, 0, track};
     b.insert(b.end(), head, head + sizeof head);
     b.insert(b.end(), payload, fill);
 }
+void put_sound_packet(Bytes& b, u8 track, size_t payload, u8 fill) { put_private_packet(b, 0xA1, track, payload, fill); }
 
 // Sample-to-sample change over level, mean of the sides: music ~0.05-0.3, noise ~1.4.
 double roughness(const std::vector<s16>& pcm, u32 channels) {
@@ -71,6 +72,27 @@ TEST(movie_sound_tracks_filtered) {
     // The rest untouched.
     for (size_t i : {size_t(0), second, 2 * second, fourth}) got[i + 3] = file[i + 3];
     CHECK(got == file);
+}
+
+TEST(movie_sound_tracks_filters_dapx_aux_stream) {
+    // Tourist Trophy opening.pss carries FF A1 00 00 (ADPCM), FF A1 00 01 (ADPCM track 1),
+    // and FF 90 00 00 (DAPX surround stream sharing track byte 0x00). Only FF A1 00 00 may pass.
+    Bytes file;
+    put_private_packet(file, 0x90, 0, 40, 0x99); // DAPX before audio: must NOT latch as the audio track
+    put_sound_packet(file, 0, 40, 0x11);         // FF A1 00 00: first valid SPU audio track (kept)
+    put_sound_packet(file, 1, 40, 0x22);         // FF A1 00 01: second audio track (dropped)
+    put_private_packet(file, 0x90, 0, 40, 0x88); // FF 90 00 00: DAPX with same track byte 0 (dropped)
+    put_sound_packet(file, 0, 40, 0x33);         // FF A1 00 00: kept
+    const size_t stride = 18 + 40;
+    auto read = [&file](u64 at, void* out, size_t len) { std::memcpy(out, file.data() + at, len); };
+    auto filtered = first_sound_track_only(read, file.size());
+    Bytes got(file.size());
+    filtered(0, got.data(), file.size());
+    CHECK(got[0 * stride + 3] == 0xBE); // DAPX dropped
+    CHECK(got[1 * stride + 3] == 0xBD); // FF A1 00 00 kept
+    CHECK(got[2 * stride + 3] == 0xBE); // FF A1 00 01 dropped
+    CHECK(got[3 * stride + 3] == 0xBE); // DAPX dropped even though sub[3]==0
+    CHECK(got[4 * stride + 3] == 0xBD); // FF A1 00 00 kept
 }
 
 TEST(movie_opening_sound_one_track) {
